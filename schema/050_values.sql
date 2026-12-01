@@ -22,7 +22,9 @@ CREATE TABLE value_scalar (
   version                  INTEGER  NOT NULL,              -- 1..n per key (critique #1)
   content_retained         BOOLEAN NOT NULL DEFAULT TRUE,  -- FALSE = retention stub (VMP Part 5)
   CHECK (valid_to_commit IS NULL OR valid_to_commit > valid_from_commit),  -- span coherence (critique F2)
-  value_kind               VARCHAR NOT NULL,  -- 'float'|'int'|'bool'|'string'|'date_time'|'duration'|… (Decision 4: additive tag, no CHECK)
+  value_kind               VARCHAR NOT NULL,  -- 'float'|'int'|'bool'|'string'|'date_time'|'duration'|'cleared'|… (Decision 4: additive tag, no CHECK)
+                                              -- 'cleared': a cleared value — no payload (every v_* NULL), parameter_type_id NULL;
+                                              -- "this alternative has no value for this parameter" (scalar tier only; writer + audit_type_conformance)
   v_float DOUBLE, v_int BIGINT, v_bool BOOLEAN,
   v_str VARCHAR, v_datetime TIMESTAMP,
   v_dur_months INTEGER, v_dur_micros BIGINT,   -- duration pair, never INTERVAL (critique #9)
@@ -180,6 +182,18 @@ CREATE TABLE value_array_hist (
 -- from/to-commit pattern, all three shapes; the array-shaped mirror gets NO
 -- `_hist` twin (defaults are small and low-churn; dead payload rows wait
 -- for compaction).
+-- What the slots mean (owner decisions 2026-12-01, parameter_defaults
+-- findings):
+--   * default_value is a DECLARED fallback: the store never substitutes it
+--     for a missing or cleared value (no read or resolution view applies
+--     it; audit_missing_required_value counts it as satisfying `required`
+--     for a consumer that applies it). Clients apply it as they choose;
+--     `parameter_default_rows` lists the scalar defaults by name.
+--   * prefill_value is RESERVED: no writer sets it, and it will probably
+--     never be used.
+--   * the long and array shapes of both slots are RESERVED: no writer sets
+--     them, and they will probably never be used (indexed defaults are an
+--     application-side matter).
 
 CREATE TABLE definition_value_scalar (
   parameter_definition_id  BIGINT NOT NULL,

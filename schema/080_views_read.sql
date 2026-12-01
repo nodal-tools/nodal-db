@@ -389,8 +389,11 @@ SELECT * FROM (
 -- a period axis; NULL for every other kind) are appended after the value
 -- columns, so the order of the earlier columns is unchanged
 -- (read_surface_contract_PLAN A-D3).
+-- Cleared values (value_kind 'cleared': "this alternative has no value")
+-- are rows like any other, with every idx* and v_* column NULL;
+-- `drop_cleared := TRUE` leaves them out.
 -- @surface: stable
-CREATE MACRO read_parameter(class_name, parameter_name) AS TABLE
+CREATE MACRO read_parameter(class_name, parameter_name, drop_cleared := FALSE) AS TABLE
 WITH pd_pick AS (
   SELECT pd.id
   FROM parameter_definition pd
@@ -483,7 +486,8 @@ SELECT e.name AS entity, al.name AS alternative, vr.tier, vr.value_kind,
        vr.idx1_end_ts, vr.idx2_end_ts, vr.idx3_end_ts, vr.idx4_end_ts
 FROM vr
 JOIN entity e ON e.id = vr.entity_id AND e.valid_to_commit IS NULL
-JOIN alternative al ON al.id = vr.alternative_id AND al.valid_to_commit IS NULL;
+JOIN alternative al ON al.id = vr.alternative_id AND al.valid_to_commit IS NULL
+WHERE NOT (drop_cleared AND vr.value_kind = 'cleared');
 
 -- Hot-path bulk read, dense form: array-tier rows as list<double> payloads
 -- with axis ids —
@@ -520,9 +524,10 @@ JOIN value_array p ON p.array_id = k.array_id;
 -- axis_position hash builds (a tier-generic read pays ~25 ms of fixed
 -- axis-machinery overhead even when the parameter is scalar; this macro
 -- reads a 10^5-row scalar parameter at raw-scan parity, VMP Part 6 second
--- budget line).
+-- budget line). Cleared values are rows with every v_* NULL;
+-- `drop_cleared := TRUE` leaves them out.
 -- @surface: stable
-CREATE MACRO read_parameter_scalar(class_name, parameter_name) AS TABLE
+CREATE MACRO read_parameter_scalar(class_name, parameter_name, drop_cleared := FALSE) AS TABLE
 WITH pd_pick AS (
   SELECT pd.id
   FROM parameter_definition pd
@@ -537,7 +542,7 @@ FROM value_scalar vs
 JOIN pd_pick ON pd_pick.id = vs.parameter_definition_id
 JOIN entity e ON e.id = vs.entity_id AND e.valid_to_commit IS NULL
 JOIN alternative al ON al.id = vs.alternative_id AND al.valid_to_commit IS NULL
-WHERE vs.valid_to_commit IS NULL;
+WHERE vs.valid_to_commit IS NULL AND NOT (drop_cleared AND vs.value_kind = 'cleared');
 
 -- ---------------------------------------------------------------------------
 -- Point and few-key reads (fast_point_reads_PLAN): the current rows of ONE
@@ -569,8 +574,9 @@ WHERE vs.valid_to_commit IS NULL;
 
 -- Point read by ids, in value_rows' columns: the current rows of one
 -- parameter for lists of entity and alternative ids (every pair).
+-- `drop_cleared := TRUE` leaves out cleared values.
 -- @surface: stable
-CREATE MACRO value_rows_for(pd_id_arg, entity_ids, alternative_ids) AS TABLE
+CREATE MACRO value_rows_for(pd_id_arg, entity_ids, alternative_ids, drop_cleared := FALSE) AS TABLE
 WITH kk AS (
   SELECT DISTINCT pd_id_arg::BIGINT AS pd_id, e.id AS e_id, a.id AS al_id
   FROM (SELECT unnest(entity_ids) AS id) e CROSS JOIN (SELECT unnest(alternative_ids) AS id) a
@@ -581,7 +587,7 @@ WITH kk AS (
          vs.v_float, vs.v_int, vs.v_bool, vs.v_str, vs.v_datetime, vs.v_dur_months, vs.v_dur_micros
   FROM value_scalar vs
   JOIN kk ON vs.entity_id = kk.e_id AND vs.parameter_definition_id = kk.pd_id AND vs.alternative_id = kk.al_id
-  WHERE vs.valid_to_commit IS NULL
+  WHERE vs.valid_to_commit IS NULL AND NOT (drop_cleared AND vs.value_kind = 'cleared')
   UNION ALL
   SELECT vl.entity_id, vl.alternative_id, 'long', vl.value_kind, vl.axis1_id, vl.axis2_id, vl.axis3_id, vl.axis4_id,
          vl.i1_pos, vl.i2_pos, vl.i3_pos, vl.i4_pos,
@@ -638,9 +644,10 @@ LEFT JOIN ap p4 ON p4.axis_id = c.axis4_id AND p4.pos = c.i4_pos;
 -- of entity and alternative names (every pair). Names match
 -- case-insensitively (lower()), like the class and parameter arguments.
 -- alternative_names NULL (the default) = every current alternative;
--- [] = none.
+-- [] = none. `drop_cleared := TRUE` leaves out cleared values.
 -- @surface: stable
-CREATE MACRO read_values(class_name, parameter_name, entity_names, alternative_names := NULL) AS TABLE
+CREATE MACRO read_values(class_name, parameter_name, entity_names, alternative_names := NULL,
+                         drop_cleared := FALSE) AS TABLE
 WITH pd_pick AS (
   SELECT pd.id, pd.entity_class_id FROM parameter_definition pd
   JOIN entity_class ec ON ec.id = pd.entity_class_id AND ec.valid_to_commit IS NULL
@@ -665,7 +672,8 @@ SELECT e.name AS entity, al.name AS alternative, vr.tier, vr.value_kind,
        vr.idx1_end_ts, vr.idx2_end_ts, vr.idx3_end_ts, vr.idx4_end_ts
 FROM value_rows_for(coalesce((SELECT id FROM pd_pick), -1),
                     coalesce((SELECT list(id) FROM e_pick), []),
-                    coalesce((SELECT list(id) FROM al_pick), [])) vr
+                    coalesce((SELECT list(id) FROM al_pick), []),
+                    drop_cleared := drop_cleared) vr
 JOIN e_pick e ON e.id = vr.entity_id
 JOIN al_pick al ON al.id = vr.alternative_id;
 
@@ -674,9 +682,28 @@ JOIN al_pick al ON al.id = vr.alternative_id;
 -- not NULL, so an omitted alternative is passed through as NULL rather
 -- than wrapped, or it would silently match nothing.
 -- @surface: stable
-CREATE MACRO read_value(class_name, parameter_name, entity_name, alternative_name := NULL) AS TABLE
+CREATE MACRO read_value(class_name, parameter_name, entity_name, alternative_name := NULL,
+                        drop_cleared := FALSE) AS TABLE
 SELECT * FROM read_values(class_name, parameter_name, [entity_name],
-                          CASE WHEN alternative_name IS NULL THEN NULL ELSE [alternative_name] END);
+                          CASE WHEN alternative_name IS NULL THEN NULL ELSE [alternative_name] END,
+                          drop_cleared := drop_cleared);
+
+-- The declared scalar defaults by name: one row per parameter definition
+-- with a current `default_value`. A default is a DECLARED fallback: no read
+-- or resolution view applies it (a missing or cleared value stays missing),
+-- and clients apply it as they choose. Scalar only: the long and array
+-- default slots are reserved (no writer sets them; indexed defaults are an
+-- application-side matter). `parameter_definition_id` joins the id-level
+-- resolution views (scenario_value_resolved).
+-- @surface: stable
+CREATE VIEW parameter_default_rows AS
+SELECT ec.name AS entity_class, pd.name AS parameter, d.value_kind,
+       d.v_float, d.v_int, d.v_bool, d.v_str, d.v_datetime, d.v_dur_months, d.v_dur_micros,
+       pd.id AS parameter_definition_id
+FROM definition_value_scalar d
+JOIN parameter_definition pd ON pd.id = d.parameter_definition_id AND pd.valid_to_commit IS NULL
+JOIN entity_class ec ON ec.id = pd.entity_class_id AND ec.valid_to_commit IS NULL
+WHERE d.slot = 'default_value' AND d.valid_to_commit IS NULL;
 
 -- Effective unit = override if present, else definition default; no
 -- per-value replication anywhere (Decision 9).

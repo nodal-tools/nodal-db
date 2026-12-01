@@ -50,6 +50,8 @@ enum ContentSpec {
         axis_hashes: Vec<u64>,
         cells: Vec<CellSpec>,
     },
+    /// A cleared value (spec §9.7): no shape, no measure.
+    Cleared,
 }
 
 #[derive(Deserialize)]
@@ -148,6 +150,7 @@ fn value_vectors_match() {
                     cells: &cells_owned,
                 }
             }
+            ContentSpec::Cleared => ValueContent::Cleared,
         };
 
         let bytes = encode_value(&v.key, &content).unwrap_or_else(|e| panic!("{name}: {e:?}"));

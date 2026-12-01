@@ -119,11 +119,12 @@ Schema-level metadata on each segment (string keys and values):
 | `nodal:segment_count` | yes | total number of segments in the file, as a positive decimal integer; the same on every segment |
 | `nodal:class` | yes | target entity class name |
 | `nodal:parameter` | yes | target parameter name |
-| `nodal:form` | yes | `long` or `dense` |
+| `nodal:form` | yes | `long`, `dense` or `cleared` |
 | `nodal:alternative` | no | target alternative name (see below) |
 
 A missing `nodal:segment_count`, `nodal:class`, `nodal:parameter`
-or `nodal:form`, or a `nodal:form` other than `long`/`dense`, is E4.
+or `nodal:form`, or a `nodal:form` other than `long`/`dense`/`cleared`,
+is E4.
 A missing `nodal:format` is E2 and a missing `nodal:format_version`
 is E3. `nodal:segment_count` lets the importer detect a file that was cut
 off cleanly between two segments: if the segments disagree on the count,
@@ -199,7 +200,9 @@ Grouping rows by entity is good for locality.
   tuple is dropped, exactly as if the row had not been written.
 - A null is only ever what the file contains: a value the importer
   cannot convert is an error, not a null.
-- An entity all of whose value cells are null is an error (E6).
+- An entity all of whose value cells are null is an error (E6). Nulls
+  never mean "no value": to state that an alternative has no value for an
+  entity, use a [cleared segment](#cleared-form).
 - At rank 0, each entity must appear in exactly one row (E6 otherwise).
 - Two rows with the same entity and index tuple are an error (E6). The
   message names the entity, class, parameter and alternative, and shows
@@ -214,6 +217,53 @@ Each entity's rows form its complete value for the target parameter
 and alternative. The import replaces the entity's current value as a
 whole; it does not merge with cells already in the database. Entities
 not present in the segment are not touched.
+
+### Null, NaN and pandas
+
+A null cell is absent; a `NaN` in a `float64` column is a stored value
+("not a number"). Data libraries convert between the two at the Arrow
+boundary:
+
+- pandas: `pyarrow.Table.from_pandas(df)` and `pyarrow.array(series)`
+  turn every float `NaN` into a null, so a `NaN` you meant to store
+  arrives as an absent cell. Build such a column with
+  `pyarrow.array(series, from_pandas=False)` or
+  `pyarrow.array(series.to_numpy())`, which keep `NaN`. Reading back,
+  `to_pandas()` shows an absent cell of a pivoted result as `NaN`.
+- A pivoted (wide) DataFrame fills every missing combination with
+  `NaN`; melted to long form through `from_pandas`, those become nulls and
+  are dropped, which is usually what is wanted.
+- Polars keeps null and `NaN` apart; R's `NA` and Julia's `missing`
+  become nulls.
+
+See [Absent, null, NaN and zero](../features.md#absent-null-nan-and-zero).
+
+## Cleared form
+
+`nodal:form = cleared` writes **cleared values**: for each listed entity,
+the target `(class, parameter, alternative)` gets a value that states
+"no value here". In scenario resolution a cleared value wins or loses by
+rank like any value and masks the lower-ranked alternatives; see
+[Cleared values](../features.md#cleared-values-no-value-here).
+
+| Position | Name (recommended) | Arrow type | Content |
+|---|---|---|---|
+| 0 | `entity` | `utf8` (dictionary-encoded `utf8` is decoded) | entity name |
+
+- Exactly one column (E6 otherwise); a column named `value` is E6.
+- No null or empty entity name; each entity at most once per segment,
+  compared case-insensitively (E6). At least one row (E6).
+- The class, parameter, alternative and every entity must already exist
+  (another segment of the file may create them, or a template): a clear
+  never creates anything, and an unknown name fails the import (E6).
+- A cleared segment may share its target with one `long` or `dense`
+  segment of the same file, provided no entity is in both (E7 otherwise).
+  Two cleared segments with the same target are E7.
+- Clearing a value that is already cleared changes nothing (counted as
+  unchanged).
+
+The cleared form was added before the first release and is part of
+format version 1.0.
 
 ## Dense form
 
@@ -429,7 +479,7 @@ is stable; the message text may change between releases.
 | E4 | metadata or target problem | `nodal:segment_count`, `nodal:class`, `nodal:parameter` or `nodal:form` missing; unknown `nodal:form`; no alternative; `nodal:alternative` conflicts with `--alternative`; `--class`/`--parameter` assertion does not match |
 | E5 | warning only | unknown `nodal:` metadata key, ignored |
 | E6 | malformed payload or rejected by the core | unsupported Arrow type (`timestamp[ns]`, `large_utf8`, `float32`, …); run-end encoding; rank above 4; null where not allowed; zero-row segment; `entity`/`value` column out of place; label domain missing, invalid, repeating a label or not covering the data; duplicate index tuple or dense entity; rank-0 entity with several rows; timestamp outside the supported range (290309 BC to 294247 AD), including after conversion from s/ms; empty entity name or two spellings of one entity; type does not match the existing definition; entity of a multi-dimensional class does not exist; `--db` is not an initialized nodal-db database; trailing bytes after a segment; a stream cut off in the middle of a message |
-| E7 | duplicate target | two segments target the same `(class, parameter, alternative)` |
+| E7 | duplicate target | two value segments, or two cleared segments, target the same `(class, parameter, alternative)`; an entity both written and cleared |
 | E8 | dense shape error | value list length is not the product of the dimension list lengths; duplicate coordinate in a dimension list; empty dimension list |
 | E9 | database busy | the write lock could not be obtained, or a write conflict persisted, within the retry budget; retry later |
 | E10 | file truncated or mis-assembled | a segment lacks the end-of-stream marker; legacy 4-byte end marker; segments disagree on `nodal:segment_count`; actual segment count differs from the declared one; `nodal:segment_count` not a positive integer |
@@ -595,3 +645,5 @@ The null cell was dropped, and the labels sort by their domain order
 - [ ] Dense values flattened row-major (last dimension fastest).
 - [ ] Missing cells as null values (long form) or omitted rows, not as
       NaN.
+- [ ] "No value in this alternative" (masking lower alternatives) as a
+      `cleared` segment, never as all-null rows.

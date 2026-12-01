@@ -98,7 +98,9 @@ other names, for example a prefix of your tool's.
 | One value, or a few, by name | `read_value`, `read_values` | An index fetch: milliseconds instead of a read of every array. Up to **50 value hits** per call (a hit is an existing array value for one (entity, alternative) pair; 17 entities in 3 alternatives is 51, a full scan). |
 | The same by ids | `value_rows_for(parameter_definition_id, entity_ids, alternative_ids)` | |
 | Everything current, by ids | `value_rows` (rendered) or `value_cells` (positions only) | For bulk export, not for point reads. |
-| One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). |
+| One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row. |
+| One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. |
+| The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
 | Past state | `<table>_asof(c)`, `value_array_asof_for(c, …)` | They fail loudly instead of answering when an erasure removed content of that commit. |
@@ -112,9 +114,10 @@ These hold for every stable object with value columns (`value_cells`,
 
 - `tier` is one of `scalar`, `long`, `array`.
 - `value_kind` is one of `float`, `int`, `bool`, `string`, `date_time`,
-  `duration`. Exactly the `v_*` column(s) of the kind are non-NULL:
-  `v_float`, `v_int`, `v_bool`, `v_str`, `v_datetime`, and for a
-  duration both `v_dur_months` and `v_dur_micros`.
+  `duration`, `cleared`. Exactly the `v_*` column(s) of the kind are
+  non-NULL: `v_float`, `v_int`, `v_bool`, `v_str`, `v_datetime`, and for
+  a duration both `v_dur_months` and `v_dur_micros`; for `cleared`, none
+  (see [Cleared values and defaults](#cleared-values-and-defaults)).
 - `idx1_*` … `idx4_*` are the indices of dimensions 1 to 4, NULL beyond
   the value's rank and for kinds the axis does not have: `idxN_text` for
   label and time-pattern axes, `idxN_ts` for datetime and period axes,
@@ -151,6 +154,41 @@ These hold for every stable object with value columns (`value_cells`,
   other engines do not (in PostgreSQL an unquoted `user` is the session
   user, a silent wrong answer). Write `"commit"`, `"user"`,
   `"timestamp"` and `"values"`.
+
+## Cleared values and defaults
+
+A **cleared value** states that an alternative has no value for an
+entity's parameter. It is stored as a current row of the scalar tier with
+`value_kind = 'cleared'`, every `v_*` column NULL and no index; it takes
+part in scenario resolution like any value.
+
+- **Per-alternative reads** (`value_cells`, `value_rows`,
+  `value_rows_for`, `read_parameter`, `read_parameter_scalar`,
+  `read_values`, `read_value`) show it as a row with `tier = 'scalar'`,
+  `value_kind = 'cleared'` and every index and value column NULL, also
+  for an indexed parameter. The table macros take
+  `drop_cleared := TRUE` to leave such rows out (default `FALSE`);
+  the Python and Rust reads have the same option.
+- `read_parameter_dense` reads the array tier only, so it never shows a
+  cleared value (nor a scalar value). If you resolve scenarios yourself
+  from dense reads, take the winners from `scenario_value_resolved`.
+- **Resolution**: `value_keys`, `scenario_value_candidate`,
+  `scenario_value_resolved` and `scenario_value_conflict` carry a
+  `cleared` column. A winner with `cleared` true means the scenario has
+  no value for that entity and parameter: it masks every lower-ranked
+  alternative. `resolved_value_rows(scenario)` returns no row for it.
+- **History**: `value_timeline` has a `cleared` column; the mirrors
+  (`value_scalar_current`, `value_scalar_asof(c)`) show the rows as
+  stored.
+
+A parameter's **default** (`default_value`) is a declared fallback that
+nodal-db never applies: no read or resolution view substitutes it for a
+missing or cleared value. Whether it applies is the reading
+application's choice. `parameter_default_rows` lists the scalar
+defaults by name (with `parameter_definition_id` for joins with the
+id-level resolution views). `audit_missing_required_value` counts a
+default as satisfying `required` ("complete for a consumer that applies
+the declared default") and a cleared winner as no value.
 
 ## The commit log
 

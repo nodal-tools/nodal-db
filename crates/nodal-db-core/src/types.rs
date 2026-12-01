@@ -18,6 +18,15 @@ pub enum ValueKind {
     Duration,
 }
 
+/// The `value_kind` tag of a **cleared** value: a scalar-tier row with no
+/// payload (every `v_*` column NULL, no declared-member binding) that states
+/// "this alternative has no value for this parameter". It takes part in
+/// scenario resolution like any value and, when it wins, the scenario has no
+/// value for that entity and parameter (whether a definition default applies
+/// is the client's choice). Not a [`ValueKind`]: it has no measure, so it
+/// never appears in a long cell, an array, a default or a declared type.
+pub const CLEARED_KIND: &str = "cleared";
+
 impl ValueKind {
     /// The canonical `value_kind` tag.
     pub fn tag(self) -> &'static str {
@@ -614,6 +623,11 @@ pub struct WriteReport {
     /// equals it (same tier, binding, axes and stored payload): no row was
     /// closed out or inserted for them.
     pub values_unchanged: usize,
+    /// Cleared values written (`ChangeSet::clears`): each a new `cleared`
+    /// version, also counted in [`Self::values_written`]. A clear of a key
+    /// whose current value is already cleared counts in
+    /// [`Self::values_unchanged`] instead.
+    pub values_cleared: usize,
     /// Physical rows inserted/replaced as current across all values.
     pub rows_written: usize,
     /// Physical rows closed out / moved to a `_hist` twin across all values.

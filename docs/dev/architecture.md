@@ -425,6 +425,22 @@ and
   point, and the Python oracle normalizes with its own code over it, so
   neither depends on a platform's Unicode version.
 - The rank cap is 4.
+- **Cleared values** (`types::CLEARED_KIND`): a value can also be
+  *cleared*, a scalar-tier row with `value_kind = 'cleared'`, every
+  `v_*` NULL and no member binding, meaning "this alternative has no
+  value". It is not a NULL cell (NULL ≡ absent still holds for cells):
+  it is a value with no measure, written only by the scalar writer
+  (`history::ScalarWrite { value: None }`, encoded by `VCols::of_opt`,
+  the one encoder) from the `clears` channel of `api::commit`. Because
+  it is an ordinary scalar row, history, tier transitions (a clear over
+  an indexed value closes that tier in the same commit), skip-unchanged,
+  retention, erasure, compaction, extract, purge and object delete need
+  no code of their own. Resolution treats it as a candidate like any
+  value; a cleared winner means the scenario has no value. Clears resolve
+  their names strictly (no auto-create, `DbError::ClearUnknownReferent`)
+  after the segments of the call, and join the commit's scalar buffer.
+  Defaults: a `default_value` is a declared fallback the store never
+  applies (`parameter_default_rows` lists the scalar ones).
 
 ## 6. Concurrency and connection discipline
 
@@ -478,8 +494,8 @@ discipline. The client-side rules are in
 Value deletes, structural changes, object deletes, purges and metadata
 ride the same atomic commit as value writes (`api::commit`, which
 every wrapper calls). The order inside
-the transaction: structural changes, value writes, value deletes, object
-deletes, purges, then the metadata channel (`metadata.rs`): pool creates
+the transaction: structural changes, value writes (segments, then
+clears), value deletes, object deletes, purges, then the metadata channel (`metadata.rs`): pool creates
 and revisions, the keep / set / clear statements and value-link items,
 object links, pool deletes. The write path records which values got a
 new version (only for targets that carry value links, read once per

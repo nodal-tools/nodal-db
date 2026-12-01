@@ -366,6 +366,28 @@ def _describe_entry(value, limit: int = 60) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def null_leaf_counts(parsed) -> tuple[int, int]:
+    """``(null leaves, leaves)`` of a parsed Spine value: a map's entries
+    (nested maps included) whose value is ``None``, and all its entries. A
+    scalar, an array or a time series counts ``(0, 0)``: only a map entry can
+    be null (spinedb_api reads a null time-series entry as NaN, a real
+    float value, and cannot read an array with a null element)."""
+    import spinedb_api
+
+    if not isinstance(parsed, spinedb_api.Map):
+        return 0, 0
+    nulls = total = 0
+    for v in parsed.values:
+        if isinstance(v, spinedb_api.Map):
+            n, t = null_leaf_counts(v)
+            nulls += n
+            total += t
+        else:
+            total += 1
+            nulls += v is None
+    return nulls, total
+
+
 def flatten_value(parsed, residue: list, where: str, duplicates=None,
                   normalize_label=None) -> list[_LeafGroup]:
     """Flatten one parsed Spine value into leaf groups (one group per
@@ -415,6 +437,11 @@ def flatten_value(parsed, residue: list, where: str, duplicates=None,
         return out
 
     def add(kinds, names, idx_tuple, leaf_value):
+        if leaf_value is None:
+            # A null map entry is no value at that index (nodal-db stores no
+            # null cells): left out, counted by the caller
+            # (`null_leaf_counts`), not residue.
+            return
         lk = _leaf(leaf_value)
         if lk is None:
             residue.append(f"{where}: unrepresentable leaf {type(leaf_value).__name__} dropped")
@@ -763,7 +790,13 @@ class SpineImporter:
             observed: dict[tuple, dict] = {}
             # (class, param, alt, kinds, names, leaf) -> rows [(entity, *idx, v)]
             batches: dict[tuple, list] = {}
-            null_values = 0
+            null_entries = 0
+            # (class, parameter, alternative, entity) of every value that
+            # imports as a CLEARED value: a whole-value null, and a map whose
+            # every entry is null. In Spine both win their scenario rank and
+            # mask the lower-ranked alternatives' values; a cleared value does
+            # the same in nodal-db.
+            clears: list = []
             for pv in values:
                 cls = pv["entity_class_name"]
                 par = pv["parameter_definition_name"]
@@ -773,10 +806,17 @@ class SpineImporter:
                 except Exception as e:
                     rep.residue.append(f"{where}: unparseable value ({e})")
                     continue
-                if parsed is None:
-                    null_values += 1
-                    continue
                 ent_name = pv.get("entity_name") or "__".join(pv["entity_byname"])
+                if parsed is None:
+                    clears.append((cls, par, pv["alternative_name"], ent_name))
+                    continue
+                n_null, n_leaves = null_leaf_counts(parsed)
+                if n_leaves and n_null == n_leaves:
+                    # every entry null: masks the lower ranks, supplies nothing
+                    clears.append((cls, par, pv["alternative_name"], ent_name))
+                    log.info("all-null map imported as a cleared value: %s", where)
+                    continue
+                null_entries += n_null
 
                 def on_duplicate(path, key, entries, kept, spellings, _cls=cls,
                                  _par=par, _ent=ent_name, _alt=pv["alternative_name"]):
@@ -802,8 +842,11 @@ class SpineImporter:
                     batches.setdefault(bkey, []).extend(
                         (ent_name, *row) for row in g.rows
                     )
-            if null_values:
-                rep.residue.append(f"{null_values} null parameter value(s) dropped")
+            if null_entries:
+                rep.residue.append(
+                    f"{null_entries} null map entr{'y' if null_entries == 1 else 'ies'} "
+                    "left out: a null entry is no value at that index (nodal-db stores no "
+                    "null cells)")
 
             # ---- drift table (declared vs observed) ----------------------
             declared_by_def: dict[tuple, set] = {}
@@ -1030,11 +1073,19 @@ class SpineImporter:
                     wave_targets.append({target})
             total_written = 0
             total_unchanged = 0
+            total_cleared = 0
+            # The cleared values ride the first wave (or a commit of their
+            # own when there is no value to write): a Spine key has one
+            # value, so a clear never names a key a segment writes.
+            if clears and not waves:
+                waves.append([])
             for i, wave in enumerate(waves):
+                wave_clears = clears if i == 0 else []
                 repd = db.commit(
-                    segments=wave, user=self.user,
+                    segments=wave, clears=wave_clears, user=self.user,
                     message=f"spine import: values ({i + 1}/{len(waves)})",
                 )
+                total_cleared += repd.get("values_cleared", 0)
                 # values_written counts changed values only; values equal to
                 # the stored ones are values_unchanged (and a wave with no
                 # change makes no commit: commit_id 0).
@@ -1045,6 +1096,10 @@ class SpineImporter:
                     rep.write_warnings.append(w)
             rep.counts["value_batches"] = len(segments)
             rep.counts["values_written"] = total_written
+            if clears:
+                # Spine null values (and all-null maps), imported as cleared
+                # values (part of values_written).
+                rep.counts["values_cleared"] = total_cleared
             if total_unchanged:
                 rep.counts["values_unchanged"] = total_unchanged
 

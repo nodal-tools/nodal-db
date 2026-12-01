@@ -400,6 +400,8 @@ WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
 -- value's real change points. Every boundary before E is moved to E, so
 -- no long span starts before E (the cells then valid sum into one span
 -- from E). The scalar and array legs carry their versions verbatim.
+-- `cleared` (appended) marks a cleared version (value_kind 'cleared'). A
+-- retention stub keeps its value_kind, so a closed clear stays visible.
 -- @surface: stable
 CREATE VIEW value_timeline AS
 WITH long_horizon AS (
@@ -437,22 +439,23 @@ long_spans AS (
                ORDER BY c)
 )
 SELECT entity_id, parameter_definition_id, alternative_id, 'scalar' AS tier,
-       version, valid_from_commit, valid_to_commit, content_retained
+       version, valid_from_commit, valid_to_commit, content_retained,
+       value_kind = 'cleared' AS cleared
 FROM value_scalar
 UNION ALL
 SELECT entity_id, parameter_definition_id, alternative_id, 'long',
        row_number() OVER (PARTITION BY entity_id, parameter_definition_id, alternative_id
                           ORDER BY valid_from_commit),
-       valid_from_commit, valid_to_commit, stubs = 0
+       valid_from_commit, valid_to_commit, stubs = 0, FALSE
 FROM long_spans
 WHERE live > 0
 UNION ALL
 SELECT entity_id, parameter_definition_id, alternative_id, 'array',
-       version, valid_from_commit, NULL, TRUE
+       version, valid_from_commit, NULL, TRUE, FALSE
 FROM value_array
 UNION ALL
 SELECT entity_id, parameter_definition_id, alternative_id, 'array',
-       version, valid_from_commit, valid_to_commit, content_retained
+       version, valid_from_commit, valid_to_commit, content_retained, FALSE
 FROM value_array_hist;
 
 -- Untrusted/stubbed history spans (left by the recovery protocol or the

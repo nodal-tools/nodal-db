@@ -539,9 +539,31 @@ WHERE d.pos < 0 OR d.pos >= a.length;
 
 -- Type-conformance: populated value columns must agree with value_kind
 -- (possible only for out-of-contract writers). Unknown future kinds are
--- skipped (Decision 4 additive door).
+-- skipped (Decision 4 additive door). A 'cleared' row has no payload and
+-- no member binding, and exists only in value_scalar: a cleared scalar row
+-- with a payload or a binding, and a 'cleared' long row or definition
+-- value row, are findings.
 -- @surface: advisory
 CREATE VIEW audit_type_conformance AS
+SELECT 'value_scalar' AS src_table, entity_id, parameter_definition_id, alternative_id, value_kind
+FROM value_scalar
+WHERE valid_to_commit IS NULL AND value_kind = 'cleared'
+  AND (v_float IS NOT NULL OR v_int IS NOT NULL OR v_bool IS NOT NULL OR v_str IS NOT NULL
+       OR v_datetime IS NOT NULL OR v_dur_months IS NOT NULL OR v_dur_micros IS NOT NULL
+       OR parameter_type_id IS NOT NULL)
+UNION ALL
+SELECT 'value_long', entity_id, parameter_definition_id, alternative_id, value_kind
+FROM value_long
+WHERE valid_to_commit IS NULL AND value_kind = 'cleared'
+UNION ALL
+SELECT 'definition_value_scalar', NULL::BIGINT, parameter_definition_id, NULL::BIGINT, value_kind
+FROM definition_value_scalar
+WHERE valid_to_commit IS NULL AND value_kind = 'cleared'
+UNION ALL
+SELECT 'definition_value_long', NULL::BIGINT, parameter_definition_id, NULL::BIGINT, value_kind
+FROM definition_value_long
+WHERE valid_to_commit IS NULL AND value_kind = 'cleared'
+UNION ALL
 SELECT 'value_scalar' AS src_table, entity_id, parameter_definition_id, alternative_id, value_kind
 FROM value_scalar
 WHERE valid_to_commit IS NULL AND content_retained
@@ -752,7 +774,8 @@ WHERE vk.tier <> 'scalar'
 -- (D2(a) bundle, template_ir_plan §3.3.4 / critique m5: a template-declared
 -- DEFAULT violating its own value list — the exact authoring typo a loader
 -- exists to catch — was previously invisible). Definition-scoped rows carry
--- no entity/alternative; src_table names the slot instead.
+-- no entity/alternative; src_table names the slot instead. A cleared value
+-- has no measure, so it is never a list violation.
 -- @surface: advisory
 CREATE VIEW audit_value_list_membership AS
 SELECT 'value_scalar' AS src_table,
@@ -761,7 +784,7 @@ FROM value_scalar vs
 JOIN parameter_definition pd
   ON pd.id = vs.parameter_definition_id AND pd.valid_to_commit IS NULL
  AND pd.parameter_value_list_id IS NOT NULL
-WHERE vs.valid_to_commit IS NULL AND vs.content_retained
+WHERE vs.valid_to_commit IS NULL AND vs.content_retained AND vs.value_kind <> 'cleared'
   AND NOT EXISTS (
     SELECT 1 FROM list_value lv
     WHERE lv.parameter_value_list_id = pd.parameter_value_list_id

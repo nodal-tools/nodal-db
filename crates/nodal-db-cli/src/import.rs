@@ -22,7 +22,7 @@ use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use arrow::ipc::reader::StreamReader;
 use arrow::record_batch::RecordBatch;
 
-use nodal_db_core::api::{commit, ChangeSet, Segment};
+use nodal_db_core::api::{commit, ChangeSet, ClearKey, Segment};
 use nodal_db_core::canon::timestamp_in_range;
 use nodal_db_core::error::DbError;
 use nodal_db_core::reconstruct::expand_dense_row;
@@ -171,12 +171,46 @@ pub fn run(args: &ImportArgs) -> Result<()> {
     // (§4.2 — core name resolution folds via DuckDB lower(), which is Unicode;
     // alternative names carry no ASCII charset CHECK, so the fold here must be
     // Unicode too or Ä/ä-aliased targets slip past — critique F3).
+    // A `cleared` segment has its own target set: it may share its target
+    // with one value segment, with disjoint entities (checked below).
     let mut targets: HashSet<(String, String, String)> = HashSet::new();
+    let mut cleared_targets: HashSet<(String, String, String)> = HashSet::new();
     let mut segments: Vec<Segment> = Vec::with_capacity(raws.len());
+    let mut clears: Vec<ClearKey> = Vec::new();
+    // Per cleared segment: its target, the folded names it clears, its
+    // ordinal.
+    type ClearedSet = ((String, String, String), HashSet<String>, usize);
+    let mut cleared_sets: Vec<ClearedSet> = Vec::new();
     let mut budget = DecodeBudget::default();
     for (raw, meta) in raws.iter().zip(&metas) {
         let alternative = effective_alternative(raw.ordinal, meta, args)?;
         assert_flags(raw.ordinal, meta, args)?;
+        if meta.form == Form::Cleared {
+            let target = (
+                fold_name(&meta.class),
+                fold_name(&meta.parameter),
+                fold_name(&alternative),
+            );
+            if !cleared_targets.insert(target.clone()) {
+                bail!(
+                    "E7: duplicate cleared target {}:{} (alternative {:?}) across segments \
+                     (comparison is case-insensitive)",
+                    meta.class,
+                    meta.parameter,
+                    alternative
+                );
+            }
+            let names = cleared_entities(raw, meta)?;
+            let folded: HashSet<String> = names.iter().map(|n| fold_name(n)).collect();
+            cleared_sets.push((target, folded, raw.ordinal));
+            clears.extend(names.into_iter().map(|entity| ClearKey {
+                class: meta.class.clone(),
+                parameter: meta.parameter.clone(),
+                alternative: alternative.clone(),
+                entity,
+            }));
+            continue;
+        }
         if !targets.insert((
             fold_name(&meta.class),
             fold_name(&meta.parameter),
@@ -202,11 +236,44 @@ pub fn run(args: &ImportArgs) -> Result<()> {
         });
     }
 
+    // E7: an entity both written by a value segment and cleared by a cleared
+    // segment of the same target.
+    for (target, folded, ordinal) in &cleared_sets {
+        for seg in &segments {
+            let st = (
+                fold_name(&seg.class),
+                fold_name(&seg.parameter),
+                fold_name(&seg.alternative),
+            );
+            if st != *target {
+                continue;
+            }
+            for b in &seg.batches {
+                let Some(names) = b.column(0).as_any().downcast_ref::<StringArray>() else {
+                    continue;
+                };
+                if let Some(n) = names
+                    .iter()
+                    .flatten()
+                    .find(|n| folded.contains(&fold_name(n)))
+                {
+                    bail!(
+                        "E7: segment {ordinal} ({}:{}) clears entity {n:?}, which a value \
+                         segment of the same target writes: an entity is either written or \
+                         cleared in one import",
+                        seg.class,
+                        seg.parameter
+                    );
+                }
+            }
+        }
+    }
+
     let opts = WriteOptions {
         retain_content: args.retain_content,
         ..Default::default()
     };
-    let n_segments = segments.len();
+    let n_segments = segments.len() + cleared_sets.len();
     // The import's keep / clear statement (one save-scope item of the
     // metadata channel, through the one write entry point).
     let metadata = match args.value_metadata {
@@ -221,6 +288,7 @@ pub fn run(args: &ImportArgs) -> Result<()> {
     };
     let set = ChangeSet {
         segments,
+        clears,
         metadata,
         ..Default::default()
     };
@@ -255,12 +323,13 @@ pub fn run(args: &ImportArgs) -> Result<()> {
         );
     } else {
         say!(
-            "imported {}: commit {}, {} segment(s), {} value(s) written, {} unchanged, \
-             {} row(s) written, axes {} created / {} reused, tiers [{}]",
+            "imported {}: commit {}, {} segment(s), {} value(s) written ({} cleared), \
+             {} unchanged, {} row(s) written, axes {} created / {} reused, tiers [{}]",
             args.file.display(),
             report.commit_id,
             n_segments,
             report.values_written,
+            report.values_cleared,
             report.values_unchanged,
             report.rows_written,
             report.axes_created,
@@ -701,6 +770,9 @@ fn classify_termination(seg: &[u8]) -> Result<Termination> {
 enum Form {
     Long,
     Dense,
+    /// One `entity` column: each listed entity's value of the target is
+    /// cleared (a cleared value: "this alternative has no value").
+    Cleared,
 }
 
 struct SegMeta {
@@ -759,9 +831,11 @@ fn parse_meta(ordinal: usize, schema: &Schema) -> Result<SegMeta> {
     let form = match md.get("nodal:form").map(String::as_str) {
         Some("long") => Form::Long,
         Some("dense") => Form::Dense,
+        Some("cleared") => Form::Cleared,
         Some(other) => bail!(
             "E4: segment {ordinal} ({class}:{parameter}): unknown nodal:form {other:?} \
-             (this reader supports long | dense; a newer format minor version may add forms)"
+             (this reader supports long | dense | cleared; a newer format minor version may \
+             add forms)"
         ),
         None => bail!("E4: segment {ordinal} ({class}:{parameter}): nodal:form is missing"),
     };
@@ -917,7 +991,72 @@ fn normalize_segment(
             .iter()
             .map(|b| expand_dense_batch(&tag, b, budget))
             .collect(),
+        Form::Cleared => unreachable!("cleared segments are read by cleared_entities"),
     }
+}
+
+/// The entity names of a `cleared` segment (§ "Cleared form"): exactly one
+/// column, `utf8` (dictionary-encoded `utf8` is decoded), no null or empty
+/// name, no entity twice (compared by the core's name identity), at least
+/// one row. Any violation is E6.
+fn cleared_entities(raw: &RawSegment, meta: &SegMeta) -> Result<Vec<String>> {
+    let tag = format!(
+        "segment {} ({}:{})",
+        raw.ordinal, meta.class, meta.parameter
+    );
+    let ncols = raw.schema.fields().len();
+    if ncols != 1 {
+        bail!(
+            "E6: {tag}: a cleared segment has exactly one column (the entity names), got {ncols}"
+        );
+    }
+    let field = &raw.schema.fields()[0];
+    // The reserved column names are an ASCII vocabulary, not user names.
+    #[allow(clippy::disallowed_methods)]
+    if field.name().eq_ignore_ascii_case("value") {
+        bail!("E6: {tag}: a cleared segment's one column is the entity column, not \"value\"");
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for b in &raw.batches {
+        let col = b.column(0);
+        let col: ArrayRef = match col.data_type() {
+            DataType::Utf8 => Arc::clone(col),
+            DataType::Dictionary(_, v) if **v == DataType::Utf8 => cast(col, &DataType::Utf8)?,
+            other => {
+                bail!("E6: {tag}: the entity column of a cleared segment must be utf8, got {other}")
+            }
+        };
+        let names = col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| anyhow!("E6: {tag}: the entity column is not a utf8 array"))?;
+        for n in names.iter() {
+            let Some(n) = n else {
+                bail!("E6: {tag}: null entity name in a cleared segment");
+            };
+            if n.trim().is_empty() {
+                bail!("E6: {tag}: empty entity name in a cleared segment");
+            }
+            if n.len() > MAX_NAME_BYTES {
+                bail!(
+                    "E6: {tag}: an entity name of {} bytes is longer than {MAX_NAME_BYTES}",
+                    n.len()
+                );
+            }
+            if !seen.insert(fold_name(n)) {
+                bail!(
+                    "E6: {tag}: entity {n:?} is listed twice in a cleared segment (names are \
+                     compared case-insensitively)"
+                );
+            }
+            out.push(n.to_string());
+        }
+    }
+    if out.is_empty() {
+        bail!("E6: {tag}: zero rows — nothing to clear");
+    }
+    Ok(out)
 }
 
 /// A column literally named `entity`/`value` (case-insensitively) at a

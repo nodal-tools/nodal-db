@@ -14,8 +14,8 @@ The first public release, for test users.
 | Version | 0.1.0 |
 |---|---|
 | Package (the Rust crates, the `nodal-db` CLI, the `nodal-db` Python package) | 0.1.0 |
-| Schema version (the table layout of the files it writes) | 7 |
-| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.7 (`contract_major` 1, `revision` 7) |
+| Schema version (the table layout of the files it writes) | 8 |
+| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.8 (`contract_major` 1, `revision` 8) |
 | Bulk import format (`nodal:format_version`) | 1.0 |
 
 See [Versions and compatibility](https://nodal-tools.github.io/nodal-db/versions/).
@@ -52,6 +52,20 @@ major changes.
 - **One canonicalizer**: every writer (Rust, the CLI, Python) goes through
   the same pipeline, so the same data always produces the same stored
   bytes and content hashes.
+- **Cleared values**: an alternative can state that a parameter has *no
+  value* (`ChangeSet::clears` / `api::clear_values` in Rust,
+  `db.commit(clears=…)` / `db.clear_values` in Python, the bulk
+  `nodal:form = cleared` segment). In scenario resolution a cleared value
+  wins or loses by rank like any value and masks the lower-ranked
+  alternatives; a deleted value lets them through. The resolution views
+  carry a `cleared` column, `resolved_value_rows` leaves cleared winners
+  out, and the per-alternative reads show cleared rows unless asked to
+  drop them (`drop_cleared`). The Spine importer imports a null value (and
+  a map whose entries are all null) as a cleared value, and leaves a
+  single null map entry out with a counted report line.
+- **Declared defaults**: a parameter's `default_value` is a declared
+  fallback the store never applies; `parameter_default_rows` (Python
+  `db.parameter_defaults()`) lists the scalar defaults by name.
 - **Append-only history** with as-of reads at any commit; long values are
   diffed per cell, and an unchanged write makes no new version (a call
   that changes nothing makes no commit).

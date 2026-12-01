@@ -203,6 +203,15 @@ pub enum DbError {
     #[error("{}", .0.message)]
     WriteAndDeleteSameKey(Box<WriteAndDeleteSameKeyDetails>),
 
+    /// A clear (`ChangeSet::clears`, `api::clear_values`) names a class,
+    /// parameter, alternative or entity that does not exist. A clear never
+    /// creates anything: it states "no value here" about an existing
+    /// parameter of an existing entity, in an existing alternative (one the
+    /// same call's structural changes create counts). Nothing was written;
+    /// the transaction rolls back. Boxed like [`DbError::CoveredWrite`].
+    #[error("{}", .0.message)]
+    ClearUnknownReferent(Box<ClearUnknownReferentDetails>),
+
     /// A `commit` call renamed classes or parameters of a
     /// template-stamped database (metadata `template_name` present)
     /// without `allow_on_template` on the item. The core cannot tell which classes and parameters the template
@@ -322,6 +331,19 @@ pub struct WriteAndDeleteSameKeyDetails {
     /// The resolved ids, when the resolved-id check found them; `None`
     /// from the up-front name check.
     pub resolved: Option<(i64, i64, i64)>,
+    pub message: String,
+}
+
+/// [`DbError::ClearUnknownReferent`]'s payload.
+#[derive(Debug)]
+pub struct ClearUnknownReferentDetails {
+    /// The clear key's 0-based index in the call's clear list.
+    pub key_index: usize,
+    /// Which name did not resolve: `"class"`, `"parameter"`,
+    /// `"alternative"` or `"entity"`.
+    pub level: String,
+    /// The unresolved name, as written (in NFC).
+    pub name: String,
     pub message: String,
 }
 

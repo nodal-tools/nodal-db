@@ -3634,10 +3634,12 @@ fn execute_action(
                 params![pt_id],
                 |r| r.get(0),
             )?;
+            // A cleared value binds no member by design: not a pre-D11 row.
             let unbound: i64 = conn.query_row(
                 "SELECT \
                    (SELECT count(*) FROM value_scalar WHERE parameter_definition_id = ?1 \
-                      AND parameter_type_id IS NULL AND valid_to_commit IS NULL) + \
+                      AND parameter_type_id IS NULL AND valid_to_commit IS NULL \
+                      AND value_kind <> 'cleared') + \
                    (SELECT count(*) FROM value_long WHERE parameter_definition_id = ?1 \
                       AND parameter_type_id IS NULL AND valid_to_commit IS NULL) + \
                    (SELECT count(*) FROM value_array WHERE parameter_definition_id = ?1 \
@@ -4027,6 +4029,7 @@ fn apply_value_map(
     let keys: Vec<&str> = map.keys().map(|k| k.as_str()).collect();
     match unmapped {
         UnmappedValues::Keep => {}
+        // A cleared value has no string to map: never "unmapped".
         UnmappedValues::Error => {
             let placeholders = vec!["?"; keys.len()].join(", ");
             let mut binds: Vec<duckdb::types::Value> = vec![pd_id.into()];
@@ -4038,6 +4041,7 @@ fn apply_value_map(
                 &format!(
                     "SELECT count(*) FROM value_scalar \
                      WHERE valid_to_commit IS NULL AND parameter_definition_id = ? \
+                       AND value_kind <> 'cleared' \
                        AND NOT (value_kind = 'string' AND v_str IN ({placeholders}))"
                 ),
                 duckdb::params_from_iter(binds.iter()),
@@ -4489,11 +4493,14 @@ fn execute_step(
                     // kind among the source's current scalars must have a
                     // live rank-0 member on the TARGET — a carried value must
                     // instantiate a member the write path itself would
-                    // accept, never the NULL-binding fallback.
+                    // accept, never the NULL-binding fallback. A cleared
+                    // value binds no member by design, so it needs none (it
+                    // is carried like any scalar below).
                     let mut stmt = conn.prepare(
                         "SELECT DISTINCT s.value_kind FROM value_scalar s \
                          WHERE s.parameter_definition_id = ?1 \
                            AND s.valid_to_commit IS NULL \
+                           AND s.value_kind <> 'cleared' \
                            AND NOT EXISTS (SELECT 1 FROM parameter_type pt \
                                  WHERE pt.parameter_definition_id = ?2 \
                                    AND pt.valid_to_commit IS NULL \

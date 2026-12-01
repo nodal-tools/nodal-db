@@ -606,7 +606,7 @@ fn point_read_macros_fetch_payloads_by_index() {
 /// The core's prepared statement (`api::READ_VALUES_SQL`) with the name lists
 /// BOUND as parameters, as `api::read_values` runs it: the payload scan stays
 /// an index scan for a hit, the omitted-alternative default (NULL), a scalar
-/// parameter and empty lists.
+/// parameter, `drop_cleared` and empty lists.
 #[test]
 fn prepared_read_values_with_bound_lists_uses_the_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -619,27 +619,68 @@ fn prepared_read_values_with_bound_lists_uses_the_index() {
     for (label, args, want) in [
         (
             "bound: 1 key",
-            vec![t("node"), t("profile"), list(&["n10"]), list(&["Base"])],
+            vec![
+                t("node"),
+                t("profile"),
+                list(&["n10"]),
+                list(&["Base"]),
+                Value::Boolean(false),
+            ],
             STEPS,
         ),
         (
             "bound: alternatives NULL",
-            vec![t("node"), t("profile"), list(&["N10"]), Value::Null],
+            vec![
+                t("node"),
+                t("profile"),
+                list(&["N10"]),
+                Value::Null,
+                Value::Boolean(false),
+            ],
             3 * STEPS,
         ),
         (
             "bound: 20 keys",
-            vec![t("node"), t("profile"), list(&twenty), list(&["base"])],
+            vec![
+                t("node"),
+                t("profile"),
+                list(&twenty),
+                list(&["base"]),
+                Value::Boolean(false),
+            ],
             20 * STEPS,
         ),
         (
             "bound: scalar parameter",
-            vec![t("node"), t("cap"), list(&["n10"]), Value::Null],
+            vec![
+                t("node"),
+                t("cap"),
+                list(&["n10"]),
+                Value::Null,
+                Value::Boolean(false),
+            ],
             3,
         ),
         (
+            "bound: 1 key, drop_cleared",
+            vec![
+                t("node"),
+                t("profile"),
+                list(&["n10"]),
+                list(&["Base"]),
+                Value::Boolean(true),
+            ],
+            STEPS,
+        ),
+        (
             "bound: empty lists",
-            vec![t("node"), t("profile"), list(&[]), list(&[])],
+            vec![
+                t("node"),
+                t("profile"),
+                list(&[]),
+                list(&[]),
+                Value::Boolean(false),
+            ],
             0,
         ),
     ] {

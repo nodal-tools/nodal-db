@@ -381,7 +381,7 @@ fn surface_tag_census() {
             count("advisory"),
             count("internal")
         ),
-        (37, 72, 29, 9)
+        (38, 72, 29, 9)
     );
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("census.duckdb");
@@ -622,7 +622,7 @@ fn a_newer_file_is_never_downgraded_and_reads_use_its_surface() {
     c.execute_batch(
         "DROP MACRO TABLE read_values;
          CREATE MACRO read_values(class_name, parameter_name, entity_names, \
-                                  alternative_names := NULL) AS TABLE
+                                  alternative_names := NULL, drop_cleared := FALSE) AS TABLE
          SELECT 'from-the-file' AS entity;",
     )
     .unwrap();

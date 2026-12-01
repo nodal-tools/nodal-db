@@ -1215,6 +1215,7 @@ fn every_channel() -> ChangeSet {
             alternative: "Base".into(),
             entity: "e38".into(),
         }],
+        clears: vec![],
         object_deletes: vec![by_name("node", "e39")],
         purges: vec![PurgeRequest::new(PurgeScope::Entities {
             class: Some("spare".into()),

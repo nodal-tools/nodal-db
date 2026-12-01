@@ -14,8 +14,11 @@ WHERE s.valid_to_commit IS NULL
                   WHERE sa.scenario_id = s.id AND sa.valid_to_commit IS NULL);
 
 -- Required parameters (#2710) on active entities with neither a resolved
--- value nor a definition default (default_value is the resolution fallback,
--- #1598) — per scenario. Zero-alternative scenarios are excluded (critique
+-- value nor a definition default — per scenario. A cleared winner is NO
+-- resolved value. A declared default_value counts as satisfying `required`:
+-- the result is "complete for a consumer that applies the declared
+-- default" (the store itself never substitutes it; #1598, owner decision
+-- 2026-12-01). Zero-alternative scenarios are excluded (critique
 -- M3): they cannot resolve anything and are already the red flag
 -- audit_scenario_empty raises — flooding this view with every required
 -- parameter would drown the real signal.
@@ -34,7 +37,8 @@ WHERE e.valid_to_commit IS NULL
   AND NOT EXISTS (SELECT 1 FROM scenario_value_resolved r
                   WHERE r.scenario_id = act.scenario_id
                     AND r.entity_id = e.id
-                    AND r.parameter_definition_id = pd.id)
+                    AND r.parameter_definition_id = pd.id
+                    AND NOT r.cleared)
   AND NOT EXISTS (SELECT 1 FROM definition_value_scalar d
                   WHERE d.parameter_definition_id = pd.id
                     AND d.slot = 'default_value' AND d.valid_to_commit IS NULL)

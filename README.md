@@ -33,7 +33,7 @@ Release 0.1.0 is the first public release; the 0.x releases are for test
 users. A release carries four versions: the package version (semver,
 shared by the crates, the `nodal-db` CLI and the `nodal-db` Python
 package), the schema version of the files it writes (an integer, now
-`7`), the read-surface contract (`SELECT * FROM nodal_read_surface()`)
+`8`), the read-surface contract (`SELECT * FROM nodal_read_surface()`)
 and the bulk import format version (`1.0`). Through 0.x a new schema
 version means re-creating files (init + import, no migrations);
 migrations start at 1.0.0. Details:

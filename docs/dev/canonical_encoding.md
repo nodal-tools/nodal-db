@@ -789,7 +789,8 @@ unchanged: the §8 rehash-stable rule applied to values.
 | 1 | primary measure | the single populated `v_*` for `value_kind` | `values` or `values_int` |
 | 2 | (reserved, future) | e.g. `v_imag` | e.g. `values_imag` |
 
-Slot 1 (the primary measure) is always present. Slot 2 and later are
+Slot 1 (the primary measure) is always present, except for a **cleared**
+value (§9.7), which has no measure. Slot 2 and later are
 emitted **only if populated**; on every existing single-component value
 they are NULL and emit nothing, so adding them leaves existing value bytes
 and hashes unchanged. NULL and absent are the same thing in canonical
@@ -829,6 +830,18 @@ only thing it gives up is cross-key value dedup, which is not a use case.
 The component-wise, populated-columns-only rule (§9.1, §9.4) applies
 independently to the measure block, so a future second component slot
 never changes an existing value's encoding.
+
+---
+
+9.7. **Cleared values.** A cleared value (`value_kind` tag `cleared`:
+"this alternative has no value") has no shape and no measure. Its
+canonical bytes are: the key block; the `value_kind` tag `"cleared"`
+(§3.4); the tier tag `0x00` (scalar); the shape block with rank `0`; and a
+component block with count `0` (no component). The kind tag differs from
+every measure kind, so no cleared value can byte-collide with a value that
+has a measure. Stored, it is a `value_scalar` row with that tag, every
+`v_*` column NULL and `parameter_type_id` NULL. Conformance vector:
+`conformance/value_vectors/v15_scalar_cleared.json`.
 
 ---
 

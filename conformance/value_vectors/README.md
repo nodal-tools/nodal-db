@@ -54,6 +54,10 @@ identifier strings are NFC-normalized (§3.4): in a value encoding, that is the
 and NFC spellings of one letter side by side) pin this; an implementation that
 normalizes string values fails both.
 
+**Cleared values.** `v15` is a cleared value (§9.7, content type
+`Cleared`): the `cleared` kind tag, the scalar tier tag, rank 0 and an empty
+component block (count 0), with no measure.
+
 The goldens are authoritative literals — no in-test regeneration (same policy as
 `../encoding_vectors/README.md`). Changing one is a rehash-class event
 (spec §2.4): edit by hand, then confirm both the Rust runner and the Python

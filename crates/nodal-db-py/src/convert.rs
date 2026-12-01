@@ -29,10 +29,10 @@ use nodal_db_core::types::{
 };
 
 use crate::{
-    ApiError, ArrowError, Busy, CanonError, Conflict, CoveredWrite, DatabaseError, InternalError,
-    ReadSurfaceStale, SchemaError, SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge,
-    TemplateStampedRename, UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated,
-    VersionTooOld, WriteAndDeleteSameKey,
+    ApiError, ArrowError, Busy, CanonError, ClearUnknownReferent, Conflict, CoveredWrite,
+    DatabaseError, InternalError, ReadSurfaceStale, SchemaError, SchemaMismatch, ShadowedBuiltin,
+    Stale, TemplateStampedPurge, TemplateStampedRename, UndeclaredValueType, UnreplayableWal,
+    ValueMetadataUnstated, VersionTooOld, WriteAndDeleteSameKey,
 };
 
 /// `DbError` -> the one exception hierarchy. Message text is the core's own
@@ -59,6 +59,17 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             d.entity,
             d.resolved,
         ),
+        DbError::ClearUnknownReferent(d) => {
+            let err = ClearUnknownReferent::new_err(msg);
+            Python::attach(|py| {
+                let v = err.value(py);
+                // Best-effort: the message carries the same information.
+                let _ = v.setattr("key_index", d.key_index);
+                let _ = v.setattr("level", d.level);
+                let _ = v.setattr("name", d.name);
+            });
+            err
+        }
         DbError::SchemaMismatch {
             found, expected, ..
         } => schema_mismatch_err(msg, found, expected),
@@ -429,11 +440,21 @@ pub(crate) fn type_decls_from_py(
 /// A value-delete key: a `(class, parameter, alternative, entity)` 4-tuple
 /// (or any sequence of 4 strings).
 pub(crate) fn delete_key_from_py(obj: &Bound<'_, PyAny>) -> PyResult<DeleteKey> {
+    value_key_from_py(obj, "delete")
+}
+
+/// A clear key: the same `(class, parameter, alternative, entity)` tuple as
+/// a delete key.
+pub(crate) fn clear_key_from_py(obj: &Bound<'_, PyAny>) -> PyResult<DeleteKey> {
+    value_key_from_py(obj, "clear")
+}
+
+fn value_key_from_py(obj: &Bound<'_, PyAny>, what: &str) -> PyResult<DeleteKey> {
     let (class, parameter, alternative, entity): (String, String, String, String) =
         obj.extract().map_err(|_| {
-            ApiError::new_err(
-                "delete key must be a (class, parameter, alternative, entity) tuple of strings",
-            )
+            ApiError::new_err(format!(
+                "{what} key must be a (class, parameter, alternative, entity) tuple of strings"
+            ))
         })?;
     Ok(DeleteKey {
         class,
@@ -1459,6 +1480,7 @@ pub(crate) fn report_to_py<'py>(py: Python<'py>, r: &WriteReport) -> PyResult<Bo
     d.set_item("commit_id", r.commit_id)?;
     d.set_item("values_written", r.values_written)?;
     d.set_item("values_unchanged", r.values_unchanged)?;
+    d.set_item("values_cleared", r.values_cleared)?;
     d.set_item("rows_written", r.rows_written)?;
     d.set_item("rows_closed", r.rows_closed)?;
     d.set_item("axes_created", r.axes_created)?;

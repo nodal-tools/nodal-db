@@ -550,6 +550,10 @@ pub enum ValueContent<'a> {
         axis_hashes: &'a [u64],
         cells: &'a [(Vec<i32>, ScalarValue)],
     },
+    /// A cleared value (`types::CLEARED_KIND`): no shape and no measure.
+    /// Encodes as the `cleared` kind tag, the scalar tier tag, rank 0 and an
+    /// EMPTY component block (`k = 0`, spec §9.4's one exception).
+    Cleared,
 }
 
 /// A `u8` component-count prefix then `k` present-only entries, each a `u8`
@@ -612,7 +616,8 @@ const TIER_LONG: u8 = 0x02;
 ///      - array:  one component block whose slot-1 bytes are a `u32` element
 ///        count then each canonical DOUBLE, row-major (§9.5);
 ///      - long:   a `u32` cell count, then per cell the positions (`i32` LE per
-///        axis) + a component block of the cell measure.
+///        axis) + a component block of the cell measure;
+///      - cleared: an empty component block (count `0`): the kind has no measure.
 ///
 /// Errors only on a NaN measure (§3.3.1).
 pub fn encode_value(key: &ValueKey, content: &ValueContent) -> Result<Vec<u8>, EncodeError> {
@@ -642,6 +647,12 @@ pub fn encode_value(key: &ValueKey, content: &ValueContent) -> Result<Vec<u8>, E
                 push_double(&mut payload, *x, NanPolicy::Canonicalize)?;
             }
             push_component_block(&mut out, &[(1u8, payload)]);
+        }
+        ValueContent::Cleared => {
+            push_string(&mut out, crate::types::CLEARED_KIND);
+            out.push(TIER_SCALAR);
+            push_shape(&mut out, &[]);
+            push_component_block(&mut out, &[]);
         }
         ValueContent::Long {
             value_kind,

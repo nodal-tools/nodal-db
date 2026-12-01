@@ -288,19 +288,23 @@ pub(crate) fn failure_backoff_commits(n: u64) -> u64 {
 /// `parameter_value_metadata` and the `database_property` table (this
 /// version) — bump; the pre-0.1.0 format freeze (7: plain integer versions
 /// from here on, `version INTEGER`, time-pattern clauses, the `nodal:` core
-/// namespace and the new core keys, wider CHECK lists) — bump.
+/// namespace and the new core keys, wider CHECK lists) — bump; 8: the
+/// `cleared` value kind (`types::CLEARED_KIND`) — bump by owner decision
+/// (2026-12-01) although the copy contract is unchanged: the stored rows
+/// gain a meaning an older build would resolve wrongly (a cleared winner
+/// read as an empty value), so older builds must refuse the file.
 /// Consequence of a bump: existing files refuse writes and compaction until re-created
 /// (init + import) — through 0.x, re-creating IS the migration story.
 ///
 /// **Shape:** a plain integer that rises by one per format change (stored
 /// as its decimal text in the `schema_version` property, compared exactly).
-/// 7 follows the six labelled pre-release versions `0.1`..`0.6-metadata`;
+/// 7 followed the six labelled pre-release versions `0.1`..`0.6-metadata`;
 /// a file carrying one of those (or any other text) is refused with
 /// [`crate::error::DbError::SchemaMismatch`] naming its own version.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Whether a stored `schema_version` text is this build's [`SCHEMA_VERSION`]
-/// (exact decimal text: `"7"`, never `"07"` or `"7.0"`). The one comparison
+/// (exact decimal text: `"8"`, never `"08"` or `"8.0"`). The one comparison
 /// for every caller, the core's gates and downstream tools alike: a client
 /// that reads the property itself (`SELECT value FROM database_property_current
 /// WHERE key = 'schema_version'`) checks it with this function instead of
@@ -308,8 +312,9 @@ pub const SCHEMA_VERSION: u32 = 7;
 ///
 /// ```
 /// use nodal_db_core::compaction::is_current_schema_version;
-/// assert!(is_current_schema_version("7"));
+/// assert!(is_current_schema_version("8"));
 /// assert!(!is_current_schema_version("0.6-metadata"));
+/// assert!(!is_current_schema_version("7"));
 /// ```
 pub fn is_current_schema_version(found: &str) -> bool {
     found == SCHEMA_VERSION.to_string()

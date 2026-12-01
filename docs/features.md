@@ -33,9 +33,46 @@ has one. The whole value wins or loses as a unit.
 Resolution happens in views:
 
 - `resolved_value_rows(scenario)` returns the winning values in long form.
+- `scenario_value_resolved` lists the winner of every (scenario, entity,
+  parameter) by id, with a `cleared` column.
 - `scenario_value_conflict` lists every (entity, parameter) for which
   more than one alternative in a scenario has a value, before resolution.
   Editors can highlight these; nothing is blocked.
+
+### Cleared values: "no value here"
+
+An alternative can also state that a parameter has **no value**: a
+**cleared value**. It takes part in resolution like any value. When it
+wins, the scenario has no value for that entity and parameter, and the
+lower-ranked alternatives' values are masked. Deleting a value is
+different: a deleted value is simply gone from that alternative, and
+resolution falls through to the lower ranks.
+
+| In the winning alternative | The scenario gets |
+|---|---|
+| a value | that value |
+| a cleared value | no value (lower alternatives are masked) |
+| nothing (never written, or deleted) | the value of the next lower alternative that has one |
+
+A cleared value is stored as a scalar-tier row with `value_kind`
+`cleared` and every value column NULL. The per-alternative reads
+(`value_rows`, `read_parameter`, `read_values`, …) show it as such a row,
+so an editor can display it; the read macros and the Python reads take a
+`drop_cleared` option that leaves those rows out. `resolved_value_rows`
+returns no row for a cleared winner, and `scenario_value_resolved`
+marks it with `cleared` true. Write one with `clears` in a commit
+(`api::clear_values`, Python `db.clear_values`) or the bulk import's
+`cleared` form. A clear refers to an existing class, parameter, entity
+and alternative; it never creates them.
+
+Whether a parameter's default applies when no value or a cleared value
+wins is up to the application: nodal-db never substitutes a default (see
+[Defaults](#defaults)).
+
+**Why:** a scenario must be able to *remove* a value that a lower
+alternative sets, not only change it. The same rule holds in Spine
+databases, where a null value in a higher-ranked alternative masks the
+lower ones; the Spine importer imports such nulls as cleared values.
 
 **Why:** variants are stored as small overlays instead of copies of the
 whole data set, and how a scenario was assembled is always inspectable.
@@ -48,12 +85,62 @@ as scenario × time.
 
 | | Supported |
 |---|---|
-| Value kinds | `float`, `int`, `bool`, `string`, `date_time` |
+| Value kinds | `float`, `int`, `bool`, `string`, `date_time`; and `cleared` (no value, see above) |
 | Index kinds | `datetime`, `integer`, `label` |
 | Maximum rank | 4 |
 
 `NULL` means absent: a NULL cell is dropped rather than stored. `NaN` is a
 valid stored value but never a valid index coordinate.
+
+### Absent, null, NaN and zero
+
+Four different things can be said about one index of a map or series:
+
+| State | Meaning | In nodal-db |
+|---|---|---|
+| absent | the value says nothing about this index | the index is not in the value |
+| null | the index is listed but has no value | **the same as absent**: a null cell is never stored |
+| NaN | a floating-point "not a number" (IEEE 754) | a stored value |
+| 0 | the number zero | a stored value |
+
+So a three-period map whose middle period is null is stored as a
+two-period map: a reader sees that the middle period has no value, not
+that the author listed it. Two writers that send the same data, one
+with null cells and one leaving the rows out, store the same value.
+A value with no non-null cell at all is an error; to state that an
+alternative has no value, write a [cleared value](#cleared-values-no-value-here).
+
+Watch the conversions of your data library:
+
+- **pandas**: `pyarrow.Table.from_pandas(df)` and `pyarrow.array(series)`
+  turn a float `NaN` into an Arrow null, which nodal-db stores as absent,
+  and `to_pandas()` turns a null back into `NaN`. If `NaN` is a value you
+  mean to store, build the array with `pyarrow.array(series,
+  from_pandas=False)` or `pyarrow.array(series.to_numpy())`, which keep
+  `NaN`. A pivoted (wide) DataFrame fills every missing combination with
+  `NaN`: through `from_pandas` those become absent cells, which is
+  usually what you want.
+- **Polars** keeps null and `NaN` apart.
+- **R** turns `NA` into a null when converting to Arrow; **Julia**'s
+  `missing` becomes a null.
+
+To record *why* a value is missing (not measured, confidential, to be
+provided), store the reason next to the data, for example a parallel
+string map of status labels per index, or a metadata note on the value.
+
+### Defaults
+
+A parameter definition can declare a `default_value`. It is a declared
+fallback: nodal-db stores it and lists it (`parameter_default_rows`,
+Python `db.parameter_defaults()`), but never substitutes it for a
+missing or cleared value. No read or resolution view applies it; an
+application applies it as it chooses. The one place the store counts it
+is `audit_missing_required_value`, which treats a parameter with a
+default as complete, "complete for a consumer that applies the declared
+default". Only scalar defaults are written. The definition tables also
+have a `prefill_value` slot and long and array shapes for both slots;
+these are reserved, probably never to be used (indexed defaults are an
+application-side matter).
 
 Duration values and `period` / `time_pattern` index kinds are part of the
 schema but cannot be written yet; they are reserved for a later version

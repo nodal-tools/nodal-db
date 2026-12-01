@@ -200,7 +200,7 @@ pub fn run(args: &ImportArgs) -> Result<()> {
                     alternative
                 );
             }
-            let names = cleared_entities(raw, meta)?;
+            let names = cleared_entities(raw, meta, &mut budget)?;
             let folded: HashSet<String> = names.iter().map(|n| fold_name(n)).collect();
             cleared_sets.push((target, folded, raw.ordinal));
             clears.extend(names.into_iter().map(|entity| ClearKey {
@@ -999,7 +999,11 @@ fn normalize_segment(
 /// column, `utf8` (dictionary-encoded `utf8` is decoded), no null or empty
 /// name, no entity twice (compared by the core's name identity), at least
 /// one row. Any violation is E6.
-fn cleared_entities(raw: &RawSegment, meta: &SegMeta) -> Result<Vec<String>> {
+fn cleared_entities(
+    raw: &RawSegment,
+    meta: &SegMeta,
+    budget: &mut DecodeBudget,
+) -> Result<Vec<String>> {
     let tag = format!(
         "segment {} ({}:{})",
         raw.ordinal, meta.class, meta.parameter
@@ -1019,14 +1023,16 @@ fn cleared_entities(raw: &RawSegment, meta: &SegMeta) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for b in &raw.batches {
-        let col = b.column(0);
-        let col: ArrayRef = match col.data_type() {
-            DataType::Utf8 => Arc::clone(col),
-            DataType::Dictionary(_, v) if **v == DataType::Utf8 => cast(col, &DataType::Utf8)?,
-            other => {
-                bail!("E6: {tag}: the entity column of a cleared segment must be utf8, got {other}")
-            }
-        };
+        // Dictionary-encoded names decode through the one decoder, which
+        // checks the longest referenced name and charges the import's decode
+        // budget BEFORE decoding (as for long and dense segments).
+        let (_, col) = decode_encodings(&tag, field, b.column(0), true, budget)?;
+        if col.data_type() != &DataType::Utf8 {
+            bail!(
+                "E6: {tag}: the entity column of a cleared segment must be utf8, got {}",
+                col.data_type()
+            );
+        }
         let names = col
             .as_any()
             .downcast_ref::<StringArray>()

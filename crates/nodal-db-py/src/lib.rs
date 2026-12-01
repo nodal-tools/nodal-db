@@ -126,6 +126,20 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    ClearConflict,
+    ApiError,
+    "A call cleared a value and also wrote it (a segment) or deleted it (a \
+     value delete) by the same (class, parameter, alternative, entity) key \
+     (DbError::ClearConflict). Refused before anything was written, \
+     whatever `covered_writes` says. Attributes: `key_index` (the clear \
+     key's position in `clears`), `with_channel` (\"segments\" or \
+     \"deletes\"), `other_index` (the segment's or delete key's position, \
+     or None when unknown), `class_name`, `parameter`, `alternative`, \
+     `entity`, and `resolved` (the key's resolved ids when the resolved-id \
+     check found it, else None). A subclass of ApiError."
+);
+create_exception!(
+    nodal_db,
     ClearUnknownReferent,
     ApiError,
     "A clear (`clears=` of `commit`, `clear_values`) named a class, \
@@ -1693,6 +1707,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ClearUnknownReferent",
         py.get_type::<ClearUnknownReferent>(),
     )?;
+    m.add("ClearConflict", py.get_type::<ClearConflict>())?;
     m.add("UndeclaredValueType", py.get_type::<UndeclaredValueType>())?;
     m.add(
         "ValueMetadataUnstated",

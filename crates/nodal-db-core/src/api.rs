@@ -50,8 +50,8 @@ use crate::conn::{
 };
 use crate::entity_tuple::TupleIndex;
 use crate::error::{
-    ClearUnknownReferentDetails, CoveredWriteDetails, DbError, UndeclaredValueTypeDetails,
-    WriteAndDeleteSameKeyDetails,
+    ClearConflictDetails, ClearUnknownReferentDetails, CoveredWriteDetails, DbError,
+    UndeclaredValueTypeDetails, WriteAndDeleteSameKeyDetails,
 };
 use crate::history::{
     self as history, keeps_content, resolve_axes, write_arrays, write_longs, write_scalars,
@@ -656,6 +656,7 @@ pub fn commit(
                 &calls,
                 &prepared,
                 &prepared_deletes,
+                &prepared_clears,
                 &prepared_object_deletes,
                 &metadata,
             )?;
@@ -786,6 +787,7 @@ pub fn commit(
             &prepared_deletes,
             opts,
             &buffers.keys,
+            &buffers.cleared,
             &mut report,
         )?;
         // D10 on the resolved ids, before any object closes: no object
@@ -1014,7 +1016,7 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
     }
 }
 
-/// Refuse every segment, value-delete key, object-delete key and metadata
+/// Refuse every segment, value-delete key, clear key, object-delete key and metadata
 /// item of the call that addresses a class, parameter, alternative,
 /// scenario or entity by a name a rename earlier in the call freed and that
 /// does not resolve now. A same-call create of the old name makes it
@@ -1027,6 +1029,7 @@ fn refuse_renamed_away_references(
     calls: &CallRenames,
     segments: &[PreparedSegment],
     deletes: &[(usize, DeleteKey)],
+    clears: &[(usize, ClearKey)],
     object_deletes: &[PreparedObjectDelete],
     metadata: &[MetadataChange],
 ) -> Result<(), DbError> {
@@ -1098,6 +1101,11 @@ fn refuse_renamed_away_references(
     }
     for (i, k) in deletes {
         let what = format!("delete key {i}");
+        check_value_key(what.clone(), &k.class, &k.parameter, &k.alternative)?;
+        check_entity(&what, &k.class, &k.entity)?;
+    }
+    for (i, k) in clears {
+        let what = format!("clear key {i}");
         check_value_key(what.clone(), &k.class, &k.parameter, &k.alternative)?;
         check_entity(&what, &k.class, &k.entity)?;
     }
@@ -2127,10 +2135,10 @@ fn reject_clear_conflicts(
     type Key4 = (String, String, String, String);
     let key4 =
         |c: &str, p: &str, a: &str, e: &str| -> Key4 { (fold(c), fold(p), fold(a), fold(e)) };
-    let mut written: HashSet<Key4> = HashSet::new();
-    for p in prepared {
+    let mut written: HashMap<Key4, usize> = HashMap::new();
+    for (j, p) in prepared.iter().enumerate() {
         for n in &p.names {
-            written.insert(key4(&p.class, &p.parameter, &p.alternative, n));
+            written.insert(key4(&p.class, &p.parameter, &p.alternative, n), j);
         }
     }
     let deleted: HashMap<Key4, usize> = deletes
@@ -2139,18 +2147,11 @@ fn reject_clear_conflicts(
         .collect();
     for (i, k) in clears {
         let f = key4(&k.class, &k.parameter, &k.alternative, &k.entity);
-        let label = format!("{}:{}/{}/{}", k.class, k.parameter, k.alternative, k.entity);
-        if written.contains(&f) {
-            return Err(DbError::Api(format!(
-                "clear key {i} ({label}) names a value this call also writes: a value \
-                 cannot be written and cleared in one call"
-            )));
+        if let Some(&j) = written.get(&f) {
+            return Err(clear_conflict(*i, k, "segments", Some(j), None));
         }
-        if let Some(j) = deleted.get(&f) {
-            return Err(DbError::Api(format!(
-                "clear key {i} ({label}) names the value delete key {j} deletes: a value \
-                 cannot be cleared and deleted in one call"
-            )));
+        if let Some(&j) = deleted.get(&f) {
+            return Err(clear_conflict(*i, k, "deletes", Some(j), None));
         }
         for od in object_deletes {
             let ObjectRef::Name(name) = &od.key.target else {
@@ -2175,6 +2176,47 @@ fn reject_clear_conflicts(
         }
     }
     Ok(())
+}
+
+/// The [`DbError::ClearConflict`] refusal of clear key `i` against an item
+/// of channel `with` (`"segments"` or `"deletes"`).
+fn clear_conflict(
+    i: usize,
+    k: &ClearKey,
+    with: &str,
+    other_index: Option<usize>,
+    resolved: Option<(i64, i64, i64)>,
+) -> DbError {
+    let label = format!("{}:{}/{}/{}", k.class, k.parameter, k.alternative, k.entity);
+    let message = match (with, other_index) {
+        ("deletes", Some(j)) => format!(
+            "clear key {i} ({label}) names the value delete key {j} deletes: a value \
+             cannot be cleared and deleted in one call"
+        ),
+        ("deletes", None) => format!(
+            "clear key {i} ({label}) names a value this call also deletes: a value \
+             cannot be cleared and deleted in one call"
+        ),
+        (_, Some(j)) => format!(
+            "clear key {i} ({label}) names a value segment {j} of this call also writes: a \
+             value cannot be written and cleared in one call"
+        ),
+        _ => format!(
+            "clear key {i} ({label}) names a value this call also writes: a value cannot \
+             be written and cleared in one call"
+        ),
+    };
+    DbError::ClearConflict(Box::new(ClearConflictDetails {
+        key_index: i,
+        with: with.to_string(),
+        other_index,
+        class: k.class.clone(),
+        parameter: k.parameter.clone(),
+        alternative: k.alternative.clone(),
+        entity: k.entity.clone(),
+        resolved,
+        message,
+    }))
 }
 
 /// The [`DbError::ClearUnknownReferent`] refusal of clear key `i`.
@@ -2272,11 +2314,7 @@ fn buffer_clears(
             .noted(&mut folds, "entity", &k.entity);
         let ids = (entity_id, pd_id, alt_id);
         if buffers.keys.contains(&ids) {
-            return Err(DbError::Api(format!(
-                "clear key {i} ({}:{}/{}/{}) names a value this call also writes: a value \
-                 cannot be written and cleared in one call",
-                k.class, k.parameter, k.alternative, k.entity
-            )));
+            return Err(clear_conflict(*i, k, "segments", None, Some(ids)));
         }
         if !seen.insert(ids) {
             return Err(DbError::Api(format!(
@@ -2292,6 +2330,7 @@ fn buffer_clears(
         };
         let retained = opts.retain_content.unwrap_or(retain);
         buffers.track(&key);
+        buffers.cleared.insert(ids, *i);
         report.note_tier(Tier::Scalar);
         buffers.scalars.push(ScalarWrite {
             key,
@@ -2348,6 +2387,7 @@ fn apply_deletes(
     deletes: &[(usize, DeleteKey)],
     opts: WriteOptions,
     written: &HashSet<(i64, i64, i64)>,
+    cleared: &HashMap<(i64, i64, i64), usize>,
     report: &mut WriteReport,
 ) -> Result<usize, DbError> {
     if deletes.is_empty() {
@@ -2450,6 +2490,15 @@ fn apply_deletes(
             resolved.push(DeleteResolution::Unknown("entity", dk.entity.clone()));
             continue;
         };
+        if let Some(&c) = cleared.get(&(entity_id, pd_id, alt_id)) {
+            return Err(clear_conflict(
+                c,
+                dk,
+                "deletes",
+                Some(*key_index),
+                Some((entity_id, pd_id, alt_id)),
+            ));
+        }
         if written.contains(&(entity_id, pd_id, alt_id)) {
             return Err(same_key_error(
                 *key_index,
@@ -3637,6 +3686,9 @@ struct WriteBuffers {
     /// Every value key buffered by the commit, flushed or not: the
     /// same-call write-and-delete check.
     keys: HashSet<(i64, i64, i64)>,
+    /// The cleared keys among `keys`, with their clear key's index: a
+    /// delete of one is a [`DbError::ClearConflict`].
+    cleared: HashMap<(i64, i64, i64), usize>,
     /// Values buffered by the commit (the no-op evidence: every one must
     /// come back unchanged).
     values: usize,

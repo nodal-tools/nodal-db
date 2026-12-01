@@ -237,7 +237,7 @@ View. Effective unit = override if present, else definition default.
     | 3 | `unit_id` | `BIGINT` |
     | 4 | `overridden` | `BOOLEAN` |
 
-#### `read_parameter(class_name, parameter_name, drop_cleared)`
+#### `read_parameter(class_name, parameter_name, drop_cleared:=FALSE)`
 
 Table macro. Canonical bulk read.
 
@@ -300,7 +300,7 @@ Table macro. Hot-path bulk read, dense form.
     | 9 | `v_min` | `DOUBLE` |
     | 10 | `v_max` | `DOUBLE` |
 
-#### `read_parameter_scalar(class_name, parameter_name, drop_cleared)`
+#### `read_parameter_scalar(class_name, parameter_name, drop_cleared:=FALSE)`
 
 Table macro. Hot-path bulk read, scalar form.
 
@@ -319,7 +319,7 @@ Table macro. Hot-path bulk read, scalar form.
     | 9 | `v_dur_months` | `INTEGER` |
     | 10 | `v_dur_micros` | `BIGINT` |
 
-#### `read_value(class_name, parameter_name, entity_name, alternative_name, drop_cleared)`
+#### `read_value(class_name, parameter_name, entity_name, alternative_name:=NULL, drop_cleared:=FALSE)`
 
 Table macro. Point read of one value by name, in read_parameter's columns (one entity in every current alternative when the alternative is omitted).
 
@@ -363,7 +363,7 @@ Table macro. Point read of one value by name, in read_parameter's columns (one e
     | 34 | `idx3_end_ts` | `TIMESTAMP` |
     | 35 | `idx4_end_ts` | `TIMESTAMP` |
 
-#### `read_values(class_name, parameter_name, entity_names, alternative_names, drop_cleared)`
+#### `read_values(class_name, parameter_name, entity_names, alternative_names:=NULL, drop_cleared:=FALSE)`
 
 Table macro. Point read of a few values by name, in read_parameter's columns.
 
@@ -741,7 +741,7 @@ View. Fully rendered long rows.
     | 39 | `v_dur_months` | `INTEGER` |
     | 40 | `v_dur_micros` | `BIGINT` |
 
-#### `value_rows_for(pd_id_arg, entity_ids, alternative_ids, drop_cleared)`
+#### `value_rows_for(pd_id_arg, entity_ids, alternative_ids, drop_cleared:=FALSE)`
 
 Table macro. Point read by ids, in value_rows' columns.
 

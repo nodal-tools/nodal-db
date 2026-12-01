@@ -1132,7 +1132,7 @@ fn v65_translation_table_maps_yes_and_drops_the_rest() {
 
     let out = apply_v2(&db, V65_V2);
     assert!(out.converged, "skips: {:?}", out.plan.skipped);
-    // yes -> manual under the renamed definition; 'no' dropped to the default.
+    // yes -> manual under the renamed definition; 'no' dropped (lower-ranked alternatives now apply).
     assert_eq!(
         cur_str(&db, "capacity_margin_method", "g1").as_deref(),
         Some("manual")

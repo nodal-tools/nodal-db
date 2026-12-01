@@ -1608,13 +1608,19 @@ def test_commit_clears_channel_and_unknown_referent(db):
                         user="t")
     assert (e.value.key_index, e.value.level, e.value.name) == (1, "alternative", "nope")
     assert isinstance(e.value, nodal_db.ApiError)
-    with pytest.raises(nodal_db.ApiError, match="written and cleared"):
+    with pytest.raises(nodal_db.ClearConflict, match="written and cleared") as e:
         db.commit(
             segments=[{"class": "unit", "parameter": "cap", "alternative": "Base",
                        "batch": scalar_batch(["u1"], [1.0])}],
             clears=[("unit", "cap", "Base", "u1")],
             user="t",
         )
+    assert (e.value.key_index, e.value.with_channel, e.value.other_index) == (0, "segments", 0)
+    assert isinstance(e.value, nodal_db.ApiError)
+    with pytest.raises(nodal_db.ClearConflict, match="cleared and deleted") as e:
+        db.commit(deletes=[("unit", "cap", "Base", "u1")],
+                  clears=[("unit", "cap", "Base", "u1")], user="t")
+    assert (e.value.with_channel, e.value.other_index, e.value.entity) == ("deletes", 0, "u1")
     with pytest.raises(nodal_db.ApiError, match="clear key must be"):
         db.clear_values([("unit", "cap")], user="t")
 

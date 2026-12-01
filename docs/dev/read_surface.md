@@ -217,7 +217,9 @@ keeps them. `nodal_read_surface()` says which:
   release 0.1.0. Through 0.x a bump is announced in the release notes
   (`CHANGELOG.md`); from 1.0.0 on it needs a major release
   ([Versions and compatibility](../versions.md)). Breaking changes are: a stable object, column or parameter removed or
-  renamed, a stable column's type or position changed, a documented
+  renamed, a stable column's type or position changed, a table macro
+  parameter inserted before an existing one or appended without a default,
+  a parameter's default removed or changed, a documented
   semantics changed (case sensitivity, the NULL conventions, the
   alternative default), or a mirror removed or renamed while its table
   remains. A mirror removed together with its table, or a mirror whose

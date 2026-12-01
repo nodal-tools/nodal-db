@@ -96,6 +96,7 @@ NodalDbError
 │   ├── CoveredWrite        a write and an object delete covering it in one call
 │   ├── WriteAndDeleteSameKey  a write and a delete of the same value in one call
 │   ├── ClearUnknownReferent   a clear names a class, parameter, alternative or entity that does not exist
+│   ├── ClearConflict          a clear and a write or delete of the same value in one call
 │   ├── UndeclaredValueType a batch matches none of the declared value types
 │   ├── ValueMetadataUnstated  a changed value with metadata links needs a statement
 │   ├── ReadSurfaceStale    a read needs a view the file's older read surface lacks
@@ -225,7 +226,7 @@ the call's list for that channel:
 |---|---|
 | `change_index` | `structural` (structural outcomes, `TemplateStampedRename` items) |
 | `segment_index` | `segments` (`dropped_by_delete` warnings, `UndeclaredValueType`) |
-| `key_index` | `deletes`, `clears` or `object_deletes` (object-delete outcomes, delete warnings, `CoveredWrite`, `WriteAndDeleteSameKey`, `ClearUnknownReferent`) |
+| `key_index` | `deletes`, `clears` or `object_deletes` (object-delete outcomes, delete warnings, `CoveredWrite`, `WriteAndDeleteSameKey`, `ClearUnknownReferent`, `ClearConflict`) |
 | `request_index` | `purges` (purge outcomes, `purge_large` warnings, `TemplateStampedPurge` items) |
 | `item_index` | `metadata` (metadata outcomes) |
 

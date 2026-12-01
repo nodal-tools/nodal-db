@@ -236,9 +236,13 @@ macro_rules! long_cur_nulls {
 // ---------------------------------------------------------------------------
 
 /// The payload columns a stub nulls, with `content_retained = FALSE`: every typed value column of a scalar or long row.
+/// A cleared row (`value_kind = 'cleared'`) has no content to lose, so it
+/// keeps `content_retained = TRUE` on every close path that uses this list
+/// (batched and per-key close-outs, deletes, purges, the template rewrites):
+/// a closed clear is never a "content not retained" history stub.
 macro_rules! stub_payload {
     () => {
-        "content_retained = FALSE, v_float = NULL, v_int = NULL, v_bool = NULL, \
+        "content_retained = (value_kind = 'cleared'), v_float = NULL, v_int = NULL, v_bool = NULL, \
          v_str = NULL, v_datetime = NULL, v_dur_months = NULL, v_dur_micros = NULL"
     };
 }

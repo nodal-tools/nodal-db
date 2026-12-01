@@ -4058,7 +4058,7 @@ fn apply_value_map(
             let dropped = drop_scalar_values_not_matching(conn, c, pd_id, &keys, retain)?;
             if dropped > 0 {
                 fx.notes.push(format!(
-                    "{step}: dropped {dropped} unmapped value(s) (fall to the default)"
+                    "{step}: dropped {dropped} unmapped value(s) (lower-ranked alternatives now apply)"
                 ));
             }
         }

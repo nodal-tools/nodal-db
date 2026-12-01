@@ -29,10 +29,10 @@ use nodal_db_core::types::{
 };
 
 use crate::{
-    ApiError, ArrowError, Busy, CanonError, ClearUnknownReferent, Conflict, CoveredWrite,
-    DatabaseError, InternalError, ReadSurfaceStale, SchemaError, SchemaMismatch, ShadowedBuiltin,
-    Stale, TemplateStampedPurge, TemplateStampedRename, UndeclaredValueType, UnreplayableWal,
-    ValueMetadataUnstated, VersionTooOld, WriteAndDeleteSameKey,
+    ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
+    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, SchemaError, SchemaMismatch,
+    ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, UndeclaredValueType,
+    UnreplayableWal, ValueMetadataUnstated, VersionTooOld, WriteAndDeleteSameKey,
 };
 
 /// `DbError` -> the one exception hierarchy. Message text is the core's own
@@ -59,6 +59,22 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             d.entity,
             d.resolved,
         ),
+        DbError::ClearConflict(d) => {
+            let err = ClearConflict::new_err(msg);
+            Python::attach(|py| {
+                let v = err.value(py);
+                // Best-effort: the message carries the same information.
+                let _ = v.setattr("key_index", d.key_index);
+                let _ = v.setattr("with_channel", d.with);
+                let _ = v.setattr("other_index", d.other_index);
+                let _ = v.setattr("class_name", d.class);
+                let _ = v.setattr("parameter", d.parameter);
+                let _ = v.setattr("alternative", d.alternative);
+                let _ = v.setattr("entity", d.entity);
+                let _ = v.setattr("resolved", d.resolved);
+            });
+            err
+        }
         DbError::ClearUnknownReferent(d) => {
             let err = ClearUnknownReferent::new_err(msg);
             Python::attach(|py| {

@@ -843,6 +843,14 @@ has a measure. Stored, it is a `value_scalar` row with that tag, every
 `v_*` column NULL and `parameter_type_id` NULL. Conformance vector:
 `conformance/value_vectors/v15_scalar_cleared.json`.
 
+`ValueContent::Cleared` is the one definition of a cleared value's
+canonical bytes (spec-level identity: the vectors and any future
+value-level hash). The stored row is produced by the scalar writer alone,
+through `VCols::of_opt` (the one encoder of the stored columns, which every
+scalar row goes through); a clear never passes through the
+canonicalization pipeline, because it has no index tuples or measure to
+canonicalize. Do not add a second encoder of either form.
+
 ---
 
 ## 10. Float parametric store rule: bit-exact coordinate arithmetic

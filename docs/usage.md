@@ -595,8 +595,9 @@ value through.
 
 The class, parameter, entity and alternative must exist (the alternative
 may be created by the same save); a clear never creates them
-(`ClearUnknownReferent`). A clear and a write, delete or object delete of
-the same value in one save are refused. The reads show a cleared value as
+(`ClearUnknownReferent`). A clear and a write or delete of the same value
+in one save are refused (`ClearConflict`), and so is a clear that an object
+delete of the save covers (`CoveredWrite`). The reads show a cleared value as
 a row with `value_kind = 'cleared'` and no value; `resolved_value_rows`
 leaves it out, and `scenario_value_resolved.cleared` marks it. Whether a
 parameter's default applies then is your application's choice:

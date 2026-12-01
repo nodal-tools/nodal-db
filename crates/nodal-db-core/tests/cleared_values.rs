@@ -618,6 +618,16 @@ fn a_clear_conflicting_with_a_write_or_delete_of_the_call_is_refused() {
         )
         .unwrap_err();
         assert!(e.to_string().contains("written and cleared"), "{e}");
+        match &e {
+            DbError::ClearConflict(d) => {
+                assert_eq!(
+                    (d.key_index, d.with.as_str(), d.other_index),
+                    (0, "segments", Some(0))
+                );
+                assert_eq!(d.entity, "U1");
+            }
+            other => panic!("{other:?}"),
+        }
         // delete + clear of one key
         let e = commit(
             &db,
@@ -637,6 +647,15 @@ fn a_clear_conflicting_with_a_write_or_delete_of_the_call_is_refused() {
         )
         .unwrap_err();
         assert!(e.to_string().contains("cleared and deleted"), "{e}");
+        match &e {
+            DbError::ClearConflict(d) => {
+                assert_eq!(
+                    (d.key_index, d.with.as_str(), d.other_index),
+                    (0, "deletes", Some(0))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
         // an object delete covering a clear
         let e = commit(
             &db,
@@ -876,6 +895,256 @@ fn many_clears_take_the_set_path() {
              AND valid_to_commit IS NULL"
         ),
         (n / 2) as i64
+    );
+    audits_clean(&db);
+}
+
+// --- review regressions (cleared_value_kind_REVIEW.md) ------------------------
+
+/// Review finding 2: a closed clear is never a "content not retained" stub,
+/// whatever the retention, on every close path; an as-of extract at the
+/// clear's commit works and no untrusted span is listed for it.
+#[test]
+fn a_closed_clear_is_never_a_retention_stub() {
+    use nodal_db_core::extract::{extract, ExtractOpts};
+    let (dir, db) = fresh();
+    let ro = WriteOptions {
+        retain_content: Some(false),
+        ..Default::default()
+    };
+    // superseded by a value write
+    write(
+        &db,
+        "cap",
+        "base",
+        scalar_batch(&["u1", "u2", "u3"], &[5.0, 6.0, 7.0]),
+    );
+    clear_values(
+        &db,
+        vec![
+            key("cap", "base", "u1"),
+            key("cap", "base", "u2"),
+            key("cap", "base", "u3"),
+        ],
+        "t",
+        "c",
+        ro,
+    )
+    .unwrap();
+    let c_clear = nodal_db_core::api::head_commit(&db).unwrap();
+    commit(
+        &db,
+        ChangeSet {
+            segments: vec![seg("cap", "base", scalar_batch(&["u1"], &[6.0]))],
+            ..Default::default()
+        },
+        "t",
+        "w",
+        ro,
+    )
+    .unwrap();
+    // closed by a value delete
+    delete_values(
+        &db,
+        vec![DeleteKey {
+            class: "unit".into(),
+            parameter: "cap".into(),
+            alternative: "base".into(),
+            entity: "u2".into(),
+        }],
+        "t",
+        "d",
+        ro,
+    )
+    .unwrap();
+    // closed by a purge
+    commit(
+        &db,
+        ChangeSet {
+            segments: vec![seg("cap", "base", scalar_batch(&["u1"], &[8.0]))],
+            purges: vec![PurgeRequest::new(PurgeScope::Values {
+                class: Some("unit".into()),
+                parameter: Some("cap".into()),
+                alternative: Some("base".into()),
+            })],
+            ..Default::default()
+        },
+        "t",
+        "p",
+        ro,
+    )
+    .unwrap();
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM value_scalar WHERE value_kind = 'cleared' \
+             AND valid_to_commit IS NOT NULL AND content_retained"
+        ),
+        3,
+        "every closed clear keeps content_retained"
+    );
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM value_scalar WHERE value_kind <> 'cleared' \
+             AND NOT content_retained"
+        ),
+        4,
+        "the values are still stubbed (retention off): 5.0, 6.0, 7.0 and u1's 6.0"
+    );
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM history_untrusted_span h \
+             JOIN value_timeline t USING (entity_id, parameter_definition_id, alternative_id, version) \
+             WHERE t.cleared"
+        ),
+        0
+    );
+    let x = dir.path().join("x.duckdb");
+    extract(
+        &db,
+        &x,
+        &ExtractOpts {
+            as_of: Some(c_clear),
+            user: "t",
+            note: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        q_i64(
+            &x,
+            "SELECT count(*) FROM value_scalar WHERE value_kind = 'cleared' \
+             AND valid_to_commit IS NULL"
+        ),
+        3
+    );
+    audits_clean(&db);
+}
+
+/// Review finding 3: a clear naming a name a rename of the same call freed
+/// gets the renamed-away refusal, as writes and deletes do.
+#[test]
+fn a_clear_of_a_renamed_away_name_is_refused_as_such() {
+    let (_d, db) = fresh();
+    write(&db, "cap", "base", scalar_batch(&["u1"], &[5.0]));
+    let e = commit(
+        &db,
+        ChangeSet {
+            structural: vec![StructuralChange::RenameEntity {
+                class: "unit".into(),
+                current: "u1".into(),
+                new_name: "u9".into(),
+                description: None,
+            }],
+            clears: vec![key("cap", "base", "u1")],
+            ..Default::default()
+        },
+        "t",
+        "c",
+        o(),
+    )
+    .unwrap_err();
+    let m = e.to_string();
+    assert!(
+        matches!(e, DbError::Api(_)) && m.contains("clear key 0") && m.contains("renamed to"),
+        "{m}"
+    );
+    // by its new name it goes through
+    let r = commit(
+        &db,
+        ChangeSet {
+            structural: vec![StructuralChange::RenameEntity {
+                class: "unit".into(),
+                current: "u1".into(),
+                new_name: "u9".into(),
+                description: None,
+            }],
+            clears: vec![key("cap", "base", "u9")],
+            ..Default::default()
+        },
+        "t",
+        "c",
+        o(),
+    )
+    .unwrap();
+    assert_eq!(r.values_cleared, 1);
+}
+
+/// Review probes kept as regressions: referents a segment of the same call
+/// creates count; erasure, compaction and extract carry clears.
+#[test]
+fn clears_of_segment_created_referents_and_maintenance_paths() {
+    use nodal_db_core::erasure::{erase_alternative, EraseOpts};
+    use nodal_db_core::extract::{extract, ExtractOpts};
+    let (dir, db) = fresh();
+    scenarios(&db);
+    write(&db, "cap", "base", scalar_batch(&["u1"], &[5.0]));
+    let r = commit(
+        &db,
+        ChangeSet {
+            segments: vec![seg("other", "newalt", scalar_batch(&["u2"], &[1.0]))],
+            clears: vec![key("cap", "newalt", "u2"), key("cap", "NEWALT", "u1")],
+            ..Default::default()
+        },
+        "t",
+        "c",
+        o(),
+    )
+    .unwrap();
+    assert_eq!(r.values_cleared, 2);
+    clear(&db, vec![key("cap", "alt3", "u1")]);
+    let x = dir.path().join("x.duckdb");
+    extract(
+        &db,
+        &x,
+        &ExtractOpts {
+            as_of: None,
+            user: "t",
+            note: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        q_i64(
+            &x,
+            "SELECT count(*) FROM scenario_value_resolved WHERE cleared"
+        ),
+        q_i64(
+            &db,
+            "SELECT count(*) FROM scenario_value_resolved WHERE cleared"
+        )
+    );
+    audits_clean(&x);
+    let before = q_strings(
+        &db,
+        "SELECT value_kind || version FROM value_scalar ORDER BY ALL",
+    );
+    nodal_db_core::compaction::compact(&db).unwrap();
+    assert_eq!(
+        before,
+        q_strings(
+            &db,
+            "SELECT value_kind || version FROM value_scalar ORDER BY ALL"
+        )
+    );
+    let alt3 = ObjectDeleteKey {
+        kind: ObjectKind::Alternative,
+        class: None,
+        target: ObjectRef::Name("alt3".into()),
+    };
+    assert!(
+        erase_alternative(&db, &alt3, &EraseOpts::default(), "t")
+            .unwrap()
+            .erased
+    );
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM value_scalar WHERE value_kind = 'cleared'"
+        ),
+        2
     );
     audits_clean(&db);
 }

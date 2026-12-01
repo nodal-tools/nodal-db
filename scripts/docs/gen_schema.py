@@ -482,17 +482,52 @@ def surface_files() -> list[pathlib.Path]:
 _MACRO_HEAD_RE = re.compile(r"CREATE\s+MACRO\s+(\w+)\s*\((.*?)\)\s*AS\b", re.S)
 
 
-def defaulted_params() -> dict[str, set[str]]:
-    """Macro name -> its parameters declared with a default (`name := …`),
-    from the DDL text of 070-130. An appended defaulted parameter does not
-    break a caller of the old parameter list (it binds as before), so the
-    contract gate accepts it without a major bump."""
-    out: dict[str, set[str]] = {}
+def macro_defaults() -> dict[str, dict[str, str]]:
+    """Macro name -> {parameter: default text} for its parameters declared
+    with a default (`name := <default>`), from the DDL text of 070-130
+    (whitespace collapsed). The listing records these as `name:=<default>`,
+    so a removed or changed default is a parameter-list change."""
+    out: dict[str, dict[str, str]] = {}
     for f in surface_files():
         for m in _MACRO_HEAD_RE.finditer(f.read_text()):
-            out[m.group(1)] = {p.split(":=")[0].strip() for p in m.group(2).split(",")
-                               if ":=" in p}
+            d = {}
+            for p in m.group(2).split(","):
+                if ":=" in p:
+                    name, default = p.split(":=", 1)
+                    d[name.strip()] = " ".join(default.split())
+            out[m.group(1)] = d
     return out
+
+
+def defaulted_params() -> dict[str, set[str]]:
+    """Macro name -> its parameters declared with a default (`name := …`).
+    An appended defaulted parameter does not break a caller of the old
+    parameter list (it binds as before), so the contract gate accepts it
+    without a major bump."""
+    return {m: set(d) for m, d in macro_defaults().items()}
+
+
+def _param_name(p: str) -> str:
+    """A listed parameter's name (`name` or `name:=<default>`)."""
+    return p.split(":=", 1)[0]
+
+
+def _params_compatible(old: list[str], new: list[str], defaulted: set[str]) -> bool:
+    """Does a stable macro's new parameter list keep every caller of the old
+    one working? The old parameters must come first, in order, with the same
+    names; an old default (`name:=<default>`) must stay exactly as it was (a
+    removed or changed default changes what a call means); an old entry
+    listed without its default (a listing from before defaults were
+    recorded) matches the same name with or without one. Parameters appended
+    after them must all have a default."""
+    if len(new) < len(old):
+        return False
+    for o, n in zip(old, new):
+        if _param_name(o) != _param_name(n):
+            return False
+        if ":=" in o and o != n:
+            return False
+    return all(":=" in p or _param_name(p) in defaulted for p in new[len(old):])
 
 
 def surface_tags() -> dict[str, str]:
@@ -551,6 +586,12 @@ def introspect_surface(con, tags: dict[str, str]):
             "AND function_type IN ('macro', 'table_macro')").fetchall():
         kinds[name] = "table_macro" if ftype == "table_macro" else "scalar_macro"
         params[name] = list(ps)
+    # A defaulted parameter is listed as `name:=<default>` (from the DDL),
+    # so the contract gate sees a removed or changed default.
+    for name, defaults in macro_defaults().items():
+        if name in params:
+            params[name] = [f"{p}:={defaults[p]}" if p in defaults else p
+                            for p in params[name]]
     problems = []
     missing = sorted(set(tags) - set(kinds))
     if missing:
@@ -650,9 +691,7 @@ def classify_change(old, new, tables=None, defaulted=None) -> tuple[list[str], l
                 continue
             if n[1] != kind:
                 major.append(f"stable object {name}: kind {kind} -> {n[1]}")
-            appended_defaulted = (n[2][:len(ps)] == ps
-                                  and set(n[2][len(ps):]) <= defaulted.get(name, set()))
-            if n[2] != ps and not appended_defaulted:
+            if n[2] != ps and not _params_compatible(ps, n[2], defaulted.get(name, set())):
                 major.append(f"stable object {name}: parameters {ps} -> {n[2]}")
             if n[3][:len(cols)] != cols:
                 diff = next((f"column {i + 1}: {a} -> {b}" for i, (a, b)

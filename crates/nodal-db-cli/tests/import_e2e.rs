@@ -2503,3 +2503,49 @@ fn malformed_cleared_segments_are_e6() {
     let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
     assert_error_leaves_db_untouched(&db, &out, "E6");
 }
+
+/// A cleared segment whose entity column is a dictionary bomb: one long
+/// name referenced by many keys. Charged against the decode budget (and the
+/// name cap checked) before the decode, like a long or dense segment.
+fn cleared_dict_bomb(dir: &Path, name_len: usize, rows: usize) -> PathBuf {
+    let schema = Arc::new(Schema::new_with_metadata(
+        vec![Field::new(
+            "entity",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            false,
+        )],
+        segment_metadata("node", "profile", "cleared", 1),
+    ));
+    let keys = arrow::array::Int32Array::from(vec![0; rows]);
+    let values = Arc::new(StringArray::from(vec!["n".repeat(name_len)]));
+    let entity = DictionaryArray::<Int32Type>::try_new(keys, values).unwrap();
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(entity) as ArrayRef]).unwrap();
+    let opts = IpcWriteOptions::default()
+        .try_with_compression(Some(CompressionType::ZSTD))
+        .unwrap();
+    let mut buf = Vec::new();
+    {
+        let mut w = StreamWriter::try_new_with_options(&mut buf, &schema, opts).unwrap();
+        w.write(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    write_file(dir, &format!("cleared_dict_{name_len}_{rows}.arrows"), &buf)
+}
+
+#[test]
+fn a_cleared_segment_dictionary_bomb_is_e6_before_it_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    // 270 000 rows x 64 KiB = 17.7 GB decoded.
+    let file = cleared_dict_bomb(dir.path(), 64 << 10, 270_000);
+    assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "tester"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("of decoded data"), "{stderr}");
+    // a name over the cap is refused before the decode too
+    let file = cleared_dict_bomb(dir.path(), (64 << 10) + 1, 3);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "tester"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("at most 64 KiB"));
+}

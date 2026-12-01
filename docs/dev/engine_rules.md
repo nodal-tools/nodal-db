@@ -564,8 +564,11 @@ stable object also bumps `contract_major`. Procedure:
    - the breaking changes and the bump each needs (`contract_major`, or
      `SCHEMA_VERSION` for mirrors that change or go with their table)
      are listed once, in [The read surface](read_surface.md#versions-and-old-files);
-   - columns appended at the end, new objects, any change to an
-     advisory or internal object: the revision bump of step 2 is enough.
+   - columns appended at the end, new objects, a parameter appended to a
+     table macro with a default (`name := …`), any change to an advisory
+     or internal object: the revision bump of step 2 is enough. The
+     listing records a defaulted parameter as `name:=<default>`, so a
+     removed or changed default needs the major bump.
    A stable column whose type changes with no DDL edit (a DuckDB upgrade
    that infers a literal or an aggregate differently) is fixed with an
    explicit `CAST` in the DDL, not with a bump.

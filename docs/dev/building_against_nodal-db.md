@@ -154,6 +154,7 @@ class, never the message text.
 | `CoveredWrite`, `WriteAndDeleteSameKey` | same names | split the writes and deletes into separate calls, or use `covered_writes="delete_wins"` |
 | `UndeclaredValueType` | `UndeclaredValueType` | the batch's type is not declared for the parameter |
 | `ClearUnknownReferent` | `ClearUnknownReferent` | a clear names something that does not exist; create it first (a structural change of the same call counts) |
+| `ClearConflict` | `ClearConflict` | a clear and a write or delete of the same value in one call; keep one of them |
 | `ValueMetadataUnstated` | `ValueMetadataUnstated` | say what new versions of linked values keep (`value_metadata`) |
 | `TemplateStampedRename`, `TemplateStampedPurge` | same names | ask the user, then resend with `allow_on_template` |
 | `ShadowedBuiltin` | `ShadowedBuiltin` | drop the offending macro, then compact |
@@ -162,5 +163,5 @@ class, never the message text.
 | `VersionTooOld`, `SchemaDir`, `Duckdb`, `Canon` / `Encode`, `Arrow`, `Internal` and the axis errors | `VersionTooOld`, `SchemaError`, `DatabaseError`, `CanonError`, `ArrowError`, `InternalError` | not retryable; report them |
 
 The Python classes from `Stale` to `TemplateStampedPurge` (and
-`ClearUnknownReferent`) are `ApiError` subclasses, so `except nodal_db.ApiError` also catches them.
+`ClearUnknownReferent`, `ClearConflict`) are `ApiError` subclasses, so `except nodal_db.ApiError` also catches them.
 

@@ -676,7 +676,17 @@ fn a_clear_conflicting_with_a_write_or_delete_of_the_call_is_refused() {
             opts,
         )
         .unwrap_err();
-        assert!(matches!(e, DbError::CoveredWrite(_)), "{e:?}");
+        match policy {
+            // Refuse: the covered clear refuses the call
+            CoveredWrites::Refuse => assert!(matches!(e, DbError::CoveredWrite(_)), "{e:?}"),
+            // DeleteWins: the clear would be dropped, but the RESTRICT
+            // delete (u2 has values) does not take effect: refused
+            CoveredWrites::DeleteWins => assert!(
+                matches!(&e, DbError::Api(m) if m.contains("did not take effect")
+                    && m.contains("clear key 0")),
+                "{e:?}"
+            ),
+        }
     }
     // the same key twice
     let e = clear_values(
@@ -1146,5 +1156,147 @@ fn clears_of_segment_created_referents_and_maintenance_paths() {
         ),
         2
     );
+    audits_clean(&db);
+}
+
+/// Owner decision (2026-12-01): under `CoveredWrites::DeleteWins` an object
+/// delete covering a clear drops the clear (a `ClearDroppedByDelete`
+/// warning naming the clear and a covering delete that took effect), as for
+/// a segment write; other clears of the call proceed.
+#[test]
+fn delete_wins_drops_a_clear_an_object_delete_covers() {
+    use nodal_db_core::types::{CoveringDelete, WarningKind};
+    let (_d, db) = fresh();
+    scenarios(&db);
+    write(&db, "cap", "base", scalar_batch(&["u1", "u2"], &[5.0, 6.0]));
+    write(&db, "cap", "alt2", scalar_batch(&["u1"], &[7.0]));
+    let dw = WriteOptions {
+        covered_writes: CoveredWrites::DeleteWins,
+        ..Default::default()
+    };
+    let r = commit(
+        &db,
+        ChangeSet {
+            clears: vec![key("cap", "base", "u1"), key("cap", "alt2", "u1")],
+            object_deletes: vec![
+                (
+                    ObjectDeleteKey {
+                        kind: ObjectKind::Entity,
+                        class: Some("unit".into()),
+                        target: ObjectRef::Name("u9".into()),
+                    },
+                    ObjectDeleteOpts { cascade: true },
+                ),
+                (
+                    ObjectDeleteKey {
+                        kind: ObjectKind::Alternative,
+                        class: None,
+                        target: ObjectRef::Name("alt2".into()),
+                    },
+                    ObjectDeleteOpts { cascade: true },
+                ),
+            ],
+            ..Default::default()
+        },
+        "t",
+        "dw",
+        dw,
+    )
+    .unwrap();
+    // the clear in alt2 is dropped (alt2 is deleted), the one in base lands
+    assert_eq!(r.values_cleared, 1);
+    let dropped: Vec<_> = r
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::ClearDroppedByDelete { clear_index, by } => {
+                Some((clear_index, by, w.name.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        dropped,
+        vec![(
+            1,
+            CoveringDelete::Object { key_index: 1 },
+            "unit:cap/alt2/u1".to_string()
+        )]
+    );
+    assert_eq!(
+        q_strings(
+            &db,
+            "SELECT a.name FROM value_scalar v JOIN alternative a ON a.id = v.alternative_id \
+             WHERE v.value_kind = 'cleared' AND v.valid_to_commit IS NULL"
+        ),
+        vec!["base".to_string()]
+    );
+    audits_clean(&db);
+    // a delete of something that does not exist covers nothing: the clear
+    // lands
+    let r = commit(
+        &db,
+        ChangeSet {
+            clears: vec![key("cap", "base", "u2")],
+            object_deletes: vec![(
+                ObjectDeleteKey {
+                    kind: ObjectKind::Class,
+                    class: None,
+                    target: ObjectRef::Name("nope".into()),
+                },
+                ObjectDeleteOpts { cascade: true },
+            )],
+            ..Default::default()
+        },
+        "t",
+        "dw2",
+        dw,
+    )
+    .unwrap();
+    assert_eq!(r.values_cleared, 1, "an unrelated delete covers nothing");
+    // a value delete of the very same key stays refused under DeleteWins
+    let e = commit(
+        &db,
+        ChangeSet {
+            clears: vec![key("cap", "base", "u2")],
+            deletes: vec![DeleteKey {
+                class: "unit".into(),
+                parameter: "cap".into(),
+                alternative: "base".into(),
+                entity: "u2".into(),
+            }],
+            ..Default::default()
+        },
+        "t",
+        "dw3",
+        dw,
+    )
+    .unwrap_err();
+    assert!(matches!(e, DbError::ClearConflict(_)), "{e:?}");
+    // a class delete covers the clears of its parameters and entities
+    let r = commit(
+        &db,
+        ChangeSet {
+            clears: vec![key("cap", "base", "u1")],
+            object_deletes: vec![(
+                ObjectDeleteKey {
+                    kind: ObjectKind::Class,
+                    class: None,
+                    target: ObjectRef::Name("unit".into()),
+                },
+                ObjectDeleteOpts { cascade: true },
+            )],
+            ..Default::default()
+        },
+        "t",
+        "dw4",
+        dw,
+    )
+    .unwrap();
+    assert!(r.warnings.iter().any(|w| matches!(
+        w.kind,
+        WarningKind::ClearDroppedByDelete { clear_index: 0, .. }
+    )));
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM value_keys"), 0);
     audits_clean(&db);
 }

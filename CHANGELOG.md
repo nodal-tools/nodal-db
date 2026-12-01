@@ -60,7 +60,10 @@ major changes.
   alternatives; a deleted value lets them through. The resolution views
   carry a `cleared` column, `resolved_value_rows` leaves cleared winners
   out, and the per-alternative reads show cleared rows unless asked to
-  drop them (`drop_cleared`). The Spine importer imports a null value (and
+  drop them (`drop_cleared`). A clear and a write or delete of the same
+  value in one save are refused (`ClearConflict`); a clear an object
+  delete covers is refused, or dropped with a `dropped_by_delete` warning
+  under `covered_writes="delete_wins"`. The Spine importer imports a null value (and
   a map whose entries are all null) as a cleared value, and leaves a
   single null map entry out with a counted report line.
 - **Declared defaults**: a parameter's `default_value` is a declared

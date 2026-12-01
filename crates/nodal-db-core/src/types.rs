@@ -492,6 +492,17 @@ pub enum WarningKind {
         segment_index: usize,
         by: CoveringDelete,
     },
+    /// A clear (`ChangeSet::clears`) that an object delete of the same call
+    /// covers, dropped under [`CoveredWrites::DeleteWins`] like a covered
+    /// segment write: `clear_index` is its position in the caller's
+    /// `clears`, `by` a covering object delete that took effect. `name` is
+    /// `class:parameter/alternative/entity`. Not a write. (A value delete of
+    /// a cleared key is refused under either policy:
+    /// [`crate::error::DbError::ClearConflict`].)
+    ClearDroppedByDelete {
+        clear_index: usize,
+        by: CoveringDelete,
+    },
     /// Identifiers the writer normalized to NFC (Unicode 16.0.0) before
     /// storing or looking them up (the text rule, `text.rs`): `what` is
     /// `"label"` (index labels and label-domain entries) or `"name"`

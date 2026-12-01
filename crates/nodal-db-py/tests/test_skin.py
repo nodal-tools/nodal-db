@@ -1640,3 +1640,31 @@ def test_parameter_defaults_lists_declared_defaults(db, tmp_path):
         == [("unit", "cap", "float", 2.5)]
     assert db.parameter_defaults("UNIT").num_rows == 1
     assert db.parameter_defaults("nope").num_rows == 0
+
+
+def test_delete_wins_drops_a_clear_an_object_delete_covers(db):
+    db.write_parameter("unit", "cap", "Base", scalar_batch(["u1", "u2"], [5.0, 6.0]), user="t")
+    db.commit(structural=[{"op": "create_alternative", "name": "alt2"}], user="t")
+    db.write_parameter("unit", "cap", "alt2", scalar_batch(["u1"], [7.0]), user="t")
+    clears = [("unit", "cap", "Base", "u1"), ("unit", "cap", "alt2", "u1")]
+    od = [{"kind": "alternative", "name": "alt2", "cascade": True}]
+    # refused by default
+    with pytest.raises(nodal_db.CoveredWrite):
+        db.commit(clears=clears, object_deletes=od, user="t")
+    rep = db.commit(clears=clears, object_deletes=od, user="t", covered_writes="delete_wins")
+    assert rep["values_cleared"] == 1
+    dropped = [w for w in rep["warnings"] if w["kind"] == "dropped_by_delete"]
+    assert dropped == [{
+        "kind": "dropped_by_delete",
+        "clear_index": 1,
+        "by": "object_deletes",
+        "key_index": 0,
+        "object_type": "value",
+        "name": "unit:cap/alt2/u1",
+        "id": 0,
+    }]
+    # a value delete of the very same key stays refused
+    with pytest.raises(nodal_db.ClearConflict):
+        db.commit(clears=[("unit", "cap", "Base", "u2")],
+                  deletes=[("unit", "cap", "Base", "u2")],
+                  user="t", covered_writes="delete_wins")

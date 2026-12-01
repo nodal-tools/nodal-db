@@ -412,6 +412,13 @@ report["warnings"]
 #   'id': 0}]
 ```
 
+A [clear](#removing-a-value-in-a-scenario-clear-it) that an object delete
+covers is dropped the same way under `delete_wins` (refused by default),
+with the same check that the delete took effect. Its warning carries
+`clear_index` (its position in `clears`) instead of `segment_index`. A
+clear and a value delete of the very same value are always refused
+(`ClearConflict`), under either setting.
+
 Names are compared the way the database resolves them, and an object
 delete covers everything its cascade would reach (an entity's
 containers, a class's entities and parameters), whatever its `cascade`
@@ -596,8 +603,10 @@ value through.
 The class, parameter, entity and alternative must exist (the alternative
 may be created by the same save); a clear never creates them
 (`ClearUnknownReferent`). A clear and a write or delete of the same value
-in one save are refused (`ClearConflict`), and so is a clear that an object
-delete of the save covers (`CoveredWrite`). The reads show a cleared value as
+in one save are refused (`ClearConflict`). A clear that an object delete of
+the save covers is refused (`CoveredWrite`), or dropped with a warning under
+`covered_writes="delete_wins"` (see
+[Writing a value that has not changed](#writing-a-value-that-has-not-changed)). The reads show a cleared value as
 a row with `value_kind = 'cleared'` and no value; `resolved_value_rows`
 leaves it out, and `scenario_value_resolved.cleared` marks it. Whether a
 parameter's default applies then is your application's choice:

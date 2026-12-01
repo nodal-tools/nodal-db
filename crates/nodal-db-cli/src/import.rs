@@ -359,7 +359,7 @@ pub fn run(args: &ImportArgs) -> Result<()> {
             WarningKind::NothingToDelete { key_index } => {
                 say!("warning: nothing to delete for key {key_index} (no live value)")
             }
-            WarningKind::DroppedByDelete { .. } => {
+            WarningKind::DroppedByDelete { .. } | WarningKind::ClearDroppedByDelete { .. } => {
                 say!(
                     "warning: write of {} dropped (a delete in the call covers it)",
                     w.name

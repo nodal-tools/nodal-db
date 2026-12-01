@@ -604,8 +604,11 @@ impl Database {
     ///   each value gets a *cleared* value ("this alternative has no value";
     ///   it masks lower-ranked alternatives in scenario resolution, unlike a
     ///   delete). Every name must exist (`ClearUnknownReferent`); a key the
-    ///   same call writes, deletes or covers by an object delete is refused,
-    ///   whatever `covered_writes` says. See `clear_values`.
+    ///   same call writes or deletes is refused (`ClearConflict`), whatever
+    ///   `covered_writes` says; a clear an object delete covers is refused
+    ///   (`CoveredWrite`), or with `covered_writes="delete_wins"` dropped
+    ///   like a covered write (a `"dropped_by_delete"` warning with
+    ///   `clear_index`). See `clear_values`.
     /// * `object_deletes`: list of dicts `{"kind": "entity"|"parameter"|
     ///   "alternative"|"class"|"scenario", "class"?: str, "name": str | "elements":
     ///   [str], "cascade": bool}`.

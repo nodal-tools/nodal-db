@@ -208,7 +208,12 @@ pub struct ChangeSet {
     /// Value clears, by name: each writes a cleared value (see
     /// [`ClearKey`]). The class, parameter, alternative and entity must
     /// exist (a structural change of the same call may create them);
-    /// nothing is auto-created ([`DbError::ClearUnknownReferent`]).
+    /// nothing is auto-created ([`DbError::ClearUnknownReferent`]). A clear
+    /// and a write or value delete of the same key in one call are refused
+    /// ([`DbError::ClearConflict`]) under either `CoveredWrites` policy; a
+    /// clear an object delete covers is refused ([`DbError::CoveredWrite`])
+    /// or, under [`CoveredWrites::DeleteWins`], dropped with a
+    /// [`WarningKind::ClearDroppedByDelete`] warning.
     pub clears: Vec<ClearKey>,
     /// Object deletes (entities, parameters, alternatives, classes,
     /// scenarios) with their cascade options.
@@ -464,14 +469,18 @@ pub fn commit(
         reject_write_and_delete(&prepared, &prepared_deletes)?;
         reject_write_and_object_delete(&prepared, &prepared_object_deletes)?;
     }
-    // A clear of a key the call also writes, deletes, or covers by an
-    // object delete is refused under either policy (`DeleteWins` drops
-    // segment writes only).
+    // A clear of a key the call also writes or deletes is refused under
+    // either policy; one an object delete covers is refused under `Refuse`
+    // and dropped under `DeleteWins` (like a covered segment write).
     reject_clear_conflicts(
         &prepared,
         &prepared_clears,
         &prepared_deletes,
-        &prepared_object_deletes,
+        if delete_wins {
+            &[]
+        } else {
+            &prepared_object_deletes
+        },
     )?;
 
     // --- The atomic, retried commit. Everything below re-reads/re-creates DB
@@ -665,7 +674,7 @@ pub fn commit(
         // structural changes (a delete may name a referent one of them
         // created or renamed) and before any write.
         let plan = if delete_wins
-            && !prepared.is_empty()
+            && !(prepared.is_empty() && prepared_clears.is_empty())
             && !(prepared_deletes.is_empty() && prepared_object_deletes.is_empty())
         {
             Some(DropPlan::build(
@@ -676,6 +685,30 @@ pub fn commit(
             )?)
         } else {
             None
+        };
+        // `DeleteWins`: the clears an object delete covers are dropped like
+        // covered segment writes (a value delete of a cleared key was
+        // refused up front, under either policy). Decided now, before any
+        // write, from the same plan; checked after the deletes ran.
+        let mut dropped_clears: Vec<(usize, ClearKey, Vec<CoveringDelete>)> = Vec::new();
+        let mut dropped_clears_at: Vec<usize> = Vec::new();
+        let kept_clears: Vec<(usize, ClearKey)> = match &plan {
+            Some(plan) if !prepared_clears.is_empty() => {
+                let covered = plan.covered_clears(conn, &prepared_clears)?;
+                let mut kept = Vec::with_capacity(prepared_clears.len());
+                for (pos, (i, k)) in prepared_clears.iter().enumerate() {
+                    match covered.get(&pos) {
+                        Some(by) => {
+                            dropped_clears_at.push(report.warnings.len());
+                            report.warnings.push(clear_dropped_warning(*i, k, by[0]));
+                            dropped_clears.push((*i, k.clone(), by.clone()));
+                        }
+                        None => kept.push((*i, k.clone())),
+                    }
+                }
+                kept
+            }
+            _ => prepared_clears.clone(),
         };
         // `DeleteWins`: the dropped writes, checked after the deletes ran.
         let mut dropped: Vec<Dropped> = Vec::new();
@@ -759,7 +792,7 @@ pub fn commit(
         buffer_clears(
             conn,
             commit_id,
-            &prepared_clears,
+            &kept_clears,
             opts,
             &mut report,
             &mut buffers,
@@ -835,6 +868,14 @@ pub fn commit(
             let effective = plan.check_effective(&dropped, &prepared, &report)?;
             for (&w, by) in dropped_at.iter().zip(effective) {
                 if let WarningKind::DroppedByDelete { by: b, .. } = &mut report.warnings[w].kind {
+                    *b = by;
+                }
+            }
+            let effective = plan.check_effective_clears(&dropped_clears, &report)?;
+            for (&w, by) in dropped_clears_at.iter().zip(effective) {
+                if let WarningKind::ClearDroppedByDelete { by: b, .. } =
+                    &mut report.warnings[w].kind
+                {
                     *b = by;
                 }
             }
@@ -1295,7 +1336,8 @@ fn wrote_nothing(report: &WriteReport, ev: &NoopEvidence) -> bool {
         | WarningKind::UnknownReferent { .. }
         | WarningKind::NothingToDelete { .. }
         // A dropped write is not a write (CoveredWrites::DeleteWins).
-        | WarningKind::DroppedByDelete { .. } => true,
+        | WarningKind::DroppedByDelete { .. }
+        | WarningKind::ClearDroppedByDelete { .. } => true,
     });
     *values_written == 0
         && *values_unchanged == ev.values
@@ -1699,6 +1741,136 @@ impl DropPlan {
         Ok(out)
     }
 
+    /// The clears (positions in `clears`) that the call's OBJECT deletes
+    /// cover, each with every covering object delete (sorted, deduped): by
+    /// name (the clear's alternative, class, parameter or entity) or by id
+    /// (its entity, parameter definition or alternative in a cascade
+    /// closure). Value deletes are not consulted: a value delete of a
+    /// cleared key is refused up front. Lookup-only.
+    fn covered_clears(
+        &self,
+        conn: &Connection,
+        clears: &[(usize, ClearKey)],
+    ) -> Result<HashMap<usize, Vec<CoveringDelete>>, DbError> {
+        let mut out = HashMap::new();
+        let mut names: Vec<&str> = Vec::new();
+        for (_, k) in clears {
+            names.extend([k.class.as_str(), &k.parameter, &k.alternative, &k.entity]);
+        }
+        let folded = duck_folds(conn, &names)?;
+        let obj = |v: &Vec<usize>| {
+            v.iter()
+                .map(|&i| CoveringDelete::Object { key_index: i })
+                .collect::<Vec<_>>()
+        };
+        let by_ids =
+            !(self.entity_ids.is_empty() && self.param_ids.is_empty() && self.alt_ids.is_empty());
+        for (pos, ((_, k), f)) in clears.iter().zip(folded.chunks(4)).enumerate() {
+            let (c, pa, a, e) = (&f[0], &f[1], &f[2], &f[3]);
+            let mut by: Vec<CoveringDelete> = Vec::new();
+            for v in [
+                self.alts.get(a),
+                self.classes.get(c),
+                self.params.get(&(c.clone(), pa.clone())),
+                self.entities.get(&(c.clone(), e.clone())),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                by.extend(obj(v));
+            }
+            if by_ids {
+                if let Some(cid) = lookup_entity_class(conn, &k.class)? {
+                    if let Some(pd) = lookup_parameter(conn, cid, &k.parameter)? {
+                        by.extend(self.param_ids.get(&pd).map(obj).unwrap_or_default());
+                    }
+                    let ent = lookup_entities(conn, cid, &[k.entity.as_str()])?
+                        .pop()
+                        .and_then(|(_, f)| f);
+                    if let Some(ent) = ent {
+                        by.extend(self.entity_ids.get(&ent.id).map(obj).unwrap_or_default());
+                    }
+                }
+                if let Some(alt) = lookup_alternative(conn, &k.alternative)? {
+                    by.extend(self.alt_ids.get(&alt).map(obj).unwrap_or_default());
+                }
+            }
+            if !by.is_empty() {
+                by.sort();
+                by.dedup();
+                out.insert(pos, by);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The object deletes of the call that took effect (see
+    /// [`Self::check_effective`]).
+    fn effective_objects(&self, report: &WriteReport) -> HashSet<usize> {
+        let mut out: HashSet<usize> = report
+            .object_deletes
+            .iter()
+            .filter(|o| matches!(o.result, ObjectDeleteResult::Deleted { .. }))
+            .map(|o| o.key_index)
+            .collect();
+        out.extend(self.absent.iter().copied());
+        out
+    }
+
+    /// [`Self::check_effective`] for the dropped clears `(clear index, key,
+    /// covering deletes)`: each needs a covering object delete that took
+    /// effect, else the whole call is refused. Returns, per dropped clear,
+    /// its lowest-index effective covering delete.
+    fn check_effective_clears(
+        &self,
+        dropped: &[(usize, ClearKey, Vec<CoveringDelete>)],
+        report: &WriteReport,
+    ) -> Result<Vec<CoveringDelete>, DbError> {
+        if dropped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ok = self.effective_objects(report);
+        let effective = |d: &CoveringDelete| match *d {
+            CoveringDelete::Value { .. } => true,
+            CoveringDelete::Object { key_index } => ok.contains(&key_index),
+        };
+        let lost: Vec<String> = dropped
+            .iter()
+            .filter(|(_, _, by)| !by.iter().any(effective))
+            .take(5)
+            .map(|(i, k, by)| {
+                let keys: Vec<String> = by
+                    .iter()
+                    .map(|d| match *d {
+                        CoveringDelete::Value { key_index } => format!("delete key {key_index}"),
+                        CoveringDelete::Object { key_index } => {
+                            format!("object-delete key {key_index}")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "{}:{}/{}/{} (clear key {i}; covered by {})",
+                    k.class,
+                    k.parameter,
+                    k.alternative,
+                    k.entity,
+                    keys.join(", ")
+                )
+            })
+            .collect();
+        if !lost.is_empty() {
+            return Err(DbError::Api(format!(
+                "covered_writes = DeleteWins: clear(s) covered only by object deletes that did \
+                 not take effect, so dropping them would lose them: {}; nothing was committed",
+                lost.join("; ")
+            )));
+        }
+        Ok(dropped
+            .iter()
+            .filter_map(|(_, _, by)| by.iter().copied().find(|d| effective(d)))
+            .collect())
+    }
+
     /// "Delete wins" only when the delete takes effect: every dropped write
     /// needs at least one covering delete that did — a value delete (the
     /// key ends absent either way), or an object delete that ended
@@ -1834,6 +2006,16 @@ fn dropped_warning(
             "{}:{}/{}/{}",
             p.class, p.parameter, p.alternative, p.names[j]
         ),
+        id: 0,
+    }
+}
+
+/// The [`WarningKind::ClearDroppedByDelete`] warning of clear key `i`.
+fn clear_dropped_warning(i: usize, k: &ClearKey, by: CoveringDelete) -> Warning {
+    Warning {
+        kind: WarningKind::ClearDroppedByDelete { clear_index: i, by },
+        object_type: "value".into(),
+        name: format!("{}:{}/{}/{}", k.class, k.parameter, k.alternative, k.entity),
         id: 0,
     }
 }
@@ -2117,9 +2299,11 @@ fn prepare_clears(keys: &[ClearKey]) -> Result<Vec<(usize, ClearKey)>, DbError> 
 
 /// Refuse, by the name fold and before any database work, a clear whose key
 /// a segment of the call also writes, a value delete of the call also
-/// deletes, or a named object delete of the call covers (its alternative,
-/// class, parameter or entity). Under either `CoveredWrites` policy: a
-/// clear and a delete or write of the same value contradict each other.
+/// deletes (under either `CoveredWrites` policy: a clear and a delete or
+/// write of the same value contradict each other), or a named object delete
+/// of the call covers (its alternative, class, parameter or entity; the
+/// caller passes no object deletes under `DeleteWins`, which drops such
+/// clears instead, `DropPlan::covered_clears`).
 /// The commit repeats the write and delete checks on the resolved ids
 /// (`buffer_clears`, `apply_deletes`) and the object-delete check over the
 /// full cascade closure (`object_delete::written_value_covered`).

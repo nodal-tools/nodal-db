@@ -225,7 +225,8 @@ the call's list for that channel:
 | Field | Position in |
 |---|---|
 | `change_index` | `structural` (structural outcomes, `TemplateStampedRename` items) |
-| `segment_index` | `segments` (`dropped_by_delete` warnings, `UndeclaredValueType`) |
+| `segment_index` | `segments` (`dropped_by_delete` warnings of writes, `UndeclaredValueType`) |
+| `clear_index` | `clears` (`dropped_by_delete` warnings of clears) |
 | `key_index` | `deletes`, `clears` or `object_deletes` (object-delete outcomes, delete warnings, `CoveredWrite`, `WriteAndDeleteSameKey`, `ClearUnknownReferent`, `ClearConflict`) |
 | `request_index` | `purges` (purge outcomes, `purge_large` warnings, `TemplateStampedPurge` items) |
 | `item_index` | `metadata` (metadata outcomes) |
@@ -273,7 +274,7 @@ keys of its kind. `object_type` names what the warning is about: `class`,
 | `timezone_normalized` | `column`, `tz` | a time-zone-aware timestamp column was stored as its UTC instant; the zone was dropped |
 | `unknown_referent` | `key_index`, `level` | a value delete named something that does not exist; `level` is `class`, `parameter`, `alternative` or `entity`; the key was skipped |
 | `nothing_to_delete` | `key_index` | a delete found no live value or link |
-| `dropped_by_delete` | `segment_index`, `by`, `key_index` | a write was dropped because a delete of the same call covers it; `by` is `deletes` or `object_deletes` |
+| `dropped_by_delete` | `segment_index` (a write) or `clear_index` (a clear), `by`, `key_index` | a write or clear was dropped because a delete of the same call covers it (`covered_writes="delete_wins"`); `by` is the covering delete's list, `deletes` or `object_deletes` (always `object_deletes` for a clear) |
 | `text_normalized` | `what`, `count`, `written`, `stored` | names or labels were normalized to NFC; `what` is `name` or `label` |
 | `name_folded` | `what`, `count`, `written`, `stored`, `spellings` | a name resolved case-insensitively to an object stored with another spelling |
 | `purge_large` | `request_index`, `cells`, `threshold` | a purge's scope is large (one long transaction); not a refusal |

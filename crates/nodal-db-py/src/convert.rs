@@ -867,6 +867,18 @@ fn warning_to_py<'py>(py: Python<'py>, w: &Warning) -> PyResult<Bound<'py, PyDic
             d.set_item("key_index", key_index)?;
             "nothing_to_delete"
         }
+        WarningKind::ClearDroppedByDelete { clear_index, by } => {
+            // The same kind as a dropped segment write; `clear_index`
+            // (into `clears`) instead of `segment_index`.
+            d.set_item("clear_index", clear_index)?;
+            let (channel, key_index) = match by {
+                CoveringDelete::Value { key_index } => ("deletes", key_index),
+                CoveringDelete::Object { key_index } => ("object_deletes", key_index),
+            };
+            d.set_item("by", channel)?;
+            d.set_item("key_index", key_index)?;
+            "dropped_by_delete"
+        }
         WarningKind::DroppedByDelete { segment_index, by } => {
             d.set_item("segment_index", segment_index)?;
             let (channel, key_index) = match by {

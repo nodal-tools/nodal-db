@@ -30,10 +30,11 @@ exactly that id, else they raise `Stale` with nothing written.
 
 | Method | What it does |
 |---|---|
-| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
+| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata, clears)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
 | `write_parameter(class_name, parameter, alternative, batch, *, user, message, domains, retain_content, expect_commit, value_metadata)` | Write one parameter's values for one alternative. |
 | `commit_structural(changes, *, user, message, expect_commit)` | Structural changes only. |
 | `delete_values(keys, *, user, message, expect_commit)` | Delete values by `(class, parameter, alternative, entity)` tuples. |
+| `clear_values(keys, *, user, message, retain_content, expect_commit)` | Clear values by `(class, parameter, alternative, entity)` tuples: each gets a cleared value ("no value here"). |
 | `purge(requests, *, user, message, retain_content, expect_commit)` | Purges only. |
 | `template_apply(template_path, *, user, message, programs, expect_commit, allow_retarget, allow_downgrade, recreate_removed)` | Apply a template (migration chain, then the additive diff). |
 | `ensure_alternative(name, *, description, user)` | Create an alternative if absent; returns its id. |
@@ -66,8 +67,9 @@ are not rewritten.
 | Method | What it returns |
 |---|---|
 | `query(sql, *, trusted=False)` | A `pyarrow.RecordBatchReader` for one read-only query. |
-| `read_parameter(class_name, parameter, alternative)` | One parameter in one alternative, as a `pyarrow.RecordBatch`. |
-| `read_values(class_name, parameter, entities, alternatives=None)` | A few values; `None` reads every alternative. |
+| `read_parameter(class_name, parameter, alternative, *, drop_cleared=False)` | One parameter in one alternative, as a `pyarrow.RecordBatch`; `drop_cleared=True` leaves out cleared values. |
+| `read_values(class_name, parameter, entities, alternatives=None, *, drop_cleared=False)` | A few values; `None` reads every alternative. |
+| `parameter_defaults(class_name=None)` | The declared scalar defaults (`parameter_default_rows`), as a `pyarrow.RecordBatch`; nodal-db never applies them. |
 | `head_commit()` | The newest commit id (0 on an empty log). |
 | `db_identity()` | The database's identity UUID. |
 | `database_property(key)` / `database_properties()` | One / every current database property. |
@@ -93,6 +95,8 @@ NodalDbError
 │   ├── SchemaMismatch      the file has another schema version (found, expected; strings)
 │   ├── CoveredWrite        a write and an object delete covering it in one call
 │   ├── WriteAndDeleteSameKey  a write and a delete of the same value in one call
+│   ├── ClearUnknownReferent   a clear names a class, parameter, alternative or entity that does not exist
+│   ├── ClearConflict          a clear and a write or delete of the same value in one call
 │   ├── UndeclaredValueType a batch matches none of the declared value types
 │   ├── ValueMetadataUnstated  a changed value with metadata links needs a statement
 │   ├── ReadSurfaceStale    a read needs a view the file's older read surface lacks
@@ -116,8 +120,9 @@ docstring lists its attributes.
 ## Change items
 
 A save (`commit`, or `api::commit` with a `ChangeSet` in Rust) carries
-six channels, applied in this order: structural changes, value writes
-(`segments`), value deletes, object deletes, purges, metadata. Items are
+seven channels, applied in this order: structural changes, value writes
+(`segments`, then `clears`), value deletes, object deletes, purges,
+metadata. Items are
 dicts in Python; the Rust types are in `nodal_db_core::types`.
 
 ### Segments, deletes and object deletes
@@ -126,6 +131,7 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 |---|---|
 | `segments` | `{"class", "parameter", "alternative", "batch", "domains"?}`; `batch` is an Arrow batch or table, or a list of them (one per value type) |
 | `deletes` | `(class, parameter, alternative, entity)` |
+| `clears` | `(class, parameter, alternative, entity)`: a cleared value; every name must exist |
 | `object_deletes` | `{"kind": "entity" \| "parameter" \| "alternative" \| "class" \| "scenario", "class"?, "name" \| "elements", "cascade": bool}` |
 
 ### Structural changes (`structural`, keyed on `"op"`)
@@ -201,7 +207,8 @@ Rust):
 | Field | Meaning |
 |---|---|
 | `commit_id` | the new commit, or 0 when nothing changed (no commit was made) |
-| `values_written`, `values_unchanged` | values written (or deleted); values equal to the stored ones and skipped |
+| `values_written`, `values_unchanged` | values written (or deleted, or cleared); values equal to the stored ones and skipped |
+| `values_cleared` | cleared values written (also counted in `values_written`) |
 | `rows_written`, `rows_closed` | physical rows inserted; rows closed out |
 | `axes_created`, `axes_reused` | axis rows created; existing axes reused |
 | `tiers` | the tiers written (`scalar`, `array`, `long`) |
@@ -218,8 +225,9 @@ the call's list for that channel:
 | Field | Position in |
 |---|---|
 | `change_index` | `structural` (structural outcomes, `TemplateStampedRename` items) |
-| `segment_index` | `segments` (`dropped_by_delete` warnings, `UndeclaredValueType`) |
-| `key_index` | `deletes` or `object_deletes` (object-delete outcomes, delete warnings, `CoveredWrite`, `WriteAndDeleteSameKey`) |
+| `segment_index` | `segments` (`dropped_by_delete` warnings of writes, `UndeclaredValueType`) |
+| `clear_index` | `clears` (`dropped_by_delete` warnings of clears) |
+| `key_index` | `deletes`, `clears` or `object_deletes` (object-delete outcomes, delete warnings, `CoveredWrite`, `WriteAndDeleteSameKey`, `ClearUnknownReferent`, `ClearConflict`) |
 | `request_index` | `purges` (purge outcomes, `purge_large` warnings, `TemplateStampedPurge` items) |
 | `item_index` | `metadata` (metadata outcomes) |
 
@@ -266,7 +274,7 @@ keys of its kind. `object_type` names what the warning is about: `class`,
 | `timezone_normalized` | `column`, `tz` | a time-zone-aware timestamp column was stored as its UTC instant; the zone was dropped |
 | `unknown_referent` | `key_index`, `level` | a value delete named something that does not exist; `level` is `class`, `parameter`, `alternative` or `entity`; the key was skipped |
 | `nothing_to_delete` | `key_index` | a delete found no live value or link |
-| `dropped_by_delete` | `segment_index`, `by`, `key_index` | a write was dropped because a delete of the same call covers it; `by` is `deletes` or `object_deletes` |
+| `dropped_by_delete` | `segment_index` (a write) or `clear_index` (a clear), `by`, `key_index` | a write or clear was dropped because a delete of the same call covers it (`covered_writes="delete_wins"`); `by` is the covering delete's list, `deletes` or `object_deletes` (always `object_deletes` for a clear) |
 | `text_normalized` | `what`, `count`, `written`, `stored` | names or labels were normalized to NFC; `what` is `name` or `label` |
 | `name_folded` | `what`, `count`, `written`, `stored`, `spellings` | a name resolved case-insensitively to an object stored with another spelling |
 | `purge_large` | `request_index`, `cells`, `threshold` | a purge's scope is large (one long transaction); not a refusal |

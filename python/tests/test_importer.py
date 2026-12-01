@@ -1203,3 +1203,88 @@ def test_nd_entity_metadata_lands_on_the_nd_entity(tmp_path):
     vals = _rows(nd, "SELECT class, parameter FROM value_metadata_named")
     assert vals == [{"class": "widget__hub", "parameter": "share"}], vals
     assert "not linked" not in "\n".join(rep.residue), rep.residue
+
+
+# ---------------------------------------------------------------------------
+# Null values: a Spine null wins its scenario rank and masks the lower ranks;
+# it imports as a cleared value. A null map entry is left out (counted).
+# ---------------------------------------------------------------------------
+
+
+def _spine_scenario_winners(spine, scenario):
+    """{(class, entity, parameter): (type, value)} of the spinedb_api scenario
+    filter's winners: the oracle the import must reproduce."""
+    import spinedb_api as api
+    from spinedb_api import DatabaseMapping
+
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        api.filters.scenario_filter.scenario_filter_from_dict(
+            db, api.filters.scenario_filter.scenario_filter_config(scenario))
+        return {
+            (pv["entity_class_name"], "__".join(pv["entity_byname"]),
+             pv["parameter_definition_name"]): (pv["type"], pv["value"])
+            for pv in db.find_parameter_values()
+        }
+
+
+def test_spine_nulls_import_as_cleared_values(tmp_path):
+    from spinedb_api import DatabaseMapping, Map
+
+    spine = make_basic_spine(tmp_path)
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        # a null over a scalar, over a map (the indexed case), with nothing
+        # below, and an all-null map; a partial null map entry
+        _value(db, "widget", ["w2"], "capacity", "high", None)
+        _value(db, "hub", ["h1"], "demand", "high", None)
+        _value(db, "widget", ["w2"], "tag", "high", None)
+        db.add_update_item("parameter_definition", entity_class_name="hub", name="limit")
+        _value(db, "hub", ["h1"], "limit", "Base", Map(["p1", "p2"], [1.0, 2.0]))
+        _value(db, "hub", ["h1"], "limit", "high", Map(["p1", "p2"], [None, None]))
+        db.add_update_item("parameter_definition", entity_class_name="hub", name="cap2")
+        _value(db, "hub", ["h1"], "cap2", "Base", Map(["p1", "p2", "p3"], [1.0, None, 3.0]))
+        db.add_update_item("entity", entity_class_name="widget", entity_byname=("w3",))
+        _value(db, "widget", ["w3"], "capacity", "Base", None)
+        db.commit_session("nulls")
+
+    rep, out = run_import(tmp_path, spine)
+    # five clears: four whole-value nulls and one all-null map
+    assert rep.counts["values_cleared"] == 5, rep.summary()
+    res = "\n".join(rep.residue)
+    assert "1 null map entry left out: a null entry is no value at that index" in res, res
+    assert "null parameter value" not in res and "NoneType" not in res, res
+    db = _nodal(out)
+    cleared = _rows(db, "SELECT e.name AS entity, pd.name AS parameter, a.name AS alternative "
+                        "FROM value_scalar v JOIN entity e ON e.id = v.entity_id "
+                        "JOIN parameter_definition pd ON pd.id = v.parameter_definition_id "
+                        "JOIN alternative a ON a.id = v.alternative_id "
+                        "WHERE v.valid_to_commit IS NULL AND v.value_kind = 'cleared' "
+                        "ORDER BY 1, 2, 3")
+    assert [(r["entity"], r["parameter"], r["alternative"]) for r in cleared] == [
+        ("h1", "demand", "high"), ("h1", "limit", "high"), ("w2", "capacity", "high"),
+        ("w2", "tag", "high"), ("w3", "capacity", "Base")]
+    # the partial map keeps its two non-null entries
+    got = _rows(db, "SELECT idx1_text, v_float FROM read_parameter('hub', 'cap2') "
+                    "ORDER BY idx1_text")
+    assert got == [{"idx1_text": "p1", "v_float": 1.0}, {"idx1_text": "p3", "v_float": 3.0}]
+    # resolution agrees with spinedb_api's scenario filter: a null winner is a
+    # cleared winner, so resolved_value_rows has no row for it. (spinedb_api
+    # also drops the values of entities inactive in the scenario, w2 here;
+    # nodal-db resolves values and activation separately.)
+    oracle = _spine_scenario_winners(spine, "sc_high")
+    masked = {("widget", "w2", "capacity"), ("hub", "h1", "demand"),
+              ("widget", "w2", "tag"), ("hub", "h1", "limit"), ("widget", "w3", "capacity")}
+    assert {k for k, (t, _) in oracle.items() if t is None} == {
+        ("hub", "h1", "demand"), ("widget", "w3", "capacity")}
+    assert oracle[("hub", "h1", "limit")][0] == "map"  # the all-null map wins too
+    resolved = {
+        (r["entity_class"], r["entity"], r["parameter"])
+        for r in _rows(db, "SELECT DISTINCT entity_class, entity, parameter "
+                           "FROM resolved_value_rows('sc_high')")
+    }
+    assert not (resolved & masked), resolved
+    active = {k for k in resolved if k[1] != "w2"}
+    assert active == {k for k, (t, _) in oracle.items() if t is not None} - masked
+    flagged = _rows(db, "SELECT count(*) AS n FROM scenario_value_resolved r "
+                        "JOIN scenario s ON s.id = r.scenario_id AND s.name = 'sc_high' "
+                        "WHERE r.cleared")
+    assert flagged == [{"n": 5}], flagged

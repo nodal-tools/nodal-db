@@ -155,6 +155,14 @@ def encode_value(key: dict, content: dict) -> bytes:
         out += _shape([])
         out += _component_block([(1, _measure_bytes(sv))])
         return out
+    if t == "Cleared":
+        # spec §9.7: the `cleared` kind, scalar tier, rank 0, an EMPTY
+        # component block (count 0): no measure.
+        out += _tag("cleared")
+        out += _u8(_TIER_SCALAR)
+        out += _shape([])
+        out += _component_block([])
+        return out
     if t == "Array":
         out += _tag("float")
         out += _u8(_TIER_ARRAY)

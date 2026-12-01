@@ -1570,3 +1570,101 @@ def test_retain_content_replaces_force_replace(db):
     with pytest.raises(TypeError):
         db.write_parameter("node", "p", "Base", scalar_batch(["a"], [3.0]), user="t",
                            force_replace=True)
+
+
+# ---------------------------------------------------------------------------
+# cleared values and declared defaults
+# ---------------------------------------------------------------------------
+
+
+def test_clear_values_writes_a_cleared_value_and_reads_show_it(db):
+    db.write_parameter("unit", "cap", "Base", scalar_batch(["u1", "u2"], [5.0, 6.0]), user="t")
+    rep = db.clear_values([("unit", "cap", "Base", "u1")], user="t", message="clear")
+    assert (rep["values_written"], rep["values_cleared"]) == (1, 1)
+    assert rep["commit_id"] > 0
+    rows = db.read_parameter("unit", "cap", "Base").to_pylist()
+    got = sorted((r["entity"], r["value_kind"], r["v_float"]) for r in rows)
+    assert got == [("u1", "cleared", None), ("u2", "float", 6.0)]
+    kept = db.read_parameter("unit", "cap", "Base", drop_cleared=True).to_pylist()
+    assert [r["entity"] for r in kept] == ["u2"]
+    assert [r["value_kind"] for r in db.read_values("unit", "cap", ["u1"]).to_pylist()] \
+        == ["cleared"]
+    assert db.read_values("unit", "cap", ["u1"], drop_cleared=True).num_rows == 0
+    # again: unchanged, no commit
+    rep = db.clear_values([("unit", "cap", "Base", "u1")], user="t")
+    assert (rep["commit_id"], rep["values_unchanged"], rep["values_cleared"]) == (0, 1, 0)
+
+
+def test_commit_clears_channel_and_unknown_referent(db):
+    db.write_parameter("unit", "cap", "Base", scalar_batch(["u1"], [5.0]), user="t")
+    rep = db.commit(
+        structural=[{"op": "create_alternative", "name": "alt2"}],
+        clears=[("unit", "cap", "alt2", "u1")],
+        user="t",
+    )
+    assert rep["values_cleared"] == 1
+    with pytest.raises(nodal_db.ClearUnknownReferent) as e:
+        db.clear_values([("unit", "cap", "Base", "u1"), ("unit", "cap", "nope", "u1")],
+                        user="t")
+    assert (e.value.key_index, e.value.level, e.value.name) == (1, "alternative", "nope")
+    assert isinstance(e.value, nodal_db.ApiError)
+    with pytest.raises(nodal_db.ClearConflict, match="written and cleared") as e:
+        db.commit(
+            segments=[{"class": "unit", "parameter": "cap", "alternative": "Base",
+                       "batch": scalar_batch(["u1"], [1.0])}],
+            clears=[("unit", "cap", "Base", "u1")],
+            user="t",
+        )
+    assert (e.value.key_index, e.value.with_channel, e.value.other_index) == (0, "segments", 0)
+    assert isinstance(e.value, nodal_db.ApiError)
+    with pytest.raises(nodal_db.ClearConflict, match="cleared and deleted") as e:
+        db.commit(deletes=[("unit", "cap", "Base", "u1")],
+                  clears=[("unit", "cap", "Base", "u1")], user="t")
+    assert (e.value.with_channel, e.value.other_index, e.value.entity) == ("deletes", 0, "u1")
+    with pytest.raises(nodal_db.ApiError, match="clear key must be"):
+        db.clear_values([("unit", "cap")], user="t")
+
+
+def test_parameter_defaults_lists_declared_defaults(db, tmp_path):
+    tpl = tmp_path / "t.yaml"
+    tpl.write_text(
+        'template: {name: tiny, version: "1"}\n'
+        "classes:\n  - name: unit\n    parameters:\n"
+        "      - name: cap\n        types: [{kind: float}]\n"
+        "        default: {kind: float, value: 2.5}\n"
+        "      - name: other\n        types: [{kind: float}]\n"
+    )
+    db.template_apply(str(tpl), user="t")
+    rows = db.parameter_defaults().to_pylist()
+    assert [(r["entity_class"], r["parameter"], r["value_kind"], r["v_float"]) for r in rows] \
+        == [("unit", "cap", "float", 2.5)]
+    assert db.parameter_defaults("UNIT").num_rows == 1
+    assert db.parameter_defaults("nope").num_rows == 0
+
+
+def test_delete_wins_drops_a_clear_an_object_delete_covers(db):
+    db.write_parameter("unit", "cap", "Base", scalar_batch(["u1", "u2"], [5.0, 6.0]), user="t")
+    db.commit(structural=[{"op": "create_alternative", "name": "alt2"}], user="t")
+    db.write_parameter("unit", "cap", "alt2", scalar_batch(["u1"], [7.0]), user="t")
+    clears = [("unit", "cap", "Base", "u1"), ("unit", "cap", "alt2", "u1")]
+    od = [{"kind": "alternative", "name": "alt2", "cascade": True}]
+    # refused by default
+    with pytest.raises(nodal_db.CoveredWrite):
+        db.commit(clears=clears, object_deletes=od, user="t")
+    rep = db.commit(clears=clears, object_deletes=od, user="t", covered_writes="delete_wins")
+    assert rep["values_cleared"] == 1
+    dropped = [w for w in rep["warnings"] if w["kind"] == "dropped_by_delete"]
+    assert dropped == [{
+        "kind": "dropped_by_delete",
+        "clear_index": 1,
+        "by": "object_deletes",
+        "key_index": 0,
+        "object_type": "value",
+        "name": "unit:cap/alt2/u1",
+        "id": 0,
+    }]
+    # a value delete of the very same key stays refused
+    with pytest.raises(nodal_db.ClearConflict):
+        db.commit(clears=[("unit", "cap", "Base", "u2")],
+                  deletes=[("unit", "cap", "Base", "u2")],
+                  user="t", covered_writes="delete_wins")

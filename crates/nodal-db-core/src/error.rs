@@ -203,6 +203,27 @@ pub enum DbError {
     #[error("{}", .0.message)]
     WriteAndDeleteSameKey(Box<WriteAndDeleteSameKeyDetails>),
 
+    /// A clear (`ChangeSet::clears`, `api::clear_values`) names a class,
+    /// parameter, alternative or entity that does not exist. A clear never
+    /// creates anything: it states "no value here" about an existing
+    /// parameter of an existing entity, in an existing alternative (one the
+    /// same call's structural changes create counts). Nothing was written;
+    /// the transaction rolls back. Boxed like [`DbError::CoveredWrite`].
+    #[error("{}", .0.message)]
+    ClearUnknownReferent(Box<ClearUnknownReferentDetails>),
+
+    /// A call clears a value and also writes it (a segment) or deletes it
+    /// (a value delete) by the same key: the two statements contradict each
+    /// other, so the call is refused before anything is written, under
+    /// either `CoveredWrites` policy. Raised by the up-front name check
+    /// (`resolved: None`) and by the resolved-id repeat (`resolved` names
+    /// the key's `(entity_id, parameter_definition_id, alternative_id)`).
+    /// The clears' counterpart of [`DbError::WriteAndDeleteSameKey`]; a
+    /// clear covered by an object delete is [`DbError::CoveredWrite`].
+    /// Boxed like [`DbError::CoveredWrite`].
+    #[error("{}", .0.message)]
+    ClearConflict(Box<ClearConflictDetails>),
+
     /// A `commit` call renamed classes or parameters of a
     /// template-stamped database (metadata `template_name` present)
     /// without `allow_on_template` on the item. The core cannot tell which classes and parameters the template
@@ -315,6 +336,41 @@ pub struct CoveredWriteDetails {
 pub struct WriteAndDeleteSameKeyDetails {
     /// The delete key's 0-based index in the call's delete list.
     pub key_index: usize,
+    pub class: String,
+    pub parameter: String,
+    pub alternative: String,
+    pub entity: String,
+    /// The resolved ids, when the resolved-id check found them; `None`
+    /// from the up-front name check.
+    pub resolved: Option<(i64, i64, i64)>,
+    pub message: String,
+}
+
+/// [`DbError::ClearUnknownReferent`]'s payload.
+#[derive(Debug)]
+pub struct ClearUnknownReferentDetails {
+    /// The clear key's 0-based index in the call's clear list.
+    pub key_index: usize,
+    /// Which name did not resolve: `"class"`, `"parameter"`,
+    /// `"alternative"` or `"entity"`.
+    pub level: String,
+    /// The unresolved name, as written (in NFC).
+    pub name: String,
+    pub message: String,
+}
+
+/// [`DbError::ClearConflict`]'s payload.
+#[derive(Debug)]
+pub struct ClearConflictDetails {
+    /// The clear key's 0-based index in the call's clear list.
+    pub key_index: usize,
+    /// The other channel: `"segments"` (a value write) or `"deletes"` (a
+    /// value delete).
+    pub with: String,
+    /// The other item's 0-based index in its channel (the segment or the
+    /// delete key), when known (`None` from the resolved-id check of a
+    /// write, which does not track the segment).
+    pub other_index: Option<usize>,
     pub class: String,
     pub parameter: String,
     pub alternative: String,

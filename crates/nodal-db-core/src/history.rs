@@ -166,7 +166,7 @@ use crate::canon::CanonicalValue;
 use crate::encoding::{array_payload_hash, datetime_coord, AxisBody, CanonicalAxis};
 use crate::error::DbError;
 use crate::types::{
-    ScalarValue, ShapedData, Tier, ValueKey, ValueKind, WriteOptions, WriteOutcome,
+    ScalarValue, ShapedData, Tier, ValueKey, ValueKind, WriteOptions, WriteOutcome, CLEARED_KIND,
 };
 
 /// The comparison columns of a current value row (table alias `$t`), read
@@ -236,9 +236,13 @@ macro_rules! long_cur_nulls {
 // ---------------------------------------------------------------------------
 
 /// The payload columns a stub nulls, with `content_retained = FALSE`: every typed value column of a scalar or long row.
+/// A cleared row (`value_kind = 'cleared'`) has no content to lose, so it
+/// keeps `content_retained = TRUE` on every close path that uses this list
+/// (batched and per-key close-outs, deletes, purges, the template rewrites):
+/// a closed clear is never a "content not retained" history stub.
 macro_rules! stub_payload {
     () => {
-        "content_retained = FALSE, v_float = NULL, v_int = NULL, v_bool = NULL, \
+        "content_retained = (value_kind = 'cleared'), v_float = NULL, v_int = NULL, v_bool = NULL, \
          v_str = NULL, v_datetime = NULL, v_dur_months = NULL, v_dur_micros = NULL"
     };
 }
@@ -325,7 +329,7 @@ pub fn write_value(
     if let ShapedData::Scalar(m) = &value.shape {
         let w = ScalarWrite {
             key,
-            value: m.clone(),
+            value: Some(m.clone()),
             parameter_type_id,
             retained,
             entity_minted: false,
@@ -828,7 +832,8 @@ pub(crate) fn drop_scalar_values_not_matching(
 ) -> Result<usize, DbError> {
     // Build `NOT (value_kind = 'string' AND v_str IN (?, ?, …))` with one
     // placeholder per key (keys is never empty: map_values is validated
-    // non-empty at load).
+    // non-empty at load). A cleared value has no string to map: it is kept
+    // (dropping it would un-mask the lower-ranked alternatives).
     let placeholders = vec!["?"; keys.len()].join(", ");
     let match_pred = format!("(value_kind = 'string' AND v_str IN ({placeholders}))");
     let mut binds: Vec<duckdb::types::Value> = vec![commit_id.into(), pd_id.into()];
@@ -840,7 +845,7 @@ pub(crate) fn drop_scalar_values_not_matching(
         &format!(
             "UPDATE value_scalar SET valid_to_commit = ? \
              WHERE valid_to_commit IS NULL AND parameter_definition_id = ? \
-               AND NOT {match_pred}"
+               AND value_kind <> '{CLEARED_KIND}' AND NOT {match_pred}"
         ),
         duckdb::params_from_iter(binds.iter()),
     )?;
@@ -1013,7 +1018,9 @@ fn live_below_scalar(conn: &Connection, key: &ValueKey) -> Result<Option<Live>, 
 #[derive(Clone, Debug)]
 pub(crate) struct ScalarWrite {
     pub(crate) key: ValueKey,
-    pub(crate) value: ScalarValue,
+    /// The scalar to store, or `None` for a **cleared** value
+    /// (`types::CLEARED_KIND`: a row with no payload and no binding).
+    pub(crate) value: Option<ScalarValue>,
     pub(crate) parameter_type_id: Option<i64>,
     pub(crate) retained: bool,
     /// The key's entity was minted by THIS commit, so no value row of any
@@ -1406,7 +1413,9 @@ pub(crate) fn write_scalars(
     let mut seen: std::collections::HashSet<Triple> =
         std::collections::HashSet::with_capacity(w.len());
     for s in w {
-        debug_assert_scalar_float_canonical(&s.value);
+        if let Some(v) = &s.value {
+            debug_assert_scalar_float_canonical(v);
+        }
         if !seen.insert(triple(&s.key)) {
             return Err(DbError::Internal(format!(
                 "scalar batch: duplicate key {:?}",
@@ -1508,7 +1517,7 @@ fn write_scalar_round(
             let t = triple(&s.key);
             match (live.get(&t), current.get(&t)) {
                 (Some(Live::Scalar), Some((version, row)))
-                    if row.equals(&s.value, s.parameter_type_id) =>
+                    if row.equals(s.value.as_ref(), s.parameter_type_id) =>
                 {
                     Some(*version)
                 }
@@ -1625,7 +1634,7 @@ impl ScalarColumns {
         self.a.push(w.key.alternative_id);
         self.pt.push(w.parameter_type_id);
         self.version.push(version);
-        let vc = VCols::of(&w.value);
+        let vc = VCols::of_opt(w.value.as_ref());
         self.kind.push(vc.kind);
         self.f.push(vc.f);
         self.i.push(vc.i);
@@ -2429,15 +2438,17 @@ struct LongCells {
     current: usize,
 }
 
-/// The kind of a decoded stored cell.
-fn cell_kind(c: &StoredCell) -> ValueKind {
+/// The kind of a decoded stored cell; `None` for a cleared row, which has
+/// no measure kind (and is never a long cell: the long decoder refuses it).
+fn cell_kind(c: &StoredCell) -> Option<ValueKind> {
     match c {
-        StoredCell::Float(_) => ValueKind::Float,
-        StoredCell::Int(_) => ValueKind::Int,
-        StoredCell::Bool(_) => ValueKind::Bool,
-        StoredCell::Str(_) => ValueKind::String,
-        StoredCell::DateTime(_) => ValueKind::DateTime,
-        StoredCell::Duration(..) => ValueKind::Duration,
+        StoredCell::Float(_) => Some(ValueKind::Float),
+        StoredCell::Int(_) => Some(ValueKind::Int),
+        StoredCell::Bool(_) => Some(ValueKind::Bool),
+        StoredCell::Str(_) => Some(ValueKind::String),
+        StoredCell::DateTime(_) => Some(ValueKind::DateTime),
+        StoredCell::Duration(..) => Some(ValueKind::Duration),
+        StoredCell::Cleared => None,
     }
 }
 
@@ -2449,7 +2460,7 @@ impl LongCells {
             StoredCell::Float(b) => b,
             StoredCell::Int(i) | StoredCell::DateTime(i) => i as u64,
             StoredCell::Bool(b) => u64::from(b),
-            StoredCell::Str(_) | StoredCell::Duration(..) => {
+            StoredCell::Str(_) | StoredCell::Duration(..) | StoredCell::Cleared => {
                 self.wide.push(c);
                 (self.wide.len() - 1) as u64
             }
@@ -2466,12 +2477,12 @@ impl LongCells {
             None => return false,
         };
         c.cur == CUR_CMP
-            && kind == cell_kind(new)
+            && Some(kind) == cell_kind(new)
             && match new {
                 StoredCell::Float(b) => c.payload == *b,
                 StoredCell::Int(i) | StoredCell::DateTime(i) => c.payload == *i as u64,
                 StoredCell::Bool(b) => c.payload == u64::from(*b),
-                StoredCell::Str(_) | StoredCell::Duration(..) => {
+                StoredCell::Str(_) | StoredCell::Duration(..) | StoredCell::Cleared => {
                     self.wide.get(c.payload as usize) == Some(new)
                 }
             }
@@ -2721,7 +2732,7 @@ impl<'a> ProbeCols<'a> {
         ];
         let pt = opt(self.pt, r);
         let cell = self.cell(r);
-        let kind = cell.as_ref().map(cell_kind);
+        let kind = cell.as_ref().and_then(cell_kind);
         // A cell that does not decode has no kind; any kind marks the meta,
         // the cell itself makes the key incoherent.
         let meta = CellMeta {
@@ -2738,6 +2749,8 @@ impl<'a> ProbeCols<'a> {
         }
         let kind = self.kind.get(r)?;
         let dt = self.dt.get(r).ok()?;
+        // A `cleared` long row is out of contract (a clear lives in the
+        // scalar tier only): not comparable, so the key is rewritten whole.
         StoredCell::decode(&RawCols {
             kind: kind.as_bytes(),
             f: opt(self.f, r),
@@ -2748,6 +2761,7 @@ impl<'a> ProbeCols<'a> {
             dm: opt(self.dm, r),
             du: opt(self.du, r),
         })
+        .filter(|c| *c != StoredCell::Cleared)
     }
 }
 
@@ -2837,7 +2851,7 @@ impl LongDiff {
                 (Some(c), Some(p)) if c.pos == p => {
                     let r = r.unwrap_or_default();
                     let same = !whole
-                        && StoredCell::of_new(&rows[r as usize].value)
+                        && StoredCell::of_new(Some(&rows[r as usize].value))
                             .is_some_and(|new| cells.holds(c, &new));
                     if same {
                         d.kept += 1;
@@ -3727,6 +3741,25 @@ pub(crate) fn literal_cols(v: &ScalarValue) -> Result<VCols, DbError> {
 }
 
 impl VCols {
+    /// The columns of a scalar write: [`Self::of`] of the value, or for a
+    /// cleared value (`None`) the `cleared` kind tag with every payload
+    /// column NULL. The one encoder of a cleared row.
+    pub(crate) fn of_opt(v: Option<&ScalarValue>) -> VCols {
+        match v {
+            Some(v) => VCols::of(v),
+            None => VCols {
+                kind: crate::types::CLEARED_KIND,
+                f: None,
+                i: None,
+                b: None,
+                s: None,
+                dt: None,
+                dm: None,
+                du: None,
+            },
+        }
+    }
+
     pub(crate) fn of(v: &ScalarValue) -> VCols {
         let mut c = VCols {
             kind: v.kind().tag(),
@@ -3776,6 +3809,8 @@ enum StoredCell {
     Str(Box<str>),
     DateTime(i64),
     Duration(i32, i64),
+    /// A cleared row: the `cleared` kind with every payload column NULL.
+    Cleared,
 }
 
 /// The value columns of one row: `value_kind`, then the 7 payload columns.
@@ -3819,13 +3854,15 @@ impl StoredCell {
                 (Some(m), Some(u)) => Some(StoredCell::Duration(m, u)),
                 _ => None,
             },
+            0 if c.kind == crate::types::CLEARED_KIND.as_bytes() => Some(StoredCell::Cleared),
             _ => None,
         }
     }
 
-    /// The cell a write of `v` stores (through the one encoder).
-    fn of_new(v: &ScalarValue) -> Option<StoredCell> {
-        let vc = VCols::of(v);
+    /// The cell a write of `v` stores (through the one encoder); `None` is
+    /// a cleared write.
+    fn of_new(v: Option<&ScalarValue>) -> Option<StoredCell> {
+        let vc = VCols::of_opt(v);
         StoredCell::decode(&RawCols {
             kind: vc.kind.as_bytes(),
             f: vc.f,
@@ -3915,7 +3952,7 @@ impl CurRow {
 
     /// Does this current row equal a new write of `v` bound to `pt`? The
     /// binding compares as `IS NOT DISTINCT FROM`.
-    fn equals(&self, v: &ScalarValue, pt: Option<i64>) -> bool {
+    fn equals(&self, v: Option<&ScalarValue>, pt: Option<i64>) -> bool {
         self.pt == pt
             && match (&self.cell, StoredCell::of_new(v)) {
                 (Some(a), Some(b)) => *a == b,
@@ -4320,14 +4357,14 @@ mod tests {
                     }
                     let w = ScalarWrite {
                         key: KEY,
-                        value: ScalarValue::Float(7.5),
+                        value: Some(ScalarValue::Float(7.5)),
                         parameter_type_id: Some(4),
                         retained,
                         entity_minted: minted,
                     };
                     let other = ScalarWrite {
                         key: OTHER,
-                        value: ScalarValue::Float(6.0),
+                        value: Some(ScalarValue::Float(6.0)),
                         parameter_type_id: None,
                         retained: !retained,
                         entity_minted: false,
@@ -4941,7 +4978,7 @@ mod tests {
         let before = counts(&db);
         let w = ScalarWrite {
             key: KEY,
-            value: ScalarValue::Float(1.0),
+            value: Some(ScalarValue::Float(1.0)),
             parameter_type_id: None,
             retained: true,
             entity_minted: false,
@@ -4962,7 +4999,7 @@ mod tests {
         let mut cols = ScalarColumns::default();
         let w = ScalarWrite {
             key: KEY,
-            value: ScalarValue::Int(3),
+            value: Some(ScalarValue::Int(3)),
             parameter_type_id: Some(1),
             retained: true,
             entity_minted: true,

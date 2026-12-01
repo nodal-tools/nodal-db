@@ -2370,3 +2370,182 @@ fn reimport_of_an_annotated_value_states_keep_or_clear() {
     assert_eq!(v, 2, "kept: closed and reopened");
     conn.close().unwrap();
 }
+
+// --- the cleared form ----------------------------------------------------------
+
+/// A `nodal:form = cleared` segment: one utf8 `entity` column.
+fn cleared_segment(class: &str, parameter: &str, count: usize, entities: &[&str]) -> Vec<u8> {
+    let schema = Arc::new(Schema::new_with_metadata(
+        vec![Field::new("entity", DataType::Utf8, false)],
+        segment_metadata(class, parameter, "cleared", count),
+    ));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![Arc::new(StringArray::from(entities.to_vec())) as ArrayRef],
+    )
+    .unwrap();
+    stream(schema, &[batch])
+}
+
+fn current_kinds(db: &Path) -> Vec<(String, String)> {
+    let conn = Connection::open(db).unwrap();
+    let v = conn
+        .prepare(
+            "SELECT e.name, v.value_kind FROM value_rows v \
+             JOIN entity e ON e.id = v.entity_id AND e.valid_to_commit IS NULL \
+             GROUP BY ALL ORDER BY 1",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    conn.close().unwrap();
+    v
+}
+
+#[test]
+fn cleared_segment_clears_beside_a_value_segment_of_the_same_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    let first = write_file(
+        dir.path(),
+        "a.arrows",
+        &long_segment("node", "profile", 1, &[("n1", 0, 1.0), ("n2", 0, 2.0)]),
+    );
+    let out = import(&db, &first, &["--alternative", "Base", "--user", "t"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut bytes = long_segment("node", "profile", 2, &[("n2", 0, 5.0)]);
+    bytes.extend(cleared_segment("node", "profile", 2, &["N1"]));
+    let file = write_file(dir.path(), "b.arrows", &bytes);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("2 value(s) written (1 cleared)"),
+        "{stdout}"
+    );
+    assert_eq!(
+        current_kinds(&db),
+        vec![
+            ("n1".to_string(), "cleared".to_string()),
+            ("n2".to_string(), "float".to_string())
+        ]
+    );
+    // the same file again changes nothing
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("no changes"), "{stdout}");
+}
+
+#[test]
+fn cleared_segment_of_an_unknown_entity_is_e6() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    let first = write_file(
+        dir.path(),
+        "a.arrows",
+        &long_segment("node", "profile", 1, &[("n1", 0, 1.0)]),
+    );
+    let out = import(&db, &first, &["--alternative", "Base", "--user", "t"]);
+    assert!(out.status.success());
+    let before = commits(&db);
+    let file = write_file(
+        dir.path(),
+        "b.arrows",
+        &cleared_segment("node", "profile", 1, &["ghost"]),
+    );
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("E6") && stderr.contains("unknown entity \"ghost\""),
+        "{stderr}"
+    );
+    assert_eq!(commits(&db), before);
+}
+
+#[test]
+fn an_entity_both_written_and_cleared_is_e7() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    let mut bytes = long_segment("node", "profile", 2, &[("n1", 0, 5.0)]);
+    bytes.extend(cleared_segment("node", "profile", 2, &["n1"]));
+    let file = write_file(dir.path(), "b.arrows", &bytes);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    assert_error_leaves_db_untouched(&db, &out, "E7");
+}
+
+#[test]
+fn malformed_cleared_segments_are_e6() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    // two columns
+    let schema = long_schema(segment_metadata("node", "profile", "cleared", 1));
+    let bytes = stream(schema.clone(), &[long_batch(&schema, &[("n1", 0, 1.0)])]);
+    let file = write_file(dir.path(), "two.arrows", &bytes);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+    // an entity listed twice (case-insensitively)
+    let file = write_file(
+        dir.path(),
+        "dup.arrows",
+        &cleared_segment("node", "profile", 1, &["n1", "N1"]),
+    );
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "t"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+}
+
+/// A cleared segment whose entity column is a dictionary bomb: one long
+/// name referenced by many keys. Charged against the decode budget (and the
+/// name cap checked) before the decode, like a long or dense segment.
+fn cleared_dict_bomb(dir: &Path, name_len: usize, rows: usize) -> PathBuf {
+    let schema = Arc::new(Schema::new_with_metadata(
+        vec![Field::new(
+            "entity",
+            DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
+            false,
+        )],
+        segment_metadata("node", "profile", "cleared", 1),
+    ));
+    let keys = arrow::array::Int32Array::from(vec![0; rows]);
+    let values = Arc::new(StringArray::from(vec!["n".repeat(name_len)]));
+    let entity = DictionaryArray::<Int32Type>::try_new(keys, values).unwrap();
+    let batch = RecordBatch::try_new(schema.clone(), vec![Arc::new(entity) as ArrayRef]).unwrap();
+    let opts = IpcWriteOptions::default()
+        .try_with_compression(Some(CompressionType::ZSTD))
+        .unwrap();
+    let mut buf = Vec::new();
+    {
+        let mut w = StreamWriter::try_new_with_options(&mut buf, &schema, opts).unwrap();
+        w.write(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    write_file(dir, &format!("cleared_dict_{name_len}_{rows}.arrows"), &buf)
+}
+
+#[test]
+fn a_cleared_segment_dictionary_bomb_is_e6_before_it_is_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    // 270 000 rows x 64 KiB = 17.7 GB decoded.
+    let file = cleared_dict_bomb(dir.path(), 64 << 10, 270_000);
+    assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "tester"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("of decoded data"), "{stderr}");
+    // a name over the cap is refused before the decode too
+    let file = cleared_dict_bomb(dir.path(), (64 << 10) + 1, 3);
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "tester"]);
+    assert_error_leaves_db_untouched(&db, &out, "E6");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("at most 64 KiB"));
+}

@@ -50,7 +50,8 @@ use crate::conn::{
 };
 use crate::entity_tuple::TupleIndex;
 use crate::error::{
-    CoveredWriteDetails, DbError, UndeclaredValueTypeDetails, WriteAndDeleteSameKeyDetails,
+    ClearConflictDetails, ClearUnknownReferentDetails, CoveredWriteDetails, DbError,
+    UndeclaredValueTypeDetails, WriteAndDeleteSameKeyDetails,
 };
 use crate::history::{
     self as history, keeps_content, resolve_axes, write_arrays, write_longs, write_scalars,
@@ -181,6 +182,16 @@ pub struct DeleteKey {
     pub entity: String,
 }
 
+/// A clear target: one `(class, parameter, alternative, entity)` value by
+/// NAME, the same four strings as a [`DeleteKey`]. A clear writes a
+/// **cleared** value (`types::CLEARED_KIND`): "this alternative has no value
+/// for this parameter". It wins or loses in scenario resolution like any
+/// value; a cleared winner means the scenario has no value (whether a
+/// definition default applies is the client's choice). A *delete*, by
+/// contrast, removes the alternative's statement, and resolution falls
+/// through to lower-ranked alternatives.
+pub type ClearKey = DeleteKey;
+
 /// Everything one atomic commit can carry, by channel: the argument of
 /// [`commit`], the one write entry point. `Default` is the empty set, so a
 /// caller names only the channels it uses and a channel added later does
@@ -194,6 +205,16 @@ pub struct ChangeSet {
     pub structural: Vec<StructuralChange>,
     /// Value deletes, by name.
     pub deletes: Vec<DeleteKey>,
+    /// Value clears, by name: each writes a cleared value (see
+    /// [`ClearKey`]). The class, parameter, alternative and entity must
+    /// exist (a structural change of the same call may create them);
+    /// nothing is auto-created ([`DbError::ClearUnknownReferent`]). A clear
+    /// and a write or value delete of the same key in one call are refused
+    /// ([`DbError::ClearConflict`]) under either `CoveredWrites` policy; a
+    /// clear an object delete covers is refused ([`DbError::CoveredWrite`])
+    /// or, under [`CoveredWrites::DeleteWins`], dropped with a
+    /// [`WarningKind::ClearDroppedByDelete`] warning.
+    pub clears: Vec<ClearKey>,
     /// Object deletes (entities, parameters, alternatives, classes,
     /// scenarios) with their cascade options.
     pub object_deletes: Vec<(ObjectDeleteKey, ObjectDeleteOpts)>,
@@ -302,6 +323,7 @@ pub fn commit(
         mut segments,
         mut structural,
         mut deletes,
+        mut clears,
         mut object_deletes,
         mut purges,
         mut metadata,
@@ -314,13 +336,14 @@ pub fn commit(
     if segments.is_empty()
         && structural.is_empty()
         && deletes.is_empty()
+        && clears.is_empty()
         && object_deletes.is_empty()
         && purges.is_empty()
         && metadata.is_empty()
     {
         return Err(DbError::Api(
-            "nothing to do: no segments, no structural changes, no deletes, no object deletes, \
-             no purges, no metadata"
+            "nothing to do: no segments, no structural changes, no deletes, no clears, \
+             no object deletes, no purges, no metadata"
                 .into(),
         ));
     }
@@ -344,6 +367,16 @@ pub fn commit(
     let structural_warning = structural_names.warning("name", "structural", "");
     let mut lookups = Normalized::default();
     for k in &mut deletes {
+        for s in [
+            &mut k.class,
+            &mut k.parameter,
+            &mut k.alternative,
+            &mut k.entity,
+        ] {
+            lookups.nfc_in_place(s);
+        }
+    }
+    for k in &mut clears {
         for s in [
             &mut k.class,
             &mut k.parameter,
@@ -409,6 +442,9 @@ pub fn commit(
     // spellings, dedupe identical keys — the original index rides along so
     // warnings map back to the caller's `deletes` vec (delete design MINOR-3/4).
     let prepared_deletes = prepare_deletes(&deletes)?;
+    // Clears: non-empty names, no key twice (a clear is a write: one write
+    // per key and call).
+    let prepared_clears = prepare_clears(&clears)?;
     // Object deletes: validate (class-presence rules, blank names) + dedupe
     // fold-colliding requests up front, carrying the caller index (object_delete
     // plan §2). Pure — no DB touched.
@@ -433,6 +469,19 @@ pub fn commit(
         reject_write_and_delete(&prepared, &prepared_deletes)?;
         reject_write_and_object_delete(&prepared, &prepared_object_deletes)?;
     }
+    // A clear of a key the call also writes or deletes is refused under
+    // either policy; one an object delete covers is refused under `Refuse`
+    // and dropped under `DeleteWins` (like a covered segment write).
+    reject_clear_conflicts(
+        &prepared,
+        &prepared_clears,
+        &prepared_deletes,
+        if delete_wins {
+            &[]
+        } else {
+            &prepared_object_deletes
+        },
+    )?;
 
     // --- The atomic, retried commit. Everything below re-reads/re-creates DB
     // state inside a fresh transaction on each retry (VMP Part 5), so the axis
@@ -462,7 +511,8 @@ pub fn commit(
         // The values that get a new version are recorded for the metadata
         // statements: of the targets that carry value links (read once per
         // attempt), or of every target under a save- or target-scope set.
-        let linked = if prepared.is_empty() {
+        let writes_values = !(prepared.is_empty() && prepared_clears.is_empty());
+        let linked = if !writes_values {
             HashSet::new()
         } else {
             crate::metadata::linked_targets(conn)?
@@ -471,7 +521,7 @@ pub fn commit(
         // A save-scope set (or a target-scope set on a target this call
         // creates) annotates every new value; a target-scope set only its
         // target's.
-        let set_targets = if bulk_set && !prepared.is_empty() {
+        let set_targets = if bulk_set && writes_values {
             crate::metadata::set_targets(conn, &metadata)?
         } else {
             Some(HashSet::new())
@@ -615,6 +665,7 @@ pub fn commit(
                 &calls,
                 &prepared,
                 &prepared_deletes,
+                &prepared_clears,
                 &prepared_object_deletes,
                 &metadata,
             )?;
@@ -623,7 +674,7 @@ pub fn commit(
         // structural changes (a delete may name a referent one of them
         // created or renamed) and before any write.
         let plan = if delete_wins
-            && !prepared.is_empty()
+            && !(prepared.is_empty() && prepared_clears.is_empty())
             && !(prepared_deletes.is_empty() && prepared_object_deletes.is_empty())
         {
             Some(DropPlan::build(
@@ -634,6 +685,30 @@ pub fn commit(
             )?)
         } else {
             None
+        };
+        // `DeleteWins`: the clears an object delete covers are dropped like
+        // covered segment writes (a value delete of a cleared key was
+        // refused up front, under either policy). Decided now, before any
+        // write, from the same plan; checked after the deletes ran.
+        let mut dropped_clears: Vec<(usize, ClearKey, Vec<CoveringDelete>)> = Vec::new();
+        let mut dropped_clears_at: Vec<usize> = Vec::new();
+        let kept_clears: Vec<(usize, ClearKey)> = match &plan {
+            Some(plan) if !prepared_clears.is_empty() => {
+                let covered = plan.covered_clears(conn, &prepared_clears)?;
+                let mut kept = Vec::with_capacity(prepared_clears.len());
+                for (pos, (i, k)) in prepared_clears.iter().enumerate() {
+                    match covered.get(&pos) {
+                        Some(by) => {
+                            dropped_clears_at.push(report.warnings.len());
+                            report.warnings.push(clear_dropped_warning(*i, k, by[0]));
+                            dropped_clears.push((*i, k.clone(), by.clone()));
+                        }
+                        None => kept.push((*i, k.clone())),
+                    }
+                }
+                kept
+            }
+            _ => prepared_clears.clone(),
         };
         // `DeleteWins`: the dropped writes, checked after the deletes ran.
         let mut dropped: Vec<Dropped> = Vec::new();
@@ -710,6 +785,18 @@ pub fn commit(
                 }
             })?;
         }
+        // Clears resolve after the segments (a segment of this call may have
+        // created the entity) and join the scalar buffer: one set-based
+        // scalar write covers both, with the same transitions, versions and
+        // unchanged check.
+        buffer_clears(
+            conn,
+            commit_id,
+            &kept_clears,
+            opts,
+            &mut report,
+            &mut buffers,
+        )?;
         // The remaining deferred writes, before any delete reads value rows
         // (deletes and object deletes run after every write, as before).
         buffers.flush(conn, commit_id, &mut report)?;
@@ -733,6 +820,7 @@ pub fn commit(
             &prepared_deletes,
             opts,
             &buffers.keys,
+            &buffers.cleared,
             &mut report,
         )?;
         // D10 on the resolved ids, before any object closes: no object
@@ -745,6 +833,7 @@ pub fn commit(
                     p.key_index,
                     &p.key,
                     Some(k),
+                    buffers.cleared.get(&k).copied(),
                 ));
             }
         }
@@ -780,6 +869,14 @@ pub fn commit(
             let effective = plan.check_effective(&dropped, &prepared, &report)?;
             for (&w, by) in dropped_at.iter().zip(effective) {
                 if let WarningKind::DroppedByDelete { by: b, .. } = &mut report.warnings[w].kind {
+                    *b = by;
+                }
+            }
+            let effective = plan.check_effective_clears(&dropped_clears, &report)?;
+            for (&w, by) in dropped_clears_at.iter().zip(effective) {
+                if let WarningKind::ClearDroppedByDelete { by: b, .. } =
+                    &mut report.warnings[w].kind
+                {
                     *b = by;
                 }
             }
@@ -961,7 +1058,7 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
     }
 }
 
-/// Refuse every segment, value-delete key, object-delete key and metadata
+/// Refuse every segment, value-delete key, clear key, object-delete key and metadata
 /// item of the call that addresses a class, parameter, alternative,
 /// scenario or entity by a name a rename earlier in the call freed and that
 /// does not resolve now. A same-call create of the old name makes it
@@ -974,6 +1071,7 @@ fn refuse_renamed_away_references(
     calls: &CallRenames,
     segments: &[PreparedSegment],
     deletes: &[(usize, DeleteKey)],
+    clears: &[(usize, ClearKey)],
     object_deletes: &[PreparedObjectDelete],
     metadata: &[MetadataChange],
 ) -> Result<(), DbError> {
@@ -1045,6 +1143,11 @@ fn refuse_renamed_away_references(
     }
     for (i, k) in deletes {
         let what = format!("delete key {i}");
+        check_value_key(what.clone(), &k.class, &k.parameter, &k.alternative)?;
+        check_entity(&what, &k.class, &k.entity)?;
+    }
+    for (i, k) in clears {
+        let what = format!("clear key {i}");
         check_value_key(what.clone(), &k.class, &k.parameter, &k.alternative)?;
         check_entity(&what, &k.class, &k.entity)?;
     }
@@ -1206,6 +1309,8 @@ fn wrote_nothing(report: &WriteReport, ev: &NoopEvidence) -> bool {
         commit_id: _,
         values_written,
         values_unchanged,
+        // Counted in `values_written` too.
+        values_cleared: _,
         rows_written,
         rows_closed,
         axes_created,
@@ -1232,7 +1337,8 @@ fn wrote_nothing(report: &WriteReport, ev: &NoopEvidence) -> bool {
         | WarningKind::UnknownReferent { .. }
         | WarningKind::NothingToDelete { .. }
         // A dropped write is not a write (CoveredWrites::DeleteWins).
-        | WarningKind::DroppedByDelete { .. } => true,
+        | WarningKind::DroppedByDelete { .. }
+        | WarningKind::ClearDroppedByDelete { .. } => true,
     });
     *values_written == 0
         && *values_unchanged == ev.values
@@ -1353,6 +1459,7 @@ fn reject_write_and_object_delete(
                 od.key_index,
                 &od.key,
                 None,
+                None,
             ));
         }
     }
@@ -1370,10 +1477,13 @@ fn object_target_label(k: &ObjectDeleteKey) -> String {
 /// The [`DbError::CoveredWrite`] refusal; `ids` names the covered
 /// (entity, parameter definition, alternative) when the commit-time check
 /// found it.
+/// `clear` is the covered clear's index in the call's `clears` when the
+/// covered value is a clear (the message then names the clears channel).
 fn object_delete_covers_write_error(
     i: usize,
     k: &ObjectDeleteKey,
     ids: Option<(i64, i64, i64)>,
+    clear: Option<usize>,
 ) -> DbError {
     let target = object_target_label(k);
     let class = k
@@ -1387,11 +1497,19 @@ fn object_delete_covers_write_error(
         }
         None => String::new(),
     };
-    let message = format!(
-        "object-delete key {i} ({} {target}{class}) covers a value this call also \
-         writes{which}: a value cannot be written and its object deleted in one call",
-        k.kind.tag()
-    );
+    let message = match clear {
+        None => format!(
+            "object-delete key {i} ({} {target}{class}) covers a value this call also \
+             writes{which}: a value cannot be written and its object deleted in one call",
+            k.kind.tag()
+        ),
+        Some(c) => format!(
+            "object-delete key {i} ({} {target}{class}) covers clear key {c}, a value \
+             this call also clears{which}: a value cannot be written or cleared and its \
+             object deleted in one call (covered_writes=\"delete_wins\" drops the clear)",
+            k.kind.tag()
+        ),
+    };
     DbError::CoveredWrite(Box::new(CoveredWriteDetails {
         key_index: i,
         kind: k.kind,
@@ -1636,6 +1754,136 @@ impl DropPlan {
         Ok(out)
     }
 
+    /// The clears (positions in `clears`) that the call's OBJECT deletes
+    /// cover, each with every covering object delete (sorted, deduped): by
+    /// name (the clear's alternative, class, parameter or entity) or by id
+    /// (its entity, parameter definition or alternative in a cascade
+    /// closure). Value deletes are not consulted: a value delete of a
+    /// cleared key is refused up front. Lookup-only.
+    fn covered_clears(
+        &self,
+        conn: &Connection,
+        clears: &[(usize, ClearKey)],
+    ) -> Result<HashMap<usize, Vec<CoveringDelete>>, DbError> {
+        let mut out = HashMap::new();
+        let mut names: Vec<&str> = Vec::new();
+        for (_, k) in clears {
+            names.extend([k.class.as_str(), &k.parameter, &k.alternative, &k.entity]);
+        }
+        let folded = duck_folds(conn, &names)?;
+        let obj = |v: &Vec<usize>| {
+            v.iter()
+                .map(|&i| CoveringDelete::Object { key_index: i })
+                .collect::<Vec<_>>()
+        };
+        let by_ids =
+            !(self.entity_ids.is_empty() && self.param_ids.is_empty() && self.alt_ids.is_empty());
+        for (pos, ((_, k), f)) in clears.iter().zip(folded.chunks(4)).enumerate() {
+            let (c, pa, a, e) = (&f[0], &f[1], &f[2], &f[3]);
+            let mut by: Vec<CoveringDelete> = Vec::new();
+            for v in [
+                self.alts.get(a),
+                self.classes.get(c),
+                self.params.get(&(c.clone(), pa.clone())),
+                self.entities.get(&(c.clone(), e.clone())),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                by.extend(obj(v));
+            }
+            if by_ids {
+                if let Some(cid) = lookup_entity_class(conn, &k.class)? {
+                    if let Some(pd) = lookup_parameter(conn, cid, &k.parameter)? {
+                        by.extend(self.param_ids.get(&pd).map(obj).unwrap_or_default());
+                    }
+                    let ent = lookup_entities(conn, cid, &[k.entity.as_str()])?
+                        .pop()
+                        .and_then(|(_, f)| f);
+                    if let Some(ent) = ent {
+                        by.extend(self.entity_ids.get(&ent.id).map(obj).unwrap_or_default());
+                    }
+                }
+                if let Some(alt) = lookup_alternative(conn, &k.alternative)? {
+                    by.extend(self.alt_ids.get(&alt).map(obj).unwrap_or_default());
+                }
+            }
+            if !by.is_empty() {
+                by.sort();
+                by.dedup();
+                out.insert(pos, by);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The object deletes of the call that took effect (see
+    /// [`Self::check_effective`]).
+    fn effective_objects(&self, report: &WriteReport) -> HashSet<usize> {
+        let mut out: HashSet<usize> = report
+            .object_deletes
+            .iter()
+            .filter(|o| matches!(o.result, ObjectDeleteResult::Deleted { .. }))
+            .map(|o| o.key_index)
+            .collect();
+        out.extend(self.absent.iter().copied());
+        out
+    }
+
+    /// [`Self::check_effective`] for the dropped clears `(clear index, key,
+    /// covering deletes)`: each needs a covering object delete that took
+    /// effect, else the whole call is refused. Returns, per dropped clear,
+    /// its lowest-index effective covering delete.
+    fn check_effective_clears(
+        &self,
+        dropped: &[(usize, ClearKey, Vec<CoveringDelete>)],
+        report: &WriteReport,
+    ) -> Result<Vec<CoveringDelete>, DbError> {
+        if dropped.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ok = self.effective_objects(report);
+        let effective = |d: &CoveringDelete| match *d {
+            CoveringDelete::Value { .. } => true,
+            CoveringDelete::Object { key_index } => ok.contains(&key_index),
+        };
+        let lost: Vec<String> = dropped
+            .iter()
+            .filter(|(_, _, by)| !by.iter().any(effective))
+            .take(5)
+            .map(|(i, k, by)| {
+                let keys: Vec<String> = by
+                    .iter()
+                    .map(|d| match *d {
+                        CoveringDelete::Value { key_index } => format!("delete key {key_index}"),
+                        CoveringDelete::Object { key_index } => {
+                            format!("object-delete key {key_index}")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "{}:{}/{}/{} (clear key {i}; covered by {})",
+                    k.class,
+                    k.parameter,
+                    k.alternative,
+                    k.entity,
+                    keys.join(", ")
+                )
+            })
+            .collect();
+        if !lost.is_empty() {
+            return Err(DbError::Api(format!(
+                "covered_writes = DeleteWins: clear(s) covered only by object deletes that did \
+                 not take effect, so dropping them would lose them: {}; nothing was committed",
+                lost.join("; ")
+            )));
+        }
+        Ok(dropped
+            .iter()
+            .filter_map(|(_, _, by)| by.iter().copied().find(|d| effective(d)))
+            .collect())
+    }
+
     /// "Delete wins" only when the delete takes effect: every dropped write
     /// needs at least one covering delete that did — a value delete (the
     /// key ends absent either way), or an object delete that ended
@@ -1775,6 +2023,16 @@ fn dropped_warning(
     }
 }
 
+/// The [`WarningKind::ClearDroppedByDelete`] warning of clear key `i`.
+fn clear_dropped_warning(i: usize, k: &ClearKey, by: CoveringDelete) -> Warning {
+    Warning {
+        kind: WarningKind::ClearDroppedByDelete { clear_index: i, by },
+        object_type: "value".into(),
+        name: format!("{}:{}/{}/{}", k.class, k.parameter, k.alternative, k.entity),
+        id: 0,
+    }
+}
+
 /// The [`DbError::WriteAndDeleteSameKey`] refusal; `ids` names the
 /// same key's resolved (entity, parameter definition, alternative) when
 /// the resolved-id check (inside `apply_deletes`) found it, `None` from
@@ -1811,6 +2069,30 @@ pub fn delete_values(
         db,
         ChangeSet {
             deletes: keys,
+            ..ChangeSet::default()
+        },
+        user,
+        message,
+        opts,
+    )
+}
+
+/// Clear each named value in ONE atomic, conflict-retried commit — the
+/// clears-only wrapper over [`commit`]: each key gets a cleared value
+/// ([`ClearKey`]). Every referent must exist
+/// ([`DbError::ClearUnknownReferent`]); a key whose current value is already
+/// cleared is unchanged, and a call that changes nothing makes no commit.
+pub fn clear_values(
+    db: &Path,
+    keys: Vec<ClearKey>,
+    user: &str,
+    message: &str,
+    opts: WriteOptions,
+) -> Result<WriteReport, DbError> {
+    commit(
+        db,
+        ChangeSet {
+            clears: keys,
             ..ChangeSet::default()
         },
         user,
@@ -1992,6 +2274,277 @@ fn prepare_deletes(keys: &[DeleteKey]) -> Result<Vec<(usize, DeleteKey)>, DbErro
     Ok(out)
 }
 
+/// Validate the clear keys (every name non-empty) and refuse a key named
+/// twice (compared by the name fold, whatever the spelling): a clear is a
+/// write, and one call writes a key once. Returns `(caller index, key)`.
+fn prepare_clears(keys: &[ClearKey]) -> Result<Vec<(usize, ClearKey)>, DbError> {
+    let mut seen: HashMap<(String, String, String, String), usize> = HashMap::new();
+    let mut out: Vec<(usize, ClearKey)> = Vec::with_capacity(keys.len());
+    for (i, k) in keys.iter().enumerate() {
+        for (what, name) in [
+            ("class", k.class.as_str()),
+            ("parameter", k.parameter.as_str()),
+            ("alternative", k.alternative.as_str()),
+            ("entity", k.entity.as_str()),
+        ] {
+            if name.trim().is_empty() {
+                return Err(DbError::Api(format!(
+                    "clear key {i}: {what} name must be non-empty"
+                )));
+            }
+        }
+        let f = (
+            fold(&k.class),
+            fold(&k.parameter),
+            fold(&k.alternative),
+            fold(&k.entity),
+        );
+        if let Some(j) = seen.insert(f, i) {
+            return Err(DbError::Api(format!(
+                "clear keys {j} and {i} name the same value (name resolution is \
+                 case-insensitive): clear each value once per call"
+            )));
+        }
+        out.push((i, k.clone()));
+    }
+    Ok(out)
+}
+
+/// Refuse, by the name fold and before any database work, a clear whose key
+/// a segment of the call also writes, a value delete of the call also
+/// deletes (under either `CoveredWrites` policy: a clear and a delete or
+/// write of the same value contradict each other), or a named object delete
+/// of the call covers (its alternative, class, parameter or entity; the
+/// caller passes no object deletes under `DeleteWins`, which drops such
+/// clears instead, `DropPlan::covered_clears`).
+/// The commit repeats the write and delete checks on the resolved ids
+/// (`buffer_clears`, `apply_deletes`) and the object-delete check over the
+/// full cascade closure (`object_delete::written_value_covered`).
+fn reject_clear_conflicts(
+    prepared: &[PreparedSegment],
+    clears: &[(usize, ClearKey)],
+    deletes: &[(usize, DeleteKey)],
+    object_deletes: &[PreparedObjectDelete],
+) -> Result<(), DbError> {
+    if clears.is_empty() {
+        return Ok(());
+    }
+    type Key4 = (String, String, String, String);
+    let key4 =
+        |c: &str, p: &str, a: &str, e: &str| -> Key4 { (fold(c), fold(p), fold(a), fold(e)) };
+    let mut written: HashMap<Key4, usize> = HashMap::new();
+    for (j, p) in prepared.iter().enumerate() {
+        for n in &p.names {
+            written.insert(key4(&p.class, &p.parameter, &p.alternative, n), j);
+        }
+    }
+    let deleted: HashMap<Key4, usize> = deletes
+        .iter()
+        .map(|(i, k)| (key4(&k.class, &k.parameter, &k.alternative, &k.entity), *i))
+        .collect();
+    for (i, k) in clears {
+        let f = key4(&k.class, &k.parameter, &k.alternative, &k.entity);
+        if let Some(&j) = written.get(&f) {
+            return Err(clear_conflict(*i, k, "segments", Some(j), None));
+        }
+        if let Some(&j) = deleted.get(&f) {
+            return Err(clear_conflict(*i, k, "deletes", Some(j), None));
+        }
+        for od in object_deletes {
+            let ObjectRef::Name(name) = &od.key.target else {
+                continue;
+            };
+            let name = fold(name);
+            let class = od.key.class.as_deref().map(fold);
+            let covered = match (od.key.kind, class) {
+                (ObjectKind::Alternative, _) => name == f.2,
+                (ObjectKind::Class, _) => name == f.0,
+                (ObjectKind::Parameter, Some(c)) => c == f.0 && name == f.1,
+                (ObjectKind::Entity, Some(c)) => c == f.0 && name == f.3,
+                _ => false,
+            };
+            if covered {
+                return Err(object_delete_covers_write_error(
+                    od.key_index,
+                    &od.key,
+                    None,
+                    Some(*i),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The [`DbError::ClearConflict`] refusal of clear key `i` against an item
+/// of channel `with` (`"segments"` or `"deletes"`).
+fn clear_conflict(
+    i: usize,
+    k: &ClearKey,
+    with: &str,
+    other_index: Option<usize>,
+    resolved: Option<(i64, i64, i64)>,
+) -> DbError {
+    let label = format!("{}:{}/{}/{}", k.class, k.parameter, k.alternative, k.entity);
+    let message = match (with, other_index) {
+        ("deletes", Some(j)) => format!(
+            "clear key {i} ({label}) names the value delete key {j} deletes: a value \
+             cannot be cleared and deleted in one call"
+        ),
+        ("deletes", None) => format!(
+            "clear key {i} ({label}) names a value this call also deletes: a value \
+             cannot be cleared and deleted in one call"
+        ),
+        (_, Some(j)) => format!(
+            "clear key {i} ({label}) names a value segment {j} of this call also writes: a \
+             value cannot be written and cleared in one call"
+        ),
+        _ => format!(
+            "clear key {i} ({label}) names a value this call also writes: a value cannot \
+             be written and cleared in one call"
+        ),
+    };
+    DbError::ClearConflict(Box::new(ClearConflictDetails {
+        key_index: i,
+        with: with.to_string(),
+        other_index,
+        class: k.class.clone(),
+        parameter: k.parameter.clone(),
+        alternative: k.alternative.clone(),
+        entity: k.entity.clone(),
+        resolved,
+        message,
+    }))
+}
+
+/// The [`DbError::ClearUnknownReferent`] refusal of clear key `i`.
+fn clear_unknown(i: usize, level: &str, name: &str) -> DbError {
+    DbError::ClearUnknownReferent(Box::new(ClearUnknownReferentDetails {
+        key_index: i,
+        level: level.to_string(),
+        name: name.to_string(),
+        message: format!(
+            "clear key {i}: unknown {level} {name:?} (a clear never creates anything: the \
+             class, parameter, alternative and entity must exist)"
+        ),
+    }))
+}
+
+/// Resolve every clear key strictly (lookup-only, case-insensitive; an
+/// unknown name is [`DbError::ClearUnknownReferent`]) and add a cleared
+/// [`ScalarWrite`] per key to the commit's scalar buffer. Runs after the
+/// segments: a key this call also writes (resolved ids, the second line
+/// behind [`reject_clear_conflicts`]) is refused. Retention follows the
+/// definition's `retain_content` unless the call overrides it, as for any
+/// write.
+fn buffer_clears(
+    conn: &Connection,
+    commit_id: i64,
+    clears: &[(usize, ClearKey)],
+    opts: WriteOptions,
+    report: &mut WriteReport,
+    buffers: &mut WriteBuffers,
+) -> Result<(), DbError> {
+    if clears.is_empty() {
+        return Ok(());
+    }
+    let mut folds = NameFolds::default();
+    let mut classes: HashMap<String, i64> = HashMap::new();
+    let mut params: HashMap<(i64, String), (i64, bool)> = HashMap::new();
+    let mut alts: HashMap<String, i64> = HashMap::new();
+    // --- Class, parameter and alternative: memoized point lookups, in key
+    // order (a key fails at its first unknown level). ---
+    let mut partial: Vec<(i64, i64, bool, i64)> = Vec::with_capacity(clears.len());
+    for (i, k) in clears {
+        let class_id = match classes.get(&k.class) {
+            Some(&id) => id,
+            None => {
+                let id = find_entity_class(conn, &k.class)?
+                    .ok_or_else(|| clear_unknown(*i, "class", &k.class))?
+                    .noted(&mut folds, "entity_class", &k.class);
+                classes.insert(k.class.clone(), id);
+                id
+            }
+        };
+        let (pd_id, retain) = match params.get(&(class_id, k.parameter.clone())) {
+            Some(&v) => v,
+            None => {
+                let id = find_parameter(conn, class_id, &k.parameter)?
+                    .ok_or_else(|| clear_unknown(*i, "parameter", &k.parameter))?
+                    .noted(&mut folds, "parameter_definition", &k.parameter);
+                let v = (id, read_retain_content(conn, id)?);
+                params.insert((class_id, k.parameter.clone()), v);
+                v
+            }
+        };
+        let alt_id = match alts.get(&k.alternative) {
+            Some(&id) => id,
+            None => {
+                let id = find_alternative(conn, &k.alternative)?
+                    .ok_or_else(|| clear_unknown(*i, "alternative", &k.alternative))?
+                    .noted(&mut folds, "alternative", &k.alternative);
+                alts.insert(k.alternative.clone(), id);
+                id
+            }
+        };
+        partial.push((class_id, pd_id, retain, alt_id));
+    }
+    // --- Entities: one set-based lookup per class over its distinct
+    // spellings. ---
+    let mut by_class: HashMap<i64, Vec<&str>> = HashMap::new();
+    let mut listed: HashSet<(i64, &str)> = HashSet::new();
+    for ((_, k), p) in clears.iter().zip(&partial) {
+        if listed.insert((p.0, k.entity.as_str())) {
+            by_class.entry(p.0).or_default().push(&k.entity);
+        }
+    }
+    let mut entities: HashMap<(i64, &str), Option<Found>> = HashMap::new();
+    for (class_id, names) in &by_class {
+        for (name, (_, found)) in names.iter().zip(lookup_entities(conn, *class_id, names)?) {
+            entities.insert((*class_id, name), found);
+        }
+    }
+    let mut seen: HashSet<(i64, i64, i64)> = HashSet::new();
+    for ((i, k), &(class_id, pd_id, retain, alt_id)) in clears.iter().zip(&partial) {
+        let entity_id = entities[&(class_id, k.entity.as_str())]
+            .clone()
+            .ok_or_else(|| clear_unknown(*i, "entity", &k.entity))?
+            .noted(&mut folds, "entity", &k.entity);
+        let ids = (entity_id, pd_id, alt_id);
+        if buffers.keys.contains(&ids) {
+            return Err(clear_conflict(*i, k, "segments", None, Some(ids)));
+        }
+        if !seen.insert(ids) {
+            return Err(DbError::Api(format!(
+                "clear key {i} ({}:{}/{}/{}) names the same value as an earlier clear key \
+                 (name resolution is case-insensitive): clear each value once per call",
+                k.class, k.parameter, k.alternative, k.entity
+            )));
+        }
+        let key = ValueKey {
+            entity_id,
+            parameter_definition_id: pd_id,
+            alternative_id: alt_id,
+        };
+        let retained = opts.retain_content.unwrap_or(retain);
+        buffers.track(&key);
+        buffers.cleared.insert(ids, *i);
+        report.note_tier(Tier::Scalar);
+        buffers.scalars.push(ScalarWrite {
+            key,
+            value: None,
+            parameter_type_id: None,
+            retained,
+            entity_minted: false,
+        });
+        if buffers.scalars.len() >= LONG_INSERT_CHUNK {
+            buffers.flush_scalars(conn, commit_id, report)?;
+        }
+    }
+    report.warnings.extend(folds.warnings("clear", ""));
+    Ok(())
+}
+
 /// How one prepared delete key resolved (see [`apply_deletes`]).
 enum DeleteResolution {
     /// The first missing referent level and its name.
@@ -2032,6 +2585,7 @@ fn apply_deletes(
     deletes: &[(usize, DeleteKey)],
     opts: WriteOptions,
     written: &HashSet<(i64, i64, i64)>,
+    cleared: &HashMap<(i64, i64, i64), usize>,
     report: &mut WriteReport,
 ) -> Result<usize, DbError> {
     if deletes.is_empty() {
@@ -2134,6 +2688,15 @@ fn apply_deletes(
             resolved.push(DeleteResolution::Unknown("entity", dk.entity.clone()));
             continue;
         };
+        if let Some(&c) = cleared.get(&(entity_id, pd_id, alt_id)) {
+            return Err(clear_conflict(
+                c,
+                dk,
+                "deletes",
+                Some(*key_index),
+                Some((entity_id, pd_id, alt_id)),
+            ));
+        }
         if written.contains(&(entity_id, pd_id, alt_id)) {
             return Err(same_key_error(
                 *key_index,
@@ -3032,7 +3595,7 @@ fn write_prepared(
                 report.note_tier(Tier::Scalar);
                 buffers.scalars.push(ScalarWrite {
                     key,
-                    value: m,
+                    value: Some(m),
                     parameter_type_id: Some(pt_id),
                     retained,
                     entity_minted: minted,
@@ -3321,6 +3884,9 @@ struct WriteBuffers {
     /// Every value key buffered by the commit, flushed or not: the
     /// same-call write-and-delete check.
     keys: HashSet<(i64, i64, i64)>,
+    /// The cleared keys among `keys`, with their clear key's index: a
+    /// delete of one is a [`DbError::ClearConflict`].
+    cleared: HashMap<(i64, i64, i64), usize>,
     /// Values buffered by the commit (the no-op evidence: every one must
     /// come back unchanged).
     values: usize,
@@ -3407,6 +3973,12 @@ impl WriteBuffers {
             return Ok(());
         }
         let outcomes = write_scalars(conn, commit_id, &self.scalars)?;
+        report.values_cleared += self
+            .scalars
+            .iter()
+            .zip(&outcomes)
+            .filter(|(w, o)| w.value.is_none() && !o.unchanged)
+            .count();
         let keys: Vec<ValueKey> = self.scalars.iter().map(|w| w.key).collect();
         self.record_changed(keys.iter(), &outcomes);
         self.absorb(&outcomes, report);
@@ -3477,16 +4049,63 @@ pub fn read_parameter(
     parameter: &str,
     alternative: &str,
 ) -> Result<RecordBatch, DbError> {
+    read_parameter_with(db, class, parameter, alternative, ReadOptions::default())
+}
+
+/// Options of the per-alternative value reads ([`read_parameter_with`],
+/// [`read_values_with`]). `Default` is what [`read_parameter`] and
+/// [`read_values`] use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadOptions {
+    /// Leave out cleared values (`value_kind = 'cleared'`, see
+    /// [`ClearKey`]). By default they are rows like any other, with every
+    /// index and value column NULL: "this alternative has no value".
+    pub drop_cleared: bool,
+}
+
+/// [`read_parameter`] with [`ReadOptions`] (the macro's `drop_cleared`).
+pub fn read_parameter_with(
+    db: &Path,
+    class: &str,
+    parameter: &str,
+    alternative: &str,
+    opts: ReadOptions,
+) -> Result<RecordBatch, DbError> {
     // Stored names are NFC (the text rule): look them up in NFC.
     let (class, parameter, alternative) = (nfc(class), nfc(parameter), nfc(alternative));
     with_read_named(db, &["read_parameter"], |conn| {
-        let mut stmt =
-            conn.prepare("SELECT * FROM read_parameter(?, ?) WHERE lower(alternative) = lower(?)")?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM read_parameter(?, ?, drop_cleared := ?) \
+             WHERE lower(alternative) = lower(?)",
+        )?;
         let arrow = stmt.query_arrow(params![
             class.as_ref(),
             parameter.as_ref(),
+            opts.drop_cleared,
             alternative.as_ref()
         ])?;
+        let schema = arrow.get_schema();
+        let batches: Vec<RecordBatch> = arrow.collect();
+        Ok(concat_batches(&schema, &batches)?)
+    })
+}
+
+/// The declared scalar defaults of the database (the `parameter_default_rows`
+/// view), optionally of one class (`class`, case-insensitive): one row per
+/// parameter definition with a current `default_value`, columns
+/// `entity_class, parameter, value_kind, v_float, v_int, v_bool, v_str,
+/// v_datetime, v_dur_months, v_dur_micros, parameter_definition_id`. A
+/// default is a declared fallback: the store never substitutes it for a
+/// missing or cleared value; a client applies it as it chooses. One fresh RO
+/// connection, opened and closed per call.
+pub fn parameter_defaults(db: &Path, class: Option<&str>) -> Result<RecordBatch, DbError> {
+    let class = class.map(|c| nfc(c).into_owned());
+    with_read_named(db, &["parameter_default_rows"], |conn| {
+        let mut stmt = conn.prepare(
+            "SELECT * FROM parameter_default_rows \
+             WHERE ?::VARCHAR IS NULL OR lower(entity_class) = lower(?::VARCHAR)",
+        )?;
+        let arrow = stmt.query_arrow(params![class.as_deref(), class.as_deref()])?;
         let schema = arrow.get_schema();
         let batches: Vec<RecordBatch> = arrow.collect();
         Ok(concat_batches(&schema, &batches)?)
@@ -3504,7 +4123,8 @@ pub use crate::read_surface::{read_surface_status, refresh_read_surface, Surface
 /// Exposed so the plan guard (`tests/point_read_index_scan.rs`) checks the
 /// production text.
 #[doc(hidden)]
-pub const READ_VALUES_SQL: &str = "SELECT * FROM read_values(?, ?, ?::VARCHAR[], ?::VARCHAR[])";
+pub const READ_VALUES_SQL: &str =
+    "SELECT * FROM read_values(?, ?, ?::VARCHAR[], ?::VARCHAR[], drop_cleared := ?::BOOLEAN)";
 
 /// Read a few values of one parameter: the current rows of every
 /// (entity, alternative) pair of `entities` x `alternatives` (all current
@@ -3529,6 +4149,25 @@ pub fn read_values(
     entities: &[&str],
     alternatives: Option<&[&str]>,
 ) -> Result<RecordBatch, DbError> {
+    read_values_with(
+        db,
+        class,
+        parameter,
+        entities,
+        alternatives,
+        ReadOptions::default(),
+    )
+}
+
+/// [`read_values`] with [`ReadOptions`] (the macro's `drop_cleared`).
+pub fn read_values_with(
+    db: &Path,
+    class: &str,
+    parameter: &str,
+    entities: &[&str],
+    alternatives: Option<&[&str]>,
+    opts: ReadOptions,
+) -> Result<RecordBatch, DbError> {
     use duckdb::types::Value;
     // Stored names are NFC (the text rule): look them up in NFC.
     let list = |xs: &[&str]| {
@@ -3543,7 +4182,13 @@ pub fn read_values(
     let (class, parameter) = (nfc(class), nfc(parameter));
     with_read_named(db, &["read_values"], |conn| {
         let mut stmt = conn.prepare(READ_VALUES_SQL)?;
-        let arrow = stmt.query_arrow(params![class.as_ref(), parameter.as_ref(), ents, alts])?;
+        let arrow = stmt.query_arrow(params![
+            class.as_ref(),
+            parameter.as_ref(),
+            ents,
+            alts,
+            opts.drop_cleared
+        ])?;
         let schema = arrow.get_schema();
         let batches: Vec<RecordBatch> = arrow.collect();
         Ok(concat_batches(&schema, &batches)?)

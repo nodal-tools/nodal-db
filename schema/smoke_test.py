@@ -2387,6 +2387,36 @@ def contract_gate_checks(gen_schema):
               any("contract_major" in p for p in problems), str(problems))
         problems = gate(mutate(fn), major + 1)
         check(f"contract gate: {name} with a major bump passes", not problems, str(problems))
+    def param_appended(new):
+        c, k, p, cols = new["read_parameter"]
+        new["read_parameter"] = (c, k, p + ["extra_flag"], cols)
+    problems = gen_schema.contract_gate(text, mutate(param_appended), major, base_tables,
+                                        {"read_parameter": {"extra_flag"}})
+    check("contract gate: a defaulted parameter appended to a stable macro passes",
+          not problems, str(problems))
+    problems = gen_schema.contract_gate(text, mutate(param_appended), major, base_tables, {})
+    check("contract gate: an appended parameter without a default needs a major bump",
+          any("contract_major" in p for p in problems), str(problems))
+    def default_flipped(new):
+        c, k, p, cols = new["read_parameter"]
+        new["read_parameter"] = (c, k, [x.replace("drop_cleared:=FALSE", "drop_cleared:=TRUE")
+                                        for x in p], cols)
+
+    def default_removed(new):
+        c, k, p, cols = new["read_value"]
+        new["read_value"] = (c, k, [x.split(":=")[0] for x in p], cols)
+    check("contract gate: the listing records defaults (name:=default)",
+          "drop_cleared:=FALSE" in objs["read_parameter"][2]
+          and "alternative_name:=NULL" in objs["read_value"][2],
+          str(objs["read_parameter"][2]))
+    for label, fn in (("changing", default_flipped), ("removing", default_removed)):
+        problems = gate(mutate(fn))
+        check(f"contract gate: {label} a parameter default needs a major bump",
+              any("contract_major" in p for p in problems), str(problems))
+    check("contract gate: the DDL's defaulted parameters are found",
+          "drop_cleared" in gen_schema.defaulted_params().get("read_parameter", set())
+          and "alternative_name" in gen_schema.defaulted_params().get("read_value", set()),
+          str(gen_schema.defaulted_params().get("read_parameter")))
     problems = gate(mutate(appended))
     check("contract gate: appended columns, a new object and an advisory change pass",
           not problems, str(problems))

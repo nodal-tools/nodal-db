@@ -412,6 +412,13 @@ report["warnings"]
 #   'id': 0}]
 ```
 
+A [clear](#removing-a-value-in-a-scenario-clear-it) that an object delete
+covers is dropped the same way under `delete_wins` (refused by default),
+with the same check that the delete took effect. Its warning carries
+`clear_index` (its position in `clears`) instead of `segment_index`. A
+clear and a value delete of the very same value are always refused
+(`ClearConflict`), under either setting.
+
 Names are compared the way the database resolves them, and an object
 delete covers everything its cascade would reach (an entity's
 containers, a class's entities and parameters), whatever its `cascade`
@@ -561,6 +568,50 @@ precedence.
     values, such as `CreateScenario` and `SetScenarioAlternatives`.
 
 The CLI has no scenario commands; use Python or Rust, or a template.
+
+#### Removing a value in a scenario: clear it
+
+To make a scenario *remove* a value that a lower alternative sets, clear
+the value in a higher-ranked alternative. A cleared value says "no value
+here": when it wins, the scenario has no value for that entity and
+parameter. Deleting the value instead would let the lower alternative's
+value through.
+
+=== "Python"
+
+    ```python
+    # in scenario "stress" (Base, high_demand), north has no demand at all
+    db.clear_values([("node", "demand", "high_demand", "north")],
+                    user="alice", message="no demand at north")
+    # or, in one save with other changes
+    db.commit(clears=[("node", "demand", "high_demand", "north")],
+              segments=[...], user="alice")
+    ```
+
+=== "Rust"
+
+    `api::clear_values(db, vec![ClearKey { class, parameter, alternative,
+    entity }], user, message, opts)`, or the `clears` channel of
+    `api::commit`'s `ChangeSet` (`ClearKey` is the same four names as a
+    `DeleteKey`).
+
+=== "CLI"
+
+    A bulk file segment with `nodal:form = cleared` and one `entity`
+    column (see [Arrow-IPC import format](dev/arrow_import_format.md#cleared-form)).
+
+The class, parameter, entity and alternative must exist (the alternative
+may be created by the same save); a clear never creates them
+(`ClearUnknownReferent`). A clear and a write or delete of the same value
+in one save are refused (`ClearConflict`). A clear that an object delete of
+the save covers is refused (`CoveredWrite`), or dropped with a warning under
+`covered_writes="delete_wins"` (see
+[Writing a value that has not changed](#writing-a-value-that-has-not-changed)). The reads show a cleared value as
+a row with `value_kind = 'cleared'` and no value; `resolved_value_rows`
+leaves it out, and `scenario_value_resolved.cleared` marks it. Whether a
+parameter's default applies then is your application's choice:
+nodal-db never applies defaults (`db.parameter_defaults()` lists them).
+See [Cleared values](features.md#cleared-values-no-value-here).
 
 #### Refinement links
 
@@ -1248,7 +1299,9 @@ Commonly used parts of the read surface:
 | `read_value(class, parameter, entity[, alternative])` | one value, in `read_parameter`'s shape; all alternatives if `alternative` is omitted |
 | `read_values(class, parameter, entities[, alternatives])` | a few values (lists of names), in `read_parameter`'s shape |
 | `value_rows_for(parameter_definition_id, entity_ids, alternative_ids)` | the same by ids, in `value_rows`' shape |
-| `resolved_value_rows(scenario)` | the winning value per (entity, parameter) in a scenario |
+| `resolved_value_rows(scenario)` | the winning value per (entity, parameter) in a scenario; nothing for a cleared winner |
+| `scenario_value_resolved` | the winner per (scenario, entity, parameter) by id, with `cleared` |
+| `parameter_default_rows` | the declared scalar defaults by name (never applied by nodal-db) |
 | `scenario_value_conflict` | values that compete within a scenario, before resolution |
 | `scenario_contents(scenario)` | entities, activation and group membership in a scenario |
 | `value_rows`, `value_cells` | all current values as long rows |
@@ -1291,7 +1344,15 @@ table = db.query("SELECT * FROM audit_health").read_all()  # pyarrow.Table
 # then two entities in one alternative
 coal = db.read_values("unit", "capacity", ["coal_plant"])
 pair = db.read_values("unit", "capacity", ["coal_plant", "gas_plant"], ["Base"])
+# cleared values are rows with value_kind "cleared"; leave them out:
+vals = db.read_values("unit", "capacity", ["coal_plant"], drop_cleared=True)
+# the declared defaults (nodal-db never applies them)
+defaults = db.parameter_defaults("unit")                  # pyarrow.RecordBatch
 ```
+
+`db.read_parameter` and `db.read_values` take `drop_cleared=True`; the
+read macros take `drop_cleared := TRUE`; Rust has `api::read_parameter_with`
+and `api::read_values_with` with `ReadOptions { drop_cleared }`.
 
 `db.read_values(class, parameter, entities, alternatives=None)` follows
 the rules of [Reading one value or a few](#reading-one-value-or-a-few);
@@ -1618,6 +1679,19 @@ entries nothing links to are linked to the dataset. Spine `source` and
 `license` entries stay pairs. A profile can route a tool's own marker
 entries to tool database properties by overriding `tool_property(name)`
 (return `"<tool>:<name>"`, or `None` for an ordinary entry).
+
+**Null values.** In a Spine database a null value in an alternative wins
+its scenario rank like any value, so it masks the values of the
+lower-ranked alternatives: the scenario has no value there. The importer
+imports such a null as a [cleared value](features.md#cleared-values-no-value-here),
+which does the same in nodal-db, and counts them as `values_cleared`. A
+map whose entries are all null masks the lower alternatives in the same
+way and is imported as a cleared value too. A single null entry inside a
+map is no value at that index: nodal-db stores no null cells (see
+[Absent, null, NaN and zero](features.md#absent-null-nan-and-zero)), so
+the entry is left out and the report counts it ("N null map entries left
+out"). A tool that lists a map's indexes as a set may notice the
+difference; the values it reads are the same.
 
 **The import creates a new file, all or nothing.** The importer builds
 the database in a temporary directory next to the target and moves it

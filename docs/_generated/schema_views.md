@@ -60,19 +60,20 @@ From `schema/080_views_read.sql`.
 | `entity_byname` | view | Every current entity with its direct elements by name |
 | `entity_class_display(mode_name)` | macro | Resolved per-mode class presentation (Spine-Toolbox #2492) |
 | `object_metadata_named` | view | The live links of the dataset, the entities and the schema objects, by names |
+| `parameter_default_rows` | view | The declared scalar defaults by name |
 | `parameter_effective_unit` | view | Effective unit = override if present, else definition default |
-| `read_parameter(class_name, parameter_name)` | macro | Canonical bulk read |
+| `read_parameter(class_name, parameter_name, drop_cleared)` | macro | Canonical bulk read |
 | `read_parameter_dense(class_name, parameter_name)` | macro | Hot-path bulk read, dense form |
-| `read_parameter_scalar(class_name, parameter_name)` | macro | Hot-path bulk read, scalar form |
-| `read_value(class_name, parameter_name, entity_name, alternative_name)` | macro | Point read of one value by name, in read_parameter's columns (one entity in every current alternative when the alternative is omitted) |
-| `read_values(class_name, parameter_name, entity_names, alternative_names)` | macro | Point read of a few values by name, in read_parameter's columns |
+| `read_parameter_scalar(class_name, parameter_name, drop_cleared)` | macro | Hot-path bulk read, scalar form |
+| `read_value(class_name, parameter_name, entity_name, alternative_name, drop_cleared)` | macro | Point read of one value by name, in read_parameter's columns (one entity in every current alternative when the alternative is omitted) |
+| `read_values(class_name, parameter_name, entity_names, alternative_names, drop_cleared)` | macro | Point read of a few values by name, in read_parameter's columns |
 | `source_licenses_named` | view | The licenses of every current source |
 | `value_array_cells` | view | Array tier decoded to cells |
 | `value_cells` | view | The tier-unifying cell view |
 | `value_licenses` | view | Value -> source -> license |
 | `value_metadata_named` | view | The live links of every current value, by names |
 | `value_rows` | view | Fully rendered long rows |
-| `value_rows_for(pd_id_arg, entity_ids, alternative_ids)` | macro | Point read by ids, in value_rows' columns |
+| `value_rows_for(pd_id_arg, entity_ids, alternative_ids, drop_cleared)` | macro | Point read by ids, in value_rows' columns |
 
 ### Scenario resolution in SQL
 
@@ -101,7 +102,7 @@ From `schema/100_views_completeness.sql`.
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `audit_missing_required_value` | view | Required parameters (#2710) on active entities with neither a resolved value nor a definition default (default_value is the resolution fallback, #1598) — … |
+| `audit_missing_required_value` | view | Required parameters (#2710) on active entities with neither a resolved value nor a definition default — per scenario |
 | `audit_required_class_empty` | view | Required classes (#3133) with no active entity in the resolved scenario |
 | `audit_scenario_empty` | view | A scenario resolving to zero alternatives is a red-flag view result, not a crash downstream (#3036) |
 

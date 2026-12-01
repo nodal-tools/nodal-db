@@ -126,6 +126,32 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    ClearConflict,
+    ApiError,
+    "A call cleared a value and also wrote it (a segment) or deleted it (a \
+     value delete) by the same (class, parameter, alternative, entity) key \
+     (DbError::ClearConflict). Refused before anything was written, \
+     whatever `covered_writes` says. Attributes: `key_index` (the clear \
+     key's position in `clears`), `with_channel` (\"segments\" or \
+     \"deletes\"), `other_index` (the segment's or delete key's position, \
+     or None when unknown), `class_name`, `parameter`, `alternative`, \
+     `entity`, and `resolved` (the key's resolved ids when the resolved-id \
+     check found it, else None). A subclass of ApiError."
+);
+create_exception!(
+    nodal_db,
+    ClearUnknownReferent,
+    ApiError,
+    "A clear (`clears=` of `commit`, `clear_values`) named a class, \
+     parameter, alternative or entity that does not exist \
+     (DbError::ClearUnknownReferent). A clear never creates anything; \
+     nothing was written. Attributes: `key_index` (the clear key's position \
+     in the call), `level` (\"class\", \"parameter\", \"alternative\" or \
+     \"entity\") and `name` (the unknown name). A subclass of ApiError, so \
+     `except ApiError` still catches it."
+);
+create_exception!(
+    nodal_db,
     WriteAndDeleteSameKey,
     ApiError,
     "A call wrote a value and also deleted it by the same \
@@ -423,16 +449,25 @@ impl Database {
     /// Read one parameter (all entities of one class/parameter/alternative)
     /// back through the `read_parameter` SQL macro, as a `pyarrow.RecordBatch`
     /// in the macro's canonical long shape.
+    ///
+    /// A cleared value (`value_kind == "cleared"`: the alternative has no
+    /// value) is a row with every index and value column null;
+    /// `drop_cleared=True` leaves such rows out.
+    #[pyo3(signature = (class_name, parameter, alternative, *, drop_cleared = false))]
     fn read_parameter<'py>(
         &self,
         py: Python<'py>,
         class_name: String,
         parameter: String,
         alternative: String,
+        drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let path = self.path.clone();
+        let opts = api::ReadOptions { drop_cleared };
         let batch = py
-            .detach(move || api::read_parameter(&path, &class_name, &parameter, &alternative))
+            .detach(move || {
+                api::read_parameter_with(&path, &class_name, &parameter, &alternative, opts)
+            })
             .map_err(db_err)
             .and_then(|v| with_notices(py, v))?;
         batch.to_pyarrow(py)
@@ -450,8 +485,10 @@ impl Database {
     /// Fast for a few values: up to 50 value hits (arrays that exist for the
     /// requested pairs) are fetched by index; above that the read scans every
     /// array of the parameter, as `read_parameter` does. Row order is
-    /// unspecified.
-    #[pyo3(signature = (class_name, parameter, entities, alternatives = None))]
+    /// unspecified. Cleared values are rows with every index and value column
+    /// null (`value_kind == "cleared"`); `drop_cleared=True` leaves them out.
+    #[pyo3(signature = (class_name, parameter, entities, alternatives = None, *,
+                        drop_cleared = false))]
     fn read_values<'py>(
         &self,
         py: Python<'py>,
@@ -459,15 +496,17 @@ impl Database {
         parameter: String,
         entities: Vec<String>,
         alternatives: Option<Vec<String>>,
+        drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let path = self.path.clone();
+        let opts = api::ReadOptions { drop_cleared };
         let batch = py
             .detach(move || {
                 let ents: Vec<&str> = entities.iter().map(String::as_str).collect();
                 let alts: Option<Vec<&str>> = alternatives
                     .as_ref()
                     .map(|v| v.iter().map(String::as_str).collect());
-                api::read_values(&path, &class_name, &parameter, &ents, alts.as_deref())
+                api::read_values_with(&path, &class_name, &parameter, &ents, alts.as_deref(), opts)
             })
             .map_err(db_err)
             .and_then(|v| with_notices(py, v))?;
@@ -561,6 +600,15 @@ impl Database {
     /// * `deletes`: list of `(class, parameter, alternative, entity)` tuples
     ///   (resolved case-insensitively, never auto-created; a missing referent
     ///   is a warning + skip, never an error).
+    /// * `clears`: list of `(class, parameter, alternative, entity)` tuples:
+    ///   each value gets a *cleared* value ("this alternative has no value";
+    ///   it masks lower-ranked alternatives in scenario resolution, unlike a
+    ///   delete). Every name must exist (`ClearUnknownReferent`); a key the
+    ///   same call writes or deletes is refused (`ClearConflict`), whatever
+    ///   `covered_writes` says; a clear an object delete covers is refused
+    ///   (`CoveredWrite`), or with `covered_writes="delete_wins"` dropped
+    ///   like a covered write (a `"dropped_by_delete"` warning with
+    ///   `clear_index`). See `clear_values`.
     /// * `object_deletes`: list of dicts `{"kind": "entity"|"parameter"|
     ///   "alternative"|"class"|"scenario", "class"?: str, "name": str | "elements":
     ///   [str], "cascade": bool}`.
@@ -651,7 +699,7 @@ impl Database {
                         object_deletes = None, purges = None, metadata = None, user,
                         message = String::new(), retain_content = None,
                         expect_commit = None, covered_writes = "refuse",
-                        value_metadata = None))]
+                        value_metadata = None, clears = None))]
     #[allow(clippy::too_many_arguments)]
     fn commit<'py>(
         &self,
@@ -668,8 +716,15 @@ impl Database {
         expect_commit: Option<i64>,
         covered_writes: &str,
         value_metadata: Option<&Bound<'py, PyAny>>,
+        clears: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let metadata = metadata_from_py(metadata, value_metadata)?;
+        let mut clrs = Vec::new();
+        if let Some(c) = clears {
+            for item in c.try_iter()? {
+                clrs.push(clear_key_from_py(&item?)?);
+            }
+        }
         let covered_writes = covered_writes_from_str(covered_writes)?;
         let mut segs = Vec::new();
         if let Some(s) = segments {
@@ -702,6 +757,7 @@ impl Database {
             segments: segs,
             structural: structs,
             deletes: dels,
+            clears: clrs,
             object_deletes: odels,
             purges,
             metadata,
@@ -766,6 +822,67 @@ impl Database {
             .map_err(db_err)
             .and_then(|v| with_notices(py, v))?;
         report_to_py(py, &report)
+    }
+
+    /// Clear named values in one atomic commit — the clears-only convenience
+    /// over `commit`. `keys` is a list of `(class, parameter, alternative,
+    /// entity)` tuples. Each key gets a *cleared* value: "this alternative
+    /// has no value for this parameter". In scenario resolution it masks the
+    /// lower-ranked alternatives (a delete, by contrast, lets them through);
+    /// a cleared winner means the scenario has no value, and whether a
+    /// definition default applies is the caller's choice. Every name must
+    /// exist (`ClearUnknownReferent` otherwise). A key already cleared is
+    /// unchanged; when nothing changes, nothing is committed (`commit_id` 0).
+    /// The report's `values_cleared` counts the clears written.
+    #[pyo3(signature = (keys, *, user, message = String::new(), retain_content = None,
+                        expect_commit = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn clear_values<'py>(
+        &self,
+        py: Python<'py>,
+        keys: &Bound<'py, PyAny>,
+        user: String,
+        message: String,
+        retain_content: Option<bool>,
+        expect_commit: Option<i64>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let mut clrs = Vec::new();
+        for item in keys.try_iter()? {
+            clrs.push(clear_key_from_py(&item?)?);
+        }
+        let path = self.path.clone();
+        let opts = WriteOptions {
+            retain_content,
+            expect_commit,
+            ..Default::default()
+        };
+        let report = py
+            .detach(move || api::clear_values(&path, clrs, &user, &message, opts))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))?;
+        report_to_py(py, &report)
+    }
+
+    /// The declared scalar defaults of the database, by name, as a
+    /// `pyarrow.RecordBatch` (the `parameter_default_rows` view):
+    /// `entity_class`, `parameter`, `value_kind`, the `v_*` value columns
+    /// and `parameter_definition_id`, one row per parameter with a
+    /// `default_value`. A default is a declared fallback: nodal-db never
+    /// substitutes it for a missing or cleared value; apply it as your
+    /// application needs. `class_name` restricts the rows to one class
+    /// (case-insensitive).
+    #[pyo3(signature = (class_name = None))]
+    fn parameter_defaults<'py>(
+        &self,
+        py: Python<'py>,
+        class_name: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let path = self.path.clone();
+        let batch = py
+            .detach(move || api::parameter_defaults(&path, class_name.as_deref()))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))?;
+        batch.to_pyarrow(py)
     }
 
     /// Purge: close out every item of each request's scope in one atomic
@@ -1589,6 +1706,11 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "WriteAndDeleteSameKey",
         py.get_type::<WriteAndDeleteSameKey>(),
     )?;
+    m.add(
+        "ClearUnknownReferent",
+        py.get_type::<ClearUnknownReferent>(),
+    )?;
+    m.add("ClearConflict", py.get_type::<ClearConflict>())?;
     m.add("UndeclaredValueType", py.get_type::<UndeclaredValueType>())?;
     m.add(
         "ValueMetadataUnstated",

@@ -1132,7 +1132,7 @@ fn v65_translation_table_maps_yes_and_drops_the_rest() {
 
     let out = apply_v2(&db, V65_V2);
     assert!(out.converged, "skips: {:?}", out.plan.skipped);
-    // yes -> manual under the renamed definition; 'no' dropped to the default.
+    // yes -> manual under the renamed definition; 'no' dropped (lower-ranked alternatives now apply).
     assert_eq!(
         cur_str(&db, "capacity_margin_method", "g1").as_deref(),
         Some("manual")
@@ -1882,4 +1882,48 @@ migrations:
         &ApplyOptions::default(),
     );
     assert!(format!("{}", err.unwrap_err()).contains("missing_source: error"));
+}
+
+/// A cleared value has no string to translate: `unmapped_values: drop`
+/// keeps it (dropping it would un-mask lower alternatives) and
+/// `unmapped_values: error` does not count it as unmapped.
+#[test]
+fn v65_translation_keeps_cleared_values() {
+    use nodal_db_core::api::{clear_values, ClearKey};
+    for policy in ["drop", "error"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fresh_db_with(&dir, V65_BASE);
+        write_str(&db, "group", "has_capacity_margin", "g1", "yes");
+        write_str(&db, "group", "has_capacity_margin", "g2", "yes");
+        clear_values(
+            &db,
+            vec![ClearKey {
+                class: "group".into(),
+                parameter: "has_capacity_margin".into(),
+                alternative: "alt".into(),
+                entity: "g2".into(),
+            }],
+            "t",
+            "clear",
+            WriteOptions::default(),
+        )
+        .unwrap();
+        let v2 = V65_V2.replace(
+            "unmapped_values: drop",
+            &format!("unmapped_values: {policy}"),
+        );
+        let out = apply_v2(&db, &v2);
+        assert!(out.converged, "{policy}: skips: {:?}", out.plan.skipped);
+        assert_eq!(
+            q1(
+                &db,
+                "SELECT count(*) FROM value_scalar v \
+                 JOIN parameter_definition pd ON pd.id = v.parameter_definition_id \
+                 WHERE pd.cur_name = 'capacity_margin_method' AND v.valid_to_commit IS NULL \
+                   AND v.value_kind = 'cleared'"
+            ),
+            1,
+            "{policy}: the clear survives the rename"
+        );
+    }
 }

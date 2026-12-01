@@ -1,0 +1,13 @@
+{
+  "description": "cleared value (spec §9.7): key folded in, the `cleared` kind tag, scalar tier, rank 0, an empty component block (no measure)",
+  "key": {
+    "entity_id": 1,
+    "parameter_definition_id": 2,
+    "alternative_id": 3
+  },
+  "content": {
+    "type": "Cleared"
+  },
+  "expected_canonical_hex": "01000000000000000200000000000000030000000000000007000000636c6561726564000000",
+  "expected_hash_u64": 7627865143919129677
+}

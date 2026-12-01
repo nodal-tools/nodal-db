@@ -7,16 +7,20 @@
 -- Value resolution (whole-value granularity: uniqueness is the key triple,
 -- so an alternative's value wins or loses as one unit).
 
--- every current key triple, with its tier (also feeds the cross-tier audit):
+-- every current key triple, with its tier (also feeds the cross-tier audit).
+-- `cleared` marks a cleared value (value_kind 'cleared', scalar tier only):
+-- the alternative states "no value here". It is a key like any other and
+-- takes part in resolution; it is appended last (read-surface rule).
 -- @surface: stable
 CREATE VIEW value_keys AS
-SELECT entity_id, parameter_definition_id, alternative_id, 'scalar' AS tier
+SELECT entity_id, parameter_definition_id, alternative_id, 'scalar' AS tier,
+       value_kind = 'cleared' AS cleared
 FROM value_scalar WHERE valid_to_commit IS NULL
 UNION ALL
-SELECT DISTINCT entity_id, parameter_definition_id, alternative_id, 'long'
+SELECT DISTINCT entity_id, parameter_definition_id, alternative_id, 'long', FALSE
 FROM value_long WHERE valid_to_commit IS NULL
 UNION ALL
-SELECT entity_id, parameter_definition_id, alternative_id, 'array'
+SELECT entity_id, parameter_definition_id, alternative_id, 'array', FALSE
 FROM value_array;
 
 -- pre-collapse state: every (scenario, entity, parameter) candidate row
@@ -29,20 +33,25 @@ FROM value_array;
 -- the Base value they outranked. With them, a closed-out alternative's
 -- values drop out of candidacy and the next rank wins — self-healing; the
 -- leftovers still surface in audit_dangling_ref.
+-- A cleared value is a candidate like any value (`cleared` TRUE).
 -- @surface: stable
 CREATE VIEW scenario_value_candidate AS
 SELECT sa.scenario_id, vk.entity_id, vk.parameter_definition_id,
-       vk.alternative_id, sa.rank, vk.tier
+       vk.alternative_id, sa.rank, vk.tier, vk.cleared
 FROM value_keys vk
 JOIN scenario_alternative sa
   ON sa.alternative_id = vk.alternative_id AND sa.valid_to_commit IS NULL
 JOIN alternative al ON al.id = vk.alternative_id AND al.valid_to_commit IS NULL
 JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL;
 
--- collapsed result: highest rank wins, deterministically (#2409).
+-- collapsed result: highest rank wins, deterministically (#2409). A winner
+-- with `cleared` TRUE means the scenario has NO value for that entity and
+-- parameter: the cleared alternative masks every lower-ranked one. The
+-- store never substitutes the definition's default_value (a declared
+-- fallback a client may apply as it chooses).
 -- @surface: stable
 CREATE VIEW scenario_value_resolved AS
-SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, tier
+SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, tier, cleared
 FROM scenario_value_candidate
 QUALIFY row_number() OVER (
   PARTITION BY scenario_id, entity_id, parameter_definition_id
@@ -50,15 +59,21 @@ QUALIFY row_number() OVER (
 
 -- conflicts: the same (entity, parameter) under >1 selected alternative,
 -- before last-wins collapses it — color-coded by editors, never blocked.
+-- Explicit columns: `cleared` is appended after n_candidates, so the
+-- earlier columns keep their positions (read-surface rule).
 -- @surface: stable
 CREATE VIEW scenario_value_conflict AS
-SELECT *, count(*) OVER (
-         PARTITION BY scenario_id, entity_id, parameter_definition_id) AS n_candidates
+SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, tier,
+       count(*) OVER (
+         PARTITION BY scenario_id, entity_id, parameter_definition_id) AS n_candidates,
+       cleared
 FROM scenario_value_candidate
 QUALIFY n_candidates > 1;
 
 -- resolved long-shape read for one scenario (macro because views take no
 -- parameters; joins the collapsed winner back to the canonical rows).
+-- A cleared winner yields NO row: the scenario has no value for that entity
+-- and parameter (scenario_value_resolved keeps it, with `cleared` TRUE).
 -- The ordinal, coordinate and period-end columns are appended after the
 -- value columns (read_surface_contract_PLAN A-D3), so the order of the
 -- earlier columns is unchanged.
@@ -83,7 +98,7 @@ JOIN entity e ON e.id = r.entity_id AND e.valid_to_commit IS NULL
 JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 JOIN parameter_definition pd ON pd.id = r.parameter_definition_id AND pd.valid_to_commit IS NULL
 JOIN alternative al ON al.id = r.alternative_id AND al.valid_to_commit IS NULL
-WHERE lower(s.name) = lower(scenario_name);
+WHERE lower(s.name) = lower(scenario_name) AND NOT r.cleared;
 
 -- ---------------------------------------------------------------------------
 -- Membership resolution, pass 1: base membership

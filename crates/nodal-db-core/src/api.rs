@@ -833,6 +833,7 @@ pub fn commit(
                     p.key_index,
                     &p.key,
                     Some(k),
+                    buffers.cleared.get(&k).copied(),
                 ));
             }
         }
@@ -1458,6 +1459,7 @@ fn reject_write_and_object_delete(
                 od.key_index,
                 &od.key,
                 None,
+                None,
             ));
         }
     }
@@ -1475,10 +1477,13 @@ fn object_target_label(k: &ObjectDeleteKey) -> String {
 /// The [`DbError::CoveredWrite`] refusal; `ids` names the covered
 /// (entity, parameter definition, alternative) when the commit-time check
 /// found it.
+/// `clear` is the covered clear's index in the call's `clears` when the
+/// covered value is a clear (the message then names the clears channel).
 fn object_delete_covers_write_error(
     i: usize,
     k: &ObjectDeleteKey,
     ids: Option<(i64, i64, i64)>,
+    clear: Option<usize>,
 ) -> DbError {
     let target = object_target_label(k);
     let class = k
@@ -1492,11 +1497,19 @@ fn object_delete_covers_write_error(
         }
         None => String::new(),
     };
-    let message = format!(
-        "object-delete key {i} ({} {target}{class}) covers a value this call also \
-         writes{which}: a value cannot be written and its object deleted in one call",
-        k.kind.tag()
-    );
+    let message = match clear {
+        None => format!(
+            "object-delete key {i} ({} {target}{class}) covers a value this call also \
+             writes{which}: a value cannot be written and its object deleted in one call",
+            k.kind.tag()
+        ),
+        Some(c) => format!(
+            "object-delete key {i} ({} {target}{class}) covers clear key {c}, a value \
+             this call also clears{which}: a value cannot be written or cleared and its \
+             object deleted in one call (covered_writes=\"delete_wins\" drops the clear)",
+            k.kind.tag()
+        ),
+    };
     DbError::CoveredWrite(Box::new(CoveredWriteDetails {
         key_index: i,
         kind: k.kind,
@@ -2355,6 +2368,7 @@ fn reject_clear_conflicts(
                     od.key_index,
                     &od.key,
                     None,
+                    Some(*i),
                 ));
             }
         }

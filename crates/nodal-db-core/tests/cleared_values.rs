@@ -678,7 +678,12 @@ fn a_clear_conflicting_with_a_write_or_delete_of_the_call_is_refused() {
         .unwrap_err();
         match policy {
             // Refuse: the covered clear refuses the call
-            CoveredWrites::Refuse => assert!(matches!(e, DbError::CoveredWrite(_)), "{e:?}"),
+            CoveredWrites::Refuse => assert!(
+                matches!(&e, DbError::CoveredWrite(d)
+                    if d.message.contains("covers clear key 0")
+                        && d.message.contains("also clears")),
+                "{e:?}"
+            ),
             // DeleteWins: the clear would be dropped, but the RESTRICT
             // delete (u2 has values) does not take effect: refused
             CoveredWrites::DeleteWins => assert!(

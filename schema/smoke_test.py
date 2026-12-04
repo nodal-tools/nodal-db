@@ -451,6 +451,45 @@ def activation_checks(workdir):
                ("uM2_own_active", "uG_group", True), ("uM_member", "uG_group", False),
                ("uX__uA", None, False)], key=str),
           str(contents(", include_inactive := TRUE")))
+    # nested groups: gA > gB_off > mM (gB_off off by its own row, mM active by
+    # its own row) and gA > gC_on > mN. By default membership is flattened only
+    # through active groups: mM is not listed in gA (only path: the off gB).
+    for name in ("gA", "gB_off", "mM", "gC_on", "mN"):
+        ent(name, u)
+    for g, m in (("gA", "gB_off"), ("gB_off", "mM"), ("gA", "gC_on"), ("gC_on", "mN")):
+        con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                    " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents[g], ents[m], c])
+    act("gB_off", "hi", False)
+    act("mM", "lo", True)
+
+    def nested(opt):
+        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
+                        f"{opt}) WHERE entity IN ('gA', 'gB_off', 'mM', 'gC_on', 'mN')"),
+                      key=str)
+    check("scenario_contents: membership flattened only through active groups"
+          " (mM not in gA via the off gB_off; mN in gA via gC_on)",
+          nested("") == sorted([("gA", None, True), ("gC_on", "gA", True), ("mM", None, True),
+                                ("mN", "gA", True), ("mN", "gC_on", True)], key=str),
+          str(nested("")))
+    check("scenario_contents(include_inactive := TRUE): the full flattening (== membership_flat)",
+          nested(", include_inactive := TRUE") == sorted(
+              [("gA", None, True), ("gB_off", "gA", False), ("gC_on", "gA", True),
+               ("mM", "gA", True), ("mM", "gB_off", True), ("mN", "gA", True),
+               ("mN", "gC_on", True)], key=str),
+          str(nested(", include_inactive := TRUE")))
+    # a current membership row whose group entity is closed out: include_inactive
+    # keeps the member's row with NULL group (as before), the default drops it
+    gx = ent("gX_closed", u)
+    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                " valid_from_commit) VALUES (?, ?, TRUE, ?)", [gx, ents["mN"], c])
+    c_close = new_commit(con, "close gX")
+    con.execute("UPDATE entity SET valid_to_commit = ? WHERE id = ?", [c_close, gx])
+    n_incl = q("SELECT count(*) FROM scenario_contents('S', include_inactive := TRUE)"
+               " WHERE entity = 'mN'")[0][0]
+    n_def = q("SELECT count(*) FROM scenario_contents('S') WHERE entity = 'mN'")[0][0]
+    check("scenario_contents: a membership in a closed-out group: include_inactive keeps the"
+          " row (NULL group), the default leaves it out", (n_incl, n_def) == (3, 2),
+          f"{n_incl}, {n_def}")
     # a second scenario without `hi`: uA active again, so its lo value is back
     s2 = nextval(con, "seq_scenario")
     con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S2', ?)", [s2, c])

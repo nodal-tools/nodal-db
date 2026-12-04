@@ -404,36 +404,59 @@ WHERE lower(_rvr_s.name) = lower(scenario_name) AND NOT _rvr_r.cleared
 
 -- Resolved-scenario-contents: full flattened membership plus activation for
 -- one scenario. One row per (entity, containing-group); ungrouped entities
--- appear with NULL group. Model-facing by default: entities inactive in the
--- scenario are left out, and so is a membership in an inactive group (an
--- entity whose every group is inactive appears with NULL group), so a model
--- is never handed inactive members (owner decision 2026-12-04, item 3).
--- `include_inactive := TRUE` lists every entity and membership with its
--- activation (the editor's view). Storage and the membership views
--- (membership_resolved, membership_flat) are unchanged. Activation is read
--- once (the `act` CTE) for the entities and their groups.
+-- appear with NULL group. Model-facing by default (owner decision
+-- 2026-12-04, item 3: a model is never handed inactive structure):
+-- entities inactive in the scenario are left out; so is a membership in an
+-- inactive group; and membership is flattened only through ACTIVE
+-- intermediate groups (A ⊃ B ⊃ m with B inactive does not list m in A). An
+-- entity left with no active group appears once with NULL group.
+-- `include_inactive := TRUE` lists every entity and every flattened
+-- membership with its activation, as before (the editor's view). Storage
+-- and the membership views (membership_resolved, membership_flat) are
+-- unchanged. Activation is computed for this one scenario only
+-- (entity_activation_resolved_in). Aliases are prefixed `_sc_`.
 -- @surface: stable
 CREATE MACRO scenario_contents(scenario_name, include_inactive := FALSE) AS TABLE
-WITH sel AS (
-  SELECT id FROM scenario WHERE valid_to_commit IS NULL AND lower(name) = lower(scenario_name)
+WITH RECURSIVE
+_sc_sel AS (
+  SELECT _sc_s.id FROM scenario _sc_s
+  WHERE _sc_s.valid_to_commit IS NULL AND lower(_sc_s.name) = lower(scenario_name)
 ),
-act AS (
-  SELECT a.entity_id, a.active, a.active_source
-  FROM entity_activation_resolved a JOIN sel ON a.scenario_id = sel.id
+_sc_act AS (
+  SELECT _sc_a.entity_id, _sc_a.active, _sc_a.active_source
+  FROM entity_activation_resolved_in(coalesce((SELECT _sc_s1.id FROM _sc_sel _sc_s1), -1)) _sc_a
+),
+_sc_edge AS (
+  SELECT _sc_m.group_entity_id, _sc_m.member_entity_id
+  FROM membership_resolved _sc_m
+  JOIN _sc_sel _sc_s2 ON _sc_s2.id = _sc_m.scenario_id
+  WHERE _sc_m.included
+),
+-- membership_flat for this scenario; by default the recursion passes only
+-- through active intermediate groups
+_sc_flat(group_entity_id, member_entity_id) AS (
+  SELECT _sc_e0.group_entity_id, _sc_e0.member_entity_id FROM _sc_edge _sc_e0
+  UNION   -- distinct fixpoint = cycle guard
+  SELECT _sc_f.group_entity_id, _sc_e1.member_entity_id
+  FROM _sc_flat _sc_f
+  JOIN _sc_edge _sc_e1 ON _sc_e1.group_entity_id = _sc_f.member_entity_id
+  WHERE include_inactive
+     OR EXISTS (SELECT 1 FROM _sc_act _sc_ga0
+                WHERE _sc_ga0.entity_id = _sc_f.member_entity_id AND _sc_ga0.active)
 )
-SELECT e.name AS entity, ec.name AS entity_class,
-       act.active, act.active_source,
-       ge.name AS in_group
-FROM act
-JOIN entity e ON e.id = act.entity_id AND e.valid_to_commit IS NULL
-JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-LEFT JOIN (SELECT mf.member_entity_id, mf.group_entity_id, ga.active AS group_active
-           FROM membership_flat mf
-           JOIN sel ON mf.scenario_id = sel.id
-           JOIN act ga ON ga.entity_id = mf.group_entity_id) mf
-       ON mf.member_entity_id = e.id AND (include_inactive OR mf.group_active)
-LEFT JOIN entity ge ON ge.id = mf.group_entity_id AND ge.valid_to_commit IS NULL
-WHERE include_inactive OR act.active;
+SELECT _sc_e.name AS entity, _sc_ec.name AS entity_class,
+       _sc_act.active, _sc_act.active_source,
+       _sc_ge.name AS in_group
+FROM _sc_act
+JOIN entity _sc_e ON _sc_e.id = _sc_act.entity_id AND _sc_e.valid_to_commit IS NULL
+JOIN entity_class _sc_ec ON _sc_ec.id = _sc_e.entity_class_id AND _sc_ec.valid_to_commit IS NULL
+LEFT JOIN (SELECT _sc_f2.member_entity_id, _sc_f2.group_entity_id,
+                  _sc_ga.active AS group_active
+           FROM _sc_flat _sc_f2
+           LEFT JOIN _sc_act _sc_ga ON _sc_ga.entity_id = _sc_f2.group_entity_id) _sc_mf
+       ON _sc_mf.member_entity_id = _sc_e.id AND (include_inactive OR _sc_mf.group_active)
+LEFT JOIN entity _sc_ge ON _sc_ge.id = _sc_mf.group_entity_id AND _sc_ge.valid_to_commit IS NULL
+WHERE include_inactive OR _sc_act.active;
 
 -- Scenario-diff: membership/activation delta between two scenarios
 -- (Decision 3 rider). Both names must resolve to a current scenario

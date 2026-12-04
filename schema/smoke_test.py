@@ -435,6 +435,22 @@ def activation_checks(workdir):
     n_ids = q("SELECT count(*) FROM scenario_value_resolved WHERE scenario_id = ?", [sid])[0][0]
     check("scenario_value_resolved keeps every entity's winner (no activation filter)",
           n_ids == len(want), str(n_ids))
+    # scenario_contents: a model gets no inactive entity and no membership in
+    # an inactive group; include_inactive lists everything (the editor's view)
+    def contents(opt):
+        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
+                        f"{opt}) WHERE entity IN ('uG_group', 'uM_member', 'uM2_own_active',"
+                        " 'uC_norow', 'uX__uA')"), key=str)
+    check("scenario_contents: inactive entities and memberships in inactive groups"
+          " left out by default (uM2 active by its own row, its group uG off)",
+          contents("") == [("uC_norow", None, True), ("uM2_own_active", None, True)],
+          str(contents("")))
+    check("scenario_contents(include_inactive := TRUE): every entity and membership",
+          contents(", include_inactive := TRUE") == sorted(
+              [("uC_norow", "uX__uA", True), ("uG_group", None, False),
+               ("uM2_own_active", "uG_group", True), ("uM_member", "uG_group", False),
+               ("uX__uA", None, False)], key=str),
+          str(contents(", include_inactive := TRUE")))
     # a second scenario without `hi`: uA active again, so its lo value is back
     s2 = nextval(con, "seq_scenario")
     con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S2', ?)", [s2, c])
@@ -1124,10 +1140,12 @@ def main():
         "SELECT entity_id, active FROM entity_activation_resolved WHERE scenario_id = ?", s0)}
     check("membership pass 2: everything active in s0", all(act0.values()))
 
-    sc = allrows("SELECT entity, active, in_group FROM scenario_contents('s1')"
-                 " WHERE entity = 'node_a'")
-    check("scenario_contents: node_a shown in west, inactive",
+    sc = allrows("SELECT entity, active, in_group FROM scenario_contents('s1',"
+                 " include_inactive := TRUE) WHERE entity = 'node_a'")
+    check("scenario_contents(include_inactive): node_a shown in west, inactive",
           sc == [("node_a", False, "west")], str(sc))
+    sc = allrows("SELECT entity FROM scenario_contents('s1') WHERE entity = 'node_a'")
+    check("scenario_contents: inactive node_a is left out by default", sc == [], str(sc))
     diff = {(k, g, e): (ia, ib, aa, ab) for k, g, e, ia, ib, aa, ab in allrows(
         "SELECT * FROM scenario_diff('s1', 's0')")}
     check("scenario_diff: membership delta (west, node_b)",

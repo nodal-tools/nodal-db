@@ -210,6 +210,12 @@ Activation rows of alternatives outside the scenario play no part.
   inactive in the scenario. `include_inactive := TRUE` keeps them; the
   trailing `active` column says which rows are active (always true
   without the option).
+- `scenario_contents(scenario)` lists the entities active in the
+  scenario and their memberships in active groups (an entity whose every
+  group is inactive appears with `in_group` NULL): what a model should
+  get. `include_inactive := TRUE` lists every entity and membership with
+  its activation, as an editor shows them. The membership views
+  (`membership_resolved`, `membership_flat`) are not filtered.
 - The id-level views (`scenario_value_candidate`,
   `scenario_value_resolved`, `scenario_value_conflict`) list every entity;
   join `entity_activation_resolved` on (`scenario_id`, `entity_id`) for

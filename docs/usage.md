@@ -1306,7 +1306,7 @@ Commonly used parts of the read surface:
 | `entity_activation_resolved` | every entity's activation per scenario, with its reason (`active_source`) |
 | `parameter_default_rows` | the declared scalar defaults by name (never applied by nodal-db) |
 | `scenario_value_conflict` | values that compete within a scenario, before resolution |
-| `scenario_contents(scenario)` | entities, activation and group membership in a scenario |
+| `scenario_contents(scenario)` | the entities active in a scenario and their memberships in active groups (`include_inactive := TRUE`: every entity and membership, with activation) |
 | `value_rows`, `value_cells` | all current values as long rows |
 | `<table>_asof(commit)` | a table as of an earlier commit, e.g. `value_scalar_asof(3)` |
 | `value_array_asof_for(commit, parameter_definition_id, entity_id, alternative_id)` | one array value as of an earlier commit (see [Read history](#read-history)) |

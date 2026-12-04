@@ -894,11 +894,11 @@ mirror	scenario_asof	table_macro	c	3	description	VARCHAR
 mirror	scenario_asof	table_macro	c	4	valid_from_commit	BIGINT
 mirror	scenario_asof	table_macro	c	5	valid_to_commit	BIGINT
 mirror	scenario_asof	table_macro	c	6	version	INTEGER
-stable	scenario_contents	table_macro	scenario_name	1	entity	VARCHAR
-stable	scenario_contents	table_macro	scenario_name	2	entity_class	VARCHAR
-stable	scenario_contents	table_macro	scenario_name	3	active	BOOLEAN
-stable	scenario_contents	table_macro	scenario_name	4	active_source	VARCHAR
-stable	scenario_contents	table_macro	scenario_name	5	in_group	VARCHAR
+stable	scenario_contents	table_macro	scenario_name,include_inactive:=FALSE	1	entity	VARCHAR
+stable	scenario_contents	table_macro	scenario_name,include_inactive:=FALSE	2	entity_class	VARCHAR
+stable	scenario_contents	table_macro	scenario_name,include_inactive:=FALSE	3	active	BOOLEAN
+stable	scenario_contents	table_macro	scenario_name,include_inactive:=FALSE	4	active_source	VARCHAR
+stable	scenario_contents	table_macro	scenario_name,include_inactive:=FALSE	5	in_group	VARCHAR
 mirror	scenario_current	view		1	id	BIGINT
 mirror	scenario_current	view		2	name	VARCHAR
 mirror	scenario_current	view		3	description	VARCHAR

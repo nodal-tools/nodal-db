@@ -77,7 +77,9 @@ major changes.
   inactive in the scenario; `include_inactive := TRUE` keeps them, and its
   trailing `active` column says which. The id-level views
   (`scenario_value_resolved`, …) list every entity: join
-  `entity_activation_resolved` for activity. A file made by an earlier
+  `entity_activation_resolved` for activity. `scenario_contents(scenario)`
+  likewise lists only active entities and memberships in active groups
+  unless `include_inactive := TRUE`. A file made by an earlier
   build keeps its older views until a write with this build or
   `nodal-db maintain refresh-views FILE` (Python
   `db.refresh_read_surface()`) refreshes them; until then a plain query

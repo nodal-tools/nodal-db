@@ -467,7 +467,7 @@ Table macro. Resolved long-shape read for one scenario (macro because views take
     | 39 | `idx4_end_ts` | `TIMESTAMP` |
     | 40 | `active` | `BOOLEAN` |
 
-#### `scenario_contents(scenario_name)`
+#### `scenario_contents(scenario_name, include_inactive:=FALSE)`
 
 Table macro. Resolved-scenario-contents.
 

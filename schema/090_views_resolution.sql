@@ -404,20 +404,36 @@ WHERE lower(_rvr_s.name) = lower(scenario_name) AND NOT _rvr_r.cleared
 
 -- Resolved-scenario-contents: full flattened membership plus activation for
 -- one scenario. One row per (entity, containing-group); ungrouped entities
--- appear with NULL group.
+-- appear with NULL group. Model-facing by default: entities inactive in the
+-- scenario are left out, and so is a membership in an inactive group (an
+-- entity whose every group is inactive appears with NULL group), so a model
+-- is never handed inactive members (owner decision 2026-12-04, item 3).
+-- `include_inactive := TRUE` lists every entity and membership with its
+-- activation (the editor's view). Storage and the membership views
+-- (membership_resolved, membership_flat) are unchanged. Activation is read
+-- once (the `act` CTE) for the entities and their groups.
 -- @surface: stable
-CREATE MACRO scenario_contents(scenario_name) AS TABLE
+CREATE MACRO scenario_contents(scenario_name, include_inactive := FALSE) AS TABLE
+WITH sel AS (
+  SELECT id FROM scenario WHERE valid_to_commit IS NULL AND lower(name) = lower(scenario_name)
+),
+act AS (
+  SELECT a.entity_id, a.active, a.active_source
+  FROM entity_activation_resolved a JOIN sel ON a.scenario_id = sel.id
+)
 SELECT e.name AS entity, ec.name AS entity_class,
        act.active, act.active_source,
        ge.name AS in_group
-FROM scenario s
-JOIN entity_activation_resolved act ON act.scenario_id = s.id
+FROM act
 JOIN entity e ON e.id = act.entity_id AND e.valid_to_commit IS NULL
 JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-LEFT JOIN membership_flat mf
-       ON mf.scenario_id = s.id AND mf.member_entity_id = e.id
+LEFT JOIN (SELECT mf.member_entity_id, mf.group_entity_id, ga.active AS group_active
+           FROM membership_flat mf
+           JOIN sel ON mf.scenario_id = sel.id
+           JOIN act ga ON ga.entity_id = mf.group_entity_id) mf
+       ON mf.member_entity_id = e.id AND (include_inactive OR mf.group_active)
 LEFT JOIN entity ge ON ge.id = mf.group_entity_id AND ge.valid_to_commit IS NULL
-WHERE s.valid_to_commit IS NULL AND lower(s.name) = lower(scenario_name);
+WHERE include_inactive OR act.active;
 
 -- Scenario-diff: membership/activation delta between two scenarios
 -- (Decision 3 rider). Both names must resolve to a current scenario

@@ -93,7 +93,7 @@ From `schema/090_views_resolution.sql`.
 | `membership_resolved` | view | Membership resolution, pass 1 |
 | `realizes_edge` | view | Refinement edges |
 | `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
-| `scenario_contents(scenario_name)` | macro | Resolved-scenario-contents |
+| `scenario_contents(scenario_name, include_inactive)` | macro | Resolved-scenario-contents |
 | `scenario_diff(scenario_a, scenario_b)` | macro | Scenario-diff |
 | `scenario_value_candidate` | view | Pre-collapse state |
 | `scenario_value_conflict` | view | Conflicts |

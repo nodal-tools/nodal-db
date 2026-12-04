@@ -16,8 +16,11 @@ such as "unit feeds node" are modelled.
 
 Entities can also be grouped (membership), and each entity can be
 switched on or off per alternative (activation). Both are resolved per
-scenario in SQL. The table macros `scenario_contents(scenario)` and
-`scenario_diff(a, b)` show the result.
+scenario in SQL. An entity without an activation row in the scenario
+follows its class's `active_by_default`; switching off a group switches
+off its members; an N-D entity is off when any of its elements is off.
+The table macros `scenario_contents(scenario)` and `scenario_diff(a, b)`
+show the result.
 
 **Why:** a single, generic structure covers model topology without a
 table per object type, and the same structure works for any model.
@@ -32,7 +35,9 @@ has one. The whole value wins or loses as a unit.
 
 Resolution happens in views:
 
-- `resolved_value_rows(scenario)` returns the winning values in long form.
+- `resolved_value_rows(scenario)` returns the winning values in long form,
+  for the entities active in the scenario (`include_inactive := TRUE`
+  returns every entity's, with an `active` column).
 - `scenario_value_resolved` lists the winner of every (scenario, entity,
   parameter) by id, with a `cleared` column.
 - `scenario_value_conflict` lists every (entity, parameter) for which

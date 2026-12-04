@@ -624,7 +624,9 @@ explicit deactivation of the coarse entity (its own `entity_alternative`
 row) also switches off the fine one, in every scenario, unless the fine
 entity has its own row: `entity_activation_resolved` reports it as
 `active_source = 'propagated'`, and `realizes_edge` lists the
-(coarse, fine) pairs.
+(coarse, fine) pairs. The link entity itself is then inactive too (an N-D
+entity with an inactive element; see
+[Activation](dev/read_surface.md#activation)).
 
 A class is a refinement class only when it is marked; its name has no
 meaning. Mark or unmark one with:
@@ -1299,8 +1301,9 @@ Commonly used parts of the read surface:
 | `read_value(class, parameter, entity[, alternative])` | one value, in `read_parameter`'s shape; all alternatives if `alternative` is omitted |
 | `read_values(class, parameter, entities[, alternatives])` | a few values (lists of names), in `read_parameter`'s shape |
 | `value_rows_for(parameter_definition_id, entity_ids, alternative_ids)` | the same by ids, in `value_rows`' shape |
-| `resolved_value_rows(scenario)` | the winning value per (entity, parameter) in a scenario; nothing for a cleared winner |
-| `scenario_value_resolved` | the winner per (scenario, entity, parameter) by id, with `cleared` |
+| `resolved_value_rows(scenario)` | the winning value per (entity, parameter) in a scenario; nothing for a cleared winner or an entity inactive in the scenario (`include_inactive := TRUE` keeps inactive entities) |
+| `scenario_value_resolved` | the winner per (scenario, entity, parameter) by id, with `cleared`, for every entity (join `entity_activation_resolved` for activity) |
+| `entity_activation_resolved` | every entity's activation per scenario, with its reason (`active_source`) |
 | `parameter_default_rows` | the declared scalar defaults by name (never applied by nodal-db) |
 | `scenario_value_conflict` | values that compete within a scenario, before resolution |
 | `scenario_contents(scenario)` | entities, activation and group membership in a scenario |

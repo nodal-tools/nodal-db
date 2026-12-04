@@ -66,6 +66,18 @@ major changes.
   under `covered_writes="delete_wins"`. The Spine importer imports a null value (and
   a map whose entries are all null) as a cleared value, and leaves a
   single null map entry out with a counted report line.
+- **Entity activation in scenario resolution**: an entity is active in a
+  scenario by its own activation row of the highest-ranked alternative,
+  else by deactivation propagated from a group or a coarse entity of a
+  refinement link, else by its class's `active_by_default`; an N-D entity
+  with an inactive element (transitively through nested N-D elements) is
+  inactive whatever its own row says (`entity_activation_resolved`,
+  `active_source = 'element'`), as in spinedb_api's scenario filter.
+  `resolved_value_rows(scenario)` leaves out the values of entities
+  inactive in the scenario; `include_inactive := TRUE` keeps them, and its
+  trailing `active` column says which. The id-level views
+  (`scenario_value_resolved`, …) list every entity: join
+  `entity_activation_resolved` for activity.
 - **Declared defaults**: a parameter's `default_value` is a declared
   fallback the store never applies; `parameter_default_rows` (Python
   `db.parameter_defaults()`) lists the scalar defaults by name.

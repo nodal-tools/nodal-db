@@ -49,6 +49,9 @@ JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL;
 -- parameter: the cleared alternative masks every lower-ranked one. The
 -- store never substitutes the definition's default_value (a declared
 -- fallback a client may apply as it chooses).
+-- Every entity's winner is listed, also an entity inactive in the scenario:
+-- join entity_activation_resolved on (scenario_id, entity_id) for activity
+-- (resolved_value_rows leaves inactive entities out by default).
 -- @surface: stable
 CREATE VIEW scenario_value_resolved AS
 SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, tier, cleared
@@ -70,35 +73,8 @@ SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, ti
 FROM scenario_value_candidate
 QUALIFY n_candidates > 1;
 
--- resolved long-shape read for one scenario (macro because views take no
--- parameters; joins the collapsed winner back to the canonical rows).
--- A cleared winner yields NO row: the scenario has no value for that entity
--- and parameter (scenario_value_resolved keeps it, with `cleared` TRUE).
--- The ordinal, coordinate and period-end columns are appended after the
--- value columns (read_surface_contract_PLAN A-D3), so the order of the
--- earlier columns is unchanged.
--- @surface: stable
-CREATE MACRO resolved_value_rows(scenario_name) AS TABLE
-SELECT s.name AS scenario, e.name AS entity, ec.name AS entity_class,
-       pd.name AS parameter, al.name AS alternative, r.rank, vr.tier, vr.value_kind,
-       vr.idx1_text, vr.idx2_text, vr.idx3_text, vr.idx4_text,
-       vr.idx1_ts, vr.idx2_ts, vr.idx3_ts, vr.idx4_ts,
-       vr.idx1_num, vr.idx2_num, vr.idx3_num, vr.idx4_num,
-       vr.v_float, vr.v_int, vr.v_bool, vr.v_str, vr.v_datetime,
-       vr.v_dur_months, vr.v_dur_micros,
-       vr.idx1_ordinal, vr.idx2_ordinal, vr.idx3_ordinal, vr.idx4_ordinal,
-       vr.idx1_coord, vr.idx2_coord, vr.idx3_coord, vr.idx4_coord,
-       vr.idx1_end_ts, vr.idx2_end_ts, vr.idx3_end_ts, vr.idx4_end_ts
-FROM scenario_value_resolved r
-JOIN scenario s ON s.id = r.scenario_id AND s.valid_to_commit IS NULL
-JOIN value_rows vr ON vr.entity_id = r.entity_id
-                  AND vr.parameter_definition_id = r.parameter_definition_id
-                  AND vr.alternative_id = r.alternative_id
-JOIN entity e ON e.id = r.entity_id AND e.valid_to_commit IS NULL
-JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-JOIN parameter_definition pd ON pd.id = r.parameter_definition_id AND pd.valid_to_commit IS NULL
-JOIN alternative al ON al.id = r.alternative_id AND al.valid_to_commit IS NULL
-WHERE lower(s.name) = lower(scenario_name) AND NOT r.cleared;
+-- (resolved_value_rows is defined after entity_activation_resolved: a macro
+-- binds at creation, and it reads the activation rule.)
 
 -- ---------------------------------------------------------------------------
 -- Membership resolution, pass 1: base membership
@@ -195,16 +171,25 @@ WHERE r.valid_to_commit IS NULL
                 FROM database_property
                 WHERE lower(key) = 'refinement_classes' AND valid_to_commit IS NULL);
 
+-- Own activation rows: per (scenario, entity), the entity_alternative row of
+-- the highest-ranked current alternative of the scenario. `sid` NULL = every
+-- scenario; a scenario id restricts the leaves to that scenario before the
+-- window runs (DuckDB does not push a join key or a scalar subquery through
+-- the window of a view; resolved_value_rows depends on this).
 -- @surface: internal
-CREATE VIEW entity_activation_own AS
+CREATE MACRO entity_activation_own_in(sid) AS TABLE
 SELECT sa.scenario_id, ea.entity_id, ea.active, sa.rank
 FROM entity_alternative ea
 JOIN scenario_alternative sa
   ON sa.alternative_id = ea.alternative_id AND sa.valid_to_commit IS NULL
 JOIN alternative al ON al.id = ea.alternative_id AND al.valid_to_commit IS NULL  -- currency (critique F1)
-WHERE ea.valid_to_commit IS NULL
+WHERE ea.valid_to_commit IS NULL AND (sid IS NULL OR sa.scenario_id = sid)
 QUALIFY row_number() OVER (
   PARTITION BY sa.scenario_id, ea.entity_id ORDER BY sa.rank DESC) = 1;
+
+-- @surface: internal
+CREATE VIEW entity_activation_own AS
+SELECT scenario_id, entity_id, active, rank FROM entity_activation_own_in(NULL);
 
 -- Deactivation edges for the pass-2 fixpoint: the
 -- ONE directed "deactivates" graph, unifying two edge kinds so the recursive
@@ -222,49 +207,151 @@ SELECT sc.id, re.coarse_id, re.fine_id
 FROM realizes_edge re
 CROSS JOIN scenario sc WHERE sc.valid_to_commit IS NULL;
 
--- Membership resolution, pass 2: propagate activation over
--- resolved membership and refinement edges. An entity's own entity_alternative row always wins
--- (rank-resolved, last-wins); absent it, deactivation propagates
--- recursively from any containing group — deactivation-wins on overlap; a
--- member's own row is a barrier to propagation through it. Absent both,
--- the class's active_by_default applies (which is why clients must not
--- write rows restating the default, #3010).
--- @surface: stable
-CREATE VIEW entity_activation_resolved AS
-WITH RECURSIVE deact(scenario_id, entity_id) AS (
-  -- seeds: entities whose own resolved row deactivates them. Note: a
-  -- default-inactive entity (active_by_default=FALSE, no own row) is NOT a
-  -- seed, so it does not propagate deactivation to members/fine children —
-  -- intentional, matching membership and #3010 (don't restate the default);
-  -- only an explicit deactivation propagates.
-  SELECT scenario_id, entity_id FROM entity_activation_own WHERE NOT active
+-- Every (N-D entity, element) pair, transitively through nested N-D
+-- elements (an element may itself be an N-D entity). Structural: current
+-- rows, no scenario. The recursive UNION (distinct) is the cycle guard.
+-- @surface: internal
+CREATE VIEW entity_element_closure AS
+WITH RECURSIVE elem(entity_id, element_id) AS (
+  SELECT entity_id, element_entity_id FROM entity_element WHERE valid_to_commit IS NULL
+  UNION
+  SELECT el.entity_id, ee.element_entity_id
+  FROM elem el
+  JOIN entity_element ee ON ee.entity_id = el.element_id AND ee.valid_to_commit IS NULL
+)
+SELECT entity_id, element_id FROM elem;
+
+-- THE activation rule (one definition; entity_activation_resolved and
+-- resolved_value_rows both read it): the INACTIVE (scenario, entity) pairs,
+-- with why. `sid` NULL = every current scenario, a scenario id = that one
+-- (every leaf is filtered before the recursion, so one scenario costs one
+-- scenario's work). An entity is inactive in a scenario when:
+--   'own'        its own resolved entity_alternative row says inactive;
+--   'propagated' (no own row) an own-inactive entity reaches it over
+--                resolved membership (group -> member) or refinement
+--                (coarse -> fine) edges through entities without an own
+--                row. Only an explicit deactivation propagates: a
+--                default-inactive entity is NOT a seed (#3010), and an own
+--                row is a barrier (own wins);
+--   'default'    (no own row, not propagated) its class is not
+--                active_by_default;
+--   'element'    it is an N-D entity and any of its elements, transitively,
+--                is inactive by one of the three rules above (own,
+--                propagated or default). This overrides the N-D entity's own
+--                active row, and it is not a seed for propagation (spinedb_api
+--                scenario filter, filter_by_active_elements; owner decision
+--                2026-12-04).
+-- Pairs of closed-out entities may appear; readers join current entities.
+-- @surface: internal
+CREATE MACRO entity_inactive_in(sid) AS TABLE
+WITH RECURSIVE
+own AS (SELECT scenario_id, entity_id, active FROM entity_activation_own_in(sid)),
+edge AS (
+  SELECT scenario_id, from_id, to_id FROM deact_edge
+  WHERE sid IS NULL OR scenario_id = sid
+),
+deact(scenario_id, entity_id) AS (
+  SELECT scenario_id, entity_id FROM own WHERE NOT active
   UNION   -- distinct fixpoint = cycle guard (terminates membership AND realizes cycles)
-  -- propagate deactivation along either edge kind, to targets lacking their
-  -- own resolved row (own wins — the propagation barrier).
   SELECT de.scenario_id, de.to_id
   FROM deact d
-  JOIN deact_edge de
-    ON de.scenario_id = d.scenario_id
-   AND de.from_id = d.entity_id
-  WHERE NOT EXISTS (SELECT 1 FROM entity_activation_own o
-                    WHERE o.scenario_id = de.scenario_id
-                      AND o.entity_id = de.to_id)
+  JOIN edge de ON de.scenario_id = d.scenario_id AND de.from_id = d.entity_id
+  WHERE NOT EXISTS (SELECT 1 FROM own o
+                    WHERE o.scenario_id = de.scenario_id AND o.entity_id = de.to_id)
+),
+base AS (
+  -- a seed has its own (inactive) row; a propagated entity has none (barrier)
+  SELECT d.scenario_id, d.entity_id,
+         CASE WHEN o.entity_id IS NOT NULL THEN 'own' ELSE 'propagated' END AS active_source
+  FROM (SELECT DISTINCT scenario_id, entity_id FROM deact) d
+  LEFT JOIN own o ON o.scenario_id = d.scenario_id AND o.entity_id = d.entity_id
+  UNION ALL
+  SELECT s.id, e.id, 'default'
+  FROM entity e
+  JOIN entity_class ec
+    ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL AND NOT ec.active_by_default
+  CROSS JOIN scenario s
+  WHERE e.valid_to_commit IS NULL AND s.valid_to_commit IS NULL
+    AND (sid IS NULL OR s.id = sid)
+    AND NOT EXISTS (SELECT 1 FROM own o WHERE o.scenario_id = s.id AND o.entity_id = e.id)
+    AND NOT EXISTS (SELECT 1 FROM deact d WHERE d.scenario_id = s.id AND d.entity_id = e.id)
 )
+SELECT scenario_id, entity_id, active_source FROM base
+UNION ALL
+SELECT DISTINCT b.scenario_id, c.entity_id, 'element'
+FROM entity_element_closure c
+JOIN base b ON b.entity_id = c.element_id
+WHERE NOT EXISTS (SELECT 1 FROM base x
+                  WHERE x.scenario_id = b.scenario_id AND x.entity_id = c.entity_id);
+
+-- Activation per (current scenario, current entity), from the one rule
+-- (entity_inactive_in): `active_source` is 'own', 'propagated', 'default'
+-- or 'element' (see there). An entity's own entity_alternative row wins over
+-- propagation (deactivation-wins on overlap of groups); absent both, the
+-- class's active_by_default applies (which is why clients must not write
+-- rows restating the default, #3010); an N-D entity with an inactive element
+-- is inactive whatever its own row says. Differences from spinedb_api's
+-- scenario filter: a group's explicit deactivation also switches off its
+-- members, and refinement links propagate (nodal-db concepts).
+-- @surface: stable
+CREATE VIEW entity_activation_resolved AS
 SELECT s.id AS scenario_id, e.id AS entity_id,
-       CASE WHEN own.entity_id IS NOT NULL THEN own.active
-            WHEN dx.entity_id IS NOT NULL THEN FALSE
-            ELSE ec.active_by_default END AS active,
-       CASE WHEN own.entity_id IS NOT NULL THEN 'own'
-            WHEN dx.entity_id IS NOT NULL THEN 'propagated'
-            ELSE 'default' END AS active_source
+       ia.entity_id IS NULL AS active,
+       coalesce(ia.active_source,
+                CASE WHEN own.entity_id IS NOT NULL THEN 'own' ELSE 'default' END) AS active_source
 FROM entity e
 JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 CROSS JOIN scenario s
+LEFT JOIN entity_inactive_in(NULL) ia
+       ON ia.scenario_id = s.id AND ia.entity_id = e.id
 LEFT JOIN entity_activation_own own
        ON own.scenario_id = s.id AND own.entity_id = e.id
-LEFT JOIN (SELECT DISTINCT scenario_id, entity_id FROM deact) dx
-       ON dx.scenario_id = s.id AND dx.entity_id = e.id
 WHERE e.valid_to_commit IS NULL AND s.valid_to_commit IS NULL;
+
+-- resolved long-shape read for one scenario (macro because views take no
+-- parameters; joins the collapsed winner back to the canonical rows).
+-- A cleared winner yields NO row: the scenario has no value for that entity
+-- and parameter (scenario_value_resolved keeps it, with `cleared` TRUE).
+-- The values of entities INACTIVE in the scenario (entity_activation_resolved,
+-- incl. N-D entities with an inactive element) are left out, as spinedb_api's
+-- scenario filter does; `include_inactive := TRUE` keeps them, and the
+-- trailing `active` column says which (constant TRUE by default). The
+-- inactive set is computed for this one scenario only (entity_inactive_in
+-- with its id; -1 for an unknown name, which matches no scenario — NULL
+-- would mean every scenario). Cleared and inactive are independent.
+-- The ordinal, coordinate and period-end columns are appended after the
+-- value columns (read_surface_contract_PLAN A-D3), and `active` after them,
+-- so the order of the earlier columns is unchanged.
+-- @surface: stable
+CREATE MACRO resolved_value_rows(scenario_name, include_inactive := FALSE) AS TABLE
+WITH inactive AS (
+  SELECT entity_id FROM entity_inactive_in(
+    coalesce((SELECT id FROM scenario
+              WHERE valid_to_commit IS NULL AND lower(name) = lower(scenario_name)), -1))
+)
+SELECT * FROM (
+SELECT s.name AS scenario, e.name AS entity, ec.name AS entity_class,
+       pd.name AS parameter, al.name AS alternative, r.rank, vr.tier, vr.value_kind,
+       vr.idx1_text, vr.idx2_text, vr.idx3_text, vr.idx4_text,
+       vr.idx1_ts, vr.idx2_ts, vr.idx3_ts, vr.idx4_ts,
+       vr.idx1_num, vr.idx2_num, vr.idx3_num, vr.idx4_num,
+       vr.v_float, vr.v_int, vr.v_bool, vr.v_str, vr.v_datetime,
+       vr.v_dur_months, vr.v_dur_micros,
+       vr.idx1_ordinal, vr.idx2_ordinal, vr.idx3_ordinal, vr.idx4_ordinal,
+       vr.idx1_coord, vr.idx2_coord, vr.idx3_coord, vr.idx4_coord,
+       vr.idx1_end_ts, vr.idx2_end_ts, vr.idx3_end_ts, vr.idx4_end_ts,
+       r.entity_id NOT IN (SELECT entity_id FROM inactive) AS active
+FROM scenario_value_resolved r
+JOIN scenario s ON s.id = r.scenario_id AND s.valid_to_commit IS NULL
+JOIN value_rows vr ON vr.entity_id = r.entity_id
+                  AND vr.parameter_definition_id = r.parameter_definition_id
+                  AND vr.alternative_id = r.alternative_id
+JOIN entity e ON e.id = r.entity_id AND e.valid_to_commit IS NULL
+JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
+JOIN parameter_definition pd ON pd.id = r.parameter_definition_id AND pd.valid_to_commit IS NULL
+JOIN alternative al ON al.id = r.alternative_id AND al.valid_to_commit IS NULL
+WHERE lower(s.name) = lower(scenario_name) AND NOT r.cleared
+) WHERE include_inactive OR active;
 
 -- ---------------------------------------------------------------------------
 -- The two binding views of Decision 3 ("they are what makes

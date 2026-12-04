@@ -30,7 +30,7 @@ as the object.
 | **stable** | The API: a documented name, parameters, columns (name, type, order) and semantics. | New columns appended at the end; new objects; speed-ups and bug fixes that keep the documented semantics. |
 | **mirror** | `<table>_current` and `<table>_asof(c)`: one base table's real (non-generated) columns under one validity predicate. | Columns follow the table, so they change only with a schema version. Select them by name. The mirror names are stable. |
 | **advisory** | The `audit_*` reports. A non-empty result is a finding, one row per finding (`audit_health` and `audit_erasure` are inventories). | Their columns may change in any revision: display or count them, never decode them by position. |
-| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `deact_edge`). | Anything, including removal. Not for outside readers. |
+| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`). | Anything, including removal. Not for outside readers. |
 
 Read through stable and mirror objects, never through internal ones and
 never through the base tables. The [reference](#reference) below lists
@@ -98,8 +98,9 @@ other names, for example a prefix of your tool's.
 | One value, or a few, by name | `read_value`, `read_values` | An index fetch: milliseconds instead of a read of every array. Up to **50 value hits** per call (a hit is an existing array value for one (entity, alternative) pair; 17 entities in 3 alternatives is 51, a full scan). |
 | The same by ids | `value_rows_for(parameter_definition_id, entity_ids, alternative_ids)` | |
 | Everything current, by ids | `value_rows` (rendered) or `value_cells` (positions only) | For bulk export, not for point reads. |
-| One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row. |
-| One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. |
+| One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row, nor has an entity inactive in the scenario (`include_inactive := TRUE` keeps those; see [Activation](#activation)). |
+| One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. It lists inactive entities too: join `entity_activation_resolved` on (`scenario_id`, `entity_id`). |
+| Which entities are active in a scenario, and why | `entity_activation_resolved` (`active`, `active_source`) | |
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
@@ -189,6 +190,38 @@ defaults by name (with `parameter_definition_id` for joins with the
 id-level resolution views). `audit_missing_required_value` counts a
 default as satisfying `required` ("complete for a consumer that applies
 the declared default") and a cleared winner as no value.
+
+## Activation
+
+An entity is **active** or **inactive** in each scenario.
+`entity_activation_resolved` lists every (scenario, entity) with `active`
+and the reason, `active_source`:
+
+| `active_source` | Meaning |
+|---|---|
+| `own` | the entity's own activation row (`entity_alternative`) in the highest-ranked alternative of the scenario that has one |
+| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership, also nested), or the coarse entity of a [refinement link](../usage.md#refinement-links), switches it off. Only an explicit deactivation propagates, and an own row stops it |
+| `default` | neither: the class's `active_by_default` |
+| `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements). This wins over the entity's own active row, and it does not propagate further |
+
+Activation rows of alternatives outside the scenario play no part.
+
+- `resolved_value_rows(scenario)` leaves out the values of entities
+  inactive in the scenario. `include_inactive := TRUE` keeps them; the
+  trailing `active` column says which rows are active (always true
+  without the option).
+- The id-level views (`scenario_value_candidate`,
+  `scenario_value_resolved`, `scenario_value_conflict`) list every entity;
+  join `entity_activation_resolved` on (`scenario_id`, `entity_id`) for
+  activity.
+- The per-alternative reads (`read_parameter`, `read_values`,
+  `value_rows`, …) know nothing of scenarios and are not filtered.
+- Defaults are not applied to an inactive entity: it has no values in the
+  scenario.
+
+This matches spinedb_api's scenario filter, with two differences that are
+nodal-db concepts: a group's explicit deactivation switches off its
+members (Spine leaves members active), and refinement links propagate.
 
 ## The commit log
 

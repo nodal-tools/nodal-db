@@ -30,7 +30,7 @@ as the object.
 | **stable** | The API: a documented name, parameters, columns (name, type, order) and semantics. | New columns appended at the end; new objects; speed-ups and bug fixes that keep the documented semantics. |
 | **mirror** | `<table>_current` and `<table>_asof(c)`: one base table's real (non-generated) columns under one validity predicate. | Columns follow the table, so they change only with a schema version. Select them by name. The mirror names are stable. |
 | **advisory** | The `audit_*` reports. A non-empty result is a finding, one row per finding (`audit_health` and `audit_erasure` are inventories). | Their columns may change in any revision: display or count them, never decode them by position. |
-| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`). | Anything, including removal. Not for outside readers. |
+| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`, `entity_activation_resolved_in`). | Anything, including removal. Not for outside readers. |
 
 Read through stable and mirror objects, never through internal ones and
 never through the base tables. The [reference](#reference) below lists
@@ -280,11 +280,14 @@ What nodal-db does with a file whose surface differs from its own:
   nodal-db's own reads (`read_parameter`, `read_values` in Rust and
   Python) use temporary copies of this build's objects they need, which
   costs about 15 ms per read; other reads (Python `db.query`, Rust
-  `conn::with_read`) use the file's own objects, which within one
-  contract major are compatible, and a read that needs an object the
-  file lacks is retried through temporary copies (`db.query`,
-  `conn::with_read_retrying`) or fails with `ReadSurfaceStale`
-  (`conn::with_read`). A file of another contract major is always read
+  `conn::with_read`) use the file's own objects, and a read that needs an
+  object or a macro parameter the file lacks is retried through
+  temporary copies (`db.query`, `conn::with_read_retrying`) or fails with
+  `ReadSurfaceStale` (`conn::with_read`). From 1.0.0 the objects of one
+  contract major are compatible; **through 0.x a revision may change what
+  an object returns** (revision 9: `resolved_value_rows` leaves out
+  inactive entities), so on an older file such a read returns the older
+  answer until the file is refreshed. A file of another contract major is always read
   through this build's objects. Do not `ATTACH` another nodal-db file
   inside such a read: the temporary copies would shadow its views too.
 - **A newer file is never downgraded** by an older nodal-db's writes;

@@ -1121,8 +1121,8 @@ where
     F: Fn(&Connection) -> Result<T, DbError>,
 {
     use crate::read_surface::{
-        attaches_other_database, install_overlay, is_missing_object, map_read_error, prepare_read,
-        ReadScope,
+        attaches_other_database, install_overlay, is_stale_surface_error, map_read_error,
+        prepare_read, ReadScope,
     };
     let lockdown = match access {
         Access::Locked => Lockdown::Locked,
@@ -1134,7 +1134,7 @@ where
             Err(e)
                 if !state.overlaid
                     && state.check.is_stale()
-                    && is_missing_object(&e)
+                    && is_stale_surface_error(&e)
                     && !attaches_other_database(conn).unwrap_or(true) =>
             {
                 if install_overlay(conn, None).is_err() {

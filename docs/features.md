@@ -17,8 +17,9 @@ such as "unit feeds node" are modelled.
 Entities can also be grouped (membership), and each entity can be
 switched on or off per alternative (activation). Both are resolved per
 scenario in SQL. An entity without an activation row in the scenario
-follows its class's `active_by_default`; switching off a group switches
-off its members; an N-D entity is off when any of its elements is off.
+follows its class's `active_by_default`; explicitly switching off a group
+switches off its members (unless a member has its own activation row);
+an N-D entity is off when any of its elements is off.
 The table macros `scenario_contents(scenario)` and `scenario_diff(a, b)`
 show the result.
 

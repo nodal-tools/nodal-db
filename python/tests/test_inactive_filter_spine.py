@@ -160,8 +160,11 @@ def test_activation_matrix_matches_the_spine_scenario_filter(tmp_path):
 def _flextool_root():
     env = os.environ.get("FLEXTOOL_ENGINE")
     cands = [Path(env)] if env else []
-    sibling = Path(__file__).resolve().parents[3]
-    cands += [sibling / "flextool-test", sibling / "flextool-engine"]
+    # siblings of the repository: of every ancestor of this file, so a
+    # linked worktree (.claude/worktrees/X inside the main checkout) finds
+    # them next to the main checkout too
+    for parent in Path(__file__).resolve().parents[2:]:
+        cands += [parent.parent / "flextool-test", parent.parent / "flextool-engine"]
     for c in cands:
         if (c / "tests" / "fixtures" / "tests.json").is_file() and (
                 c / "flextool" / "update_flextool" / "fixture_schema.py").is_file():

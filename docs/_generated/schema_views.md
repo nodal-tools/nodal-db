@@ -85,8 +85,9 @@ From `schema/090_views_resolution.sql`.
 | `entity_activation_own` | view | — |
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
 | `entity_activation_resolved` | view | Activation per (current scenario, current entity), from the one rule (entity_inactive_in) |
+| `entity_activation_resolved_in(sid)` | macro | Activation per (current scenario, current entity), in entity_activation_resolved's columns, from the one rule (entity_inactive_in) |
 | `entity_element_closure` | view | Every (N-D entity, element) pair, transitively through nested N-D elements (an element may itself be an N-D entity) |
-| `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved and resolved_value_rows both read it) |
+| `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only) |
 | `membership_resolved` | view | Membership resolution, pass 1 |

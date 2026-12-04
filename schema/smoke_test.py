@@ -443,6 +443,55 @@ def activation_checks(workdir):
     check("resolved_value_rows: activation is per scenario (uA_inact_hi active in S2)",
           q("SELECT count(*) FROM resolved_value_rows('S2') WHERE entity = 'uA_inact_hi'")
           == [(1,)])
+    # macro hygiene: a caller's correlated `s.id` must not rebind to an alias
+    # inside the activation macros (they are inlined)
+    n_all = q("SELECT count(*) FROM entity_inactive_in(NULL)")[0][0]
+    for sql in ("SELECT count(*) FROM scenario s, LATERAL (SELECT * FROM entity_inactive_in(s.id))",
+                "SELECT count(*) FROM scenario s,"
+                " LATERAL (SELECT * FROM entity_activation_own_in(s.id))",
+                "SELECT count(*) FROM scenario s,"
+                " LATERAL (SELECT * FROM entity_activation_resolved_in(s.id))"):
+        want = {"entity_inactive_in": n_all,
+                "entity_activation_own_in": q("SELECT count(*) FROM entity_activation_own")[0][0],
+                "entity_activation_resolved_in":
+                    q("SELECT count(*) FROM entity_activation_resolved")[0][0]}
+        name = next(k for k in want if k in sql)
+        got_n = q(sql)[0][0]
+        check(f"activation macros: {name}(s.id) correlated through `scenario s`"
+              " is not rebound", got_n == want[name], f"{got_n} vs {want[name]}")
+    # the per-scenario fast path equals the view, per scenario and for NULL
+    for sc in (sid, s2):
+        d = q("SELECT count(*) FROM ((SELECT * FROM entity_activation_resolved_in(?) EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved WHERE scenario_id = ?) UNION ALL"
+              " (SELECT * FROM entity_activation_resolved WHERE scenario_id = ? EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved_in(?)))", [sc, sc, sc, sc])[0][0]
+        check(f"activation: entity_activation_resolved_in({sc}) == the view's rows", d == 0, str(d))
+    # the required-value audit counts an N-D entity with an inactive element as
+    # inactive (uX__uA: own row active, element uA off in S)
+    rq = nextval(con, "seq_parameter_definition")
+    con.execute("INSERT INTO parameter_definition (id, entity_class_id, name, required,"
+                " valid_from_commit) VALUES (?, ?, 'need', TRUE, ?)", [rq, uu[0], c])
+    flagged = sorted(names[e] for (e,) in q(
+        "SELECT entity_id FROM audit_missing_required_value WHERE scenario_id = ?"
+        " AND parameter = 'need'", [sid]))
+    check("audit_missing_required_value: only the scenario's active N-D entities"
+          " (an inactive element exempts uX__uA, uX__uE, uX__uM)",
+          flagged == ["uX__uC"], str(flagged))
+    con.execute("UPDATE parameter_definition SET valid_to_commit = ? WHERE id = ?",
+                [new_commit(con, "drop need"), rq])
+    # scenario_diff (per-scenario activation) == the rev-8 formula over the view
+    old_diff = """
+      SELECT 'activation', e.name, aa.active, ab.active
+      FROM entity_activation_resolved aa
+      JOIN entity_activation_resolved ab ON aa.entity_id = ab.entity_id
+      JOIN entity e ON e.id = aa.entity_id AND e.valid_to_commit IS NULL
+      WHERE aa.scenario_id = ? AND ab.scenario_id = ? AND aa.active <> ab.active"""
+    for a_name, a_id, b_name, b_id in (("S", sid, "S2", s2), ("S2", s2, "S", sid)):
+        new = sorted(q("SELECT kind, entity_name, active_a, active_b FROM"
+                       f" scenario_diff('{a_name}', '{b_name}') WHERE kind = 'activation'"))
+        ref = sorted(q(old_diff, [a_id, b_id]))
+        check(f"scenario_diff({a_name}, {b_name}) activation rows == the view-based formula",
+              new == ref and len(new) > 0, f"{new} vs {ref}")
     con.close()
 
 

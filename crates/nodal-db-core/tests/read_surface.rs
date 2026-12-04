@@ -34,7 +34,7 @@ use nodal_db_core::conn::{with_read, with_read_retrying};
 use nodal_db_core::error::DbError;
 use nodal_db_core::extract::{extract, ExtractOpts};
 use nodal_db_core::read_surface::{
-    self, build_version, is_missing_object_error, surface, SurfaceStatus,
+    self, build_version, is_macro_signature_error, is_missing_object_error, surface, SurfaceStatus,
 };
 use nodal_db_core::schema_init::{init_schema_with_default, EMBEDDED_SCHEMA};
 use nodal_db_core::types::{WriteOptions, WriteReport};
@@ -324,6 +324,20 @@ fn missing_object_error_text_is_pinned() {
             .unwrap_err();
         assert!(!is_missing_object_error(&e), "{sql}: {e}");
     }
+    // a table macro called with a parameter it lacks (stale surface, newer
+    // parameter): the other error a stale read retries on
+    for (sql, want) in [
+        ("SELECT * FROM m(1, 2)", true),
+        ("SELECT * FROM m(1, b := 2)", true),
+        ("SELECT * FROM nope_table_macro(1)", false),
+        ("SELECT 'a' + 1", false),
+    ] {
+        let e = c
+            .prepare(sql)
+            .and_then(|mut s| s.query([]).map(|_| ()))
+            .unwrap_err();
+        assert_eq!(is_macro_signature_error(&e), want, "{sql}: {e}");
+    }
 }
 
 /// The DDL hash gate: the normalized hash of `070`-`120` equals the literal
@@ -381,7 +395,7 @@ fn surface_tag_census() {
             count("advisory"),
             count("internal")
         ),
-        (38, 72, 29, 12)
+        (38, 72, 29, 13)
     );
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("census.duckdb");
@@ -785,6 +799,17 @@ fn stale_reads_overlay_and_match_the_refreshed_file() {
     // the retrying read installs the full overlay and runs again
     let n = with_read_retrying(&db, |c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap();
     assert_eq!(n, 96);
+    // a parameter the old body lacks (a Binder error, not a missing object)
+    // is stale too: the defined error, and the retrying read succeeds
+    let sql = "SELECT count(*) FROM resolved_value_rows('s1', include_inactive := TRUE)";
+    let e = with_read(&db, |c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap_err();
+    assert!(matches!(e, DbError::ReadSurfaceStale { .. }), "{e:?}");
+    let a = with_read_retrying(&db, |c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap();
+    let b = with_read(&refreshed, |c| {
+        Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)
+    })
+    .unwrap();
+    assert_eq!(a, b);
     // a current file's missing object stays the plain engine error
     let e = with_read(&refreshed, |c| {
         Ok(c.query_row("SELECT * FROM no_such_view", [], |r| r.get::<_, i64>(0))?)

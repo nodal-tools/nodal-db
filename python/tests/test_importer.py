@@ -1267,9 +1267,8 @@ def test_spine_nulls_import_as_cleared_values(tmp_path):
                     "ORDER BY idx1_text")
     assert got == [{"idx1_text": "p1", "v_float": 1.0}, {"idx1_text": "p3", "v_float": 3.0}]
     # resolution agrees with spinedb_api's scenario filter: a null winner is a
-    # cleared winner, so resolved_value_rows has no row for it. (spinedb_api
-    # also drops the values of entities inactive in the scenario, w2 here;
-    # nodal-db resolves values and activation separately.)
+    # cleared winner, so resolved_value_rows has no row for it, and the values
+    # of an entity inactive in the scenario (w2 here) are left out by both.
     oracle = _spine_scenario_winners(spine, "sc_high")
     masked = {("widget", "w2", "capacity"), ("hub", "h1", "demand"),
               ("widget", "w2", "tag"), ("hub", "h1", "limit"), ("widget", "w3", "capacity")}
@@ -1282,8 +1281,8 @@ def test_spine_nulls_import_as_cleared_values(tmp_path):
                            "FROM resolved_value_rows('sc_high')")
     }
     assert not (resolved & masked), resolved
-    active = {k for k in resolved if k[1] != "w2"}
-    assert active == {k for k, (t, _) in oracle.items() if t is not None} - masked
+    assert resolved == {k for k, (t, _) in oracle.items() if t is not None} - masked
+    assert not any(k[1] == "w2" for k in resolved)
     flagged = _rows(db, "SELECT count(*) AS n FROM scenario_value_resolved r "
                         "JOIN scenario s ON s.id = r.scenario_id AND s.name = 'sc_high' "
                         "WHERE r.cleared")

@@ -15,7 +15,7 @@ The first public release, for test users.
 |---|---|
 | Package (the Rust crates, the `nodal-db` CLI, the `nodal-db` Python package) | 0.1.0 |
 | Schema version (the table layout of the files it writes) | 8 |
-| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.8 (`contract_major` 1, `revision` 8) |
+| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.9 (`contract_major` 1, `revision` 9) |
 | Bulk import format (`nodal:format_version`) | 1.0 |
 
 See [Versions and compatibility](https://nodal-tools.github.io/nodal-db/versions/).
@@ -77,7 +77,13 @@ major changes.
   inactive in the scenario; `include_inactive := TRUE` keeps them, and its
   trailing `active` column says which. The id-level views
   (`scenario_value_resolved`, …) list every entity: join
-  `entity_activation_resolved` for activity.
+  `entity_activation_resolved` for activity. A file made by an earlier
+  build keeps its older views until a write with this build or
+  `nodal-db maintain refresh-views FILE` (Python
+  `db.refresh_read_surface()`) refreshes them; until then a plain query
+  of `resolved_value_rows` returns the older, unfiltered rows (the
+  core's own reads warn; a query using `include_inactive` is retried
+  through this build's views).
 - **Declared defaults**: a parameter's `default_value` is a declared
   fallback the store never applies; `parameter_default_rows` (Python
   `db.parameter_defaults()`) lists the scalar defaults by name.

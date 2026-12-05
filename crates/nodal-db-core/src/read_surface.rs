@@ -21,8 +21,10 @@
 //!   The core's named reads (`api::read_parameter`, `api::read_values`)
 //!   install TEMP copies of only their dependency closure on a stale file;
 //!   a generic read uses the file's own surface within one contract major
-//!   (bodies within a major are by contract semantically equal) and falls
-//!   back to a full overlay only on a missing-object error; a file of
+//!   (from 1.0.0 bodies within a major are by contract semantically equal;
+//!   through 0.x a revision may change semantics, e.g. revision 9's
+//!   inactive filter) and falls back to a full overlay only on a
+//!   missing-object or macro-signature error; a file of
 //!   another major gets the full overlay up front. An overlay is never
 //!   installed on a connection that attaches another database: temp bodies
 //!   bind unqualified names to the default catalog and would shadow the
@@ -248,6 +250,24 @@ pub fn is_missing_object_error(e: &duckdb::Error) -> bool {
 /// [`is_missing_object_error`] on a [`DbError`].
 pub fn is_missing_object(e: &DbError) -> bool {
     matches!(e, DbError::Duckdb(d) if is_missing_object_error(d))
+}
+
+/// Is this DuckDB's Binder error for a table macro called with arguments it
+/// does not take (`Macro m() does not support the supplied arguments`)? On a
+/// stale file that is how a parameter added in a newer revision fails (e.g.
+/// `resolved_value_rows(s, include_inactive := TRUE)` on a revision-8
+/// file), so a stale read retries through this build's objects as for a
+/// missing object. Matched only here; pinned by `tests/read_surface.rs`.
+pub fn is_macro_signature_error(e: &duckdb::Error) -> bool {
+    let s = e.to_string();
+    s.contains("Binder Error") && s.contains("does not support the supplied arguments")
+}
+
+/// An error a stale read surface explains: a missing object
+/// ([`is_missing_object_error`]) or a macro called with a parameter the
+/// file's older body lacks ([`is_macro_signature_error`]).
+pub fn is_stale_surface_error(e: &DbError) -> bool {
+    matches!(e, DbError::Duckdb(d) if is_missing_object_error(d) || is_macro_signature_error(d))
 }
 
 /// The file's current `schema_version` metadata value; `None` when it cannot
@@ -987,17 +1007,17 @@ pub(crate) fn prepare_read(
     })
 }
 
-/// A missing-object error on a stale file becomes the defined
-/// [`DbError::ReadSurfaceStale`]; anything else passes through.
+/// A missing-object (or macro-signature) error on a stale file becomes the
+/// defined [`DbError::ReadSurfaceStale`]; anything else passes through.
 pub(crate) fn map_read_error(e: DbError, state: &ReadState) -> DbError {
-    if !(state.check.is_stale() && is_missing_object(&e)) {
+    if !(state.check.is_stale() && is_stale_surface_error(&e)) {
         return e;
     }
     let found = state.check.found.as_ref().map(ToString::to_string);
     DbError::ReadSurfaceStale {
         message: format!(
             "the database file's read surface ({}) is older than this nodal-db's ({}) and \
-             lacks an object this read needs ({e}); refresh it with `nodal-db maintain \
+             lacks an object or parameter this read needs ({e}); refresh it with `nodal-db maintain \
              refresh-views FILE` (or any write with this nodal-db)",
             state.check.found_label(),
             state.check.expected

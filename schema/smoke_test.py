@@ -279,6 +279,306 @@ def write_long_cell(con, c, e, p, a, axes, poss, kind, col, value, accels=None):
          acc["i3_dt"], acc["i3_num"], acc["i4_dt"], acc["i4_num"], kind, value])
 
 
+def activation_checks(workdir):
+    """Entity activation and the inactive filter of resolved_value_rows, on a
+    scratch database of its own: the spinedb_api scenario-filter matrix
+    (inactive_filter_PLAN §1.1; scenario S ranks `lo` 1, `hi` 2; `out` is
+    in no scenario; one value in `lo` for every entity), plus nodal-db's own
+    propagation (group -> member, refinement) and the element rule's edges.
+    """
+    db = workdir / "smoke_activation.duckdb"
+    schema_build.build(str(db), force=True)
+    con = duckdb.connect(str(db))
+    c = new_commit(con, "activation matrix")
+
+    def q(sql, params=None):
+        return con.execute(sql, params or []).fetchall()
+
+    def cls(name, abd, dims=()):
+        cid = nextval(con, "seq_entity_class")
+        con.execute("INSERT INTO entity_class (id, name, active_by_default, valid_from_commit)"
+                    " VALUES (?, ?, ?, ?)", [cid, name, abd, c])
+        for pos, d in enumerate(dims, start=1):
+            con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
+                        " dimension_class_id, valid_from_commit) VALUES (?, ?, ?, ?)",
+                        [cid, pos, d, c])
+        pid = nextval(con, "seq_parameter_definition")
+        con.execute("INSERT INTO parameter_definition (id, entity_class_id, name,"
+                    " valid_from_commit) VALUES (?, ?, 'p', ?)", [pid, cid, c])
+        return cid, pid
+
+    ents = {}
+
+    def ent(name, cp, elements=()):
+        eid = nextval(con, "seq_entity")
+        con.execute("INSERT INTO entity (id, entity_class_id, name, valid_from_commit)"
+                    " VALUES (?, ?, ?, ?)", [eid, cp[0], name, c])
+        for pos, el in enumerate(elements, start=1):
+            con.execute("INSERT INTO entity_element (entity_id, position, element_entity_id,"
+                        " valid_from_commit) VALUES (?, ?, ?, ?)", [eid, pos, ents[el], c])
+        ents[name] = eid
+        write_scalar(con, c, eid, cp[1], alt["lo"], "float", "v_float", float(eid))
+        return eid
+
+    alt = {}
+    for a in ("lo", "hi", "out"):
+        alt[a] = nextval(con, "seq_alternative")
+        con.execute("INSERT INTO alternative (id, name, valid_from_commit) VALUES (?, ?, ?)",
+                    [alt[a], a, c])
+    sid = nextval(con, "seq_scenario")
+    con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S', ?)", [sid, c])
+    for a, rank in (("lo", 1), ("hi", 2)):
+        con.execute("INSERT INTO scenario_alternative (scenario_id, alternative_id, rank,"
+                    " valid_from_commit) VALUES (?, ?, ?, ?)", [sid, alt[a], rank, c])
+
+    u = cls("u", True)
+    n = cls("n", False)
+    un = cls("u__n", True, (u[0], n[0]))
+    uu = cls("u__u", True, (u[0], u[0]))
+    nn = cls("nn", False, (n[0], n[0]))
+    unu = cls("un__u", True, (un[0], u[0]))
+    for name in ("uA_inact_hi", "uB_act_hi_inact_lo", "uC_norow", "uD_inact_outonly",
+                 "uE_inact_lo_only", "uX", "uG_group", "uM_member", "uM2_own_active",
+                 "uP_coarse", "uF_fine"):
+        ent(name, u)
+    for name in ("nA_norow", "nB_act_hi", "nC_act_outonly", "nD_act_lo_inact_hi"):
+        ent(name, n)
+    ent("uX__nB", un, ("uX", "nB_act_hi"))
+    ent("uX__nA", un, ("uX", "nA_norow"))           # default-inactive element
+    ent("uA__nB", un, ("uA_inact_hi", "nB_act_hi"))  # own-inactive element
+    ent("uX__uC", uu, ("uX", "uC_norow"))
+    ent("uX__uA", uu, ("uX", "uA_inact_hi"))         # own row active, element inactive
+    ent("uX__uE", uu, ("uX", "uE_inact_lo_only"))
+    ent("uX__uM", uu, ("uX", "uM_member"))           # element inactive by propagation
+    ent("nB__nB", nn, ("nB_act_hi", "nB_act_hi"))    # class default-inactive itself
+    ent("uX__nA__uX", unu, ("uX__nA", "uX"))         # nested: inner element inactive
+    ent("uX__nB__uX", unu, ("uX__nB", "uX"))
+
+    def act(name, a, on):
+        con.execute("INSERT INTO entity_alternative (entity_id, alternative_id, active,"
+                    " valid_from_commit) VALUES (?, ?, ?, ?)", [ents[name], alt[a], on, c])
+    act("uA_inact_hi", "hi", False); act("uA_inact_hi", "lo", True)
+    act("uB_act_hi_inact_lo", "hi", True); act("uB_act_hi_inact_lo", "lo", False)
+    act("uD_inact_outonly", "out", False)
+    act("uE_inact_lo_only", "lo", False)
+    act("uG_group", "hi", False)
+    act("uM2_own_active", "lo", True)
+    act("uP_coarse", "hi", False)
+    act("nB_act_hi", "hi", True)
+    act("nC_act_outonly", "out", True)
+    act("nD_act_lo_inact_hi", "lo", True); act("nD_act_lo_inact_hi", "hi", False)
+    act("uX__uA", "hi", True)
+    act("uX__nA", "hi", True)
+    act("uX__nA__uX", "hi", True)
+    # group -> member (base membership); a member with its own row is a barrier
+    for m in ("uM_member", "uM2_own_active"):
+        con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                    " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents["uG_group"], ents[m], c])
+    # an element-inactive entity is not a seed: make uX__uA a group of uC_norow
+    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                " valid_from_commit) VALUES (?, ?, TRUE, ?)",
+                [ents["uX__uA"], ents["uC_norow"], c])
+    # refinement: class u__u is NOT a refinement class; add one
+    ref = cls("u_refines_u", True, (u[0], u[0]))
+    ent("uP__uF", ref, ("uP_coarse", "uF_fine"))
+    con.execute("INSERT INTO database_property (key, value, owner, valid_from_commit) VALUES"
+                " ('refinement_classes', ?, 'core', ?)", [f"[{ref[0]}]", c])
+
+    want = {  # entity -> (active, active_source) in S
+        "uA_inact_hi": (False, "own"), "uB_act_hi_inact_lo": (True, "own"),
+        "uC_norow": (True, "default"), "uD_inact_outonly": (True, "default"),
+        "uE_inact_lo_only": (False, "own"), "uX": (True, "default"),
+        "uG_group": (False, "own"), "uM_member": (False, "propagated"),
+        "uM2_own_active": (True, "own"), "uP_coarse": (False, "own"),
+        "uF_fine": (False, "propagated"),
+        "nA_norow": (False, "default"), "nB_act_hi": (True, "own"),
+        "nC_act_outonly": (False, "default"), "nD_act_lo_inact_hi": (False, "own"),
+        "uX__nB": (True, "default"), "uX__nA": (False, "element"),
+        "uA__nB": (False, "element"), "uX__uC": (True, "default"),
+        "uX__uA": (False, "element"), "uX__uE": (False, "element"),
+        "uX__uM": (False, "element"), "nB__nB": (False, "default"),
+        "uX__nA__uX": (False, "element"), "uX__nB__uX": (True, "default"),
+        "uP__uF": (False, "element"),
+    }
+    names = {v: k for k, v in ents.items()}
+    got = {names[e]: (a, s) for e, a, s in q(
+        "SELECT entity_id, active, active_source FROM entity_activation_resolved"
+        " WHERE scenario_id = ?", [sid])}
+    check("activation: own / default / propagated / element per the spinedb_api matrix"
+          " (+ group and refinement propagation)",
+          got == want, str({k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}))
+    inact = {names[e]: s for e, s in q(
+        "SELECT entity_id, active_source FROM entity_inactive_in(?)", [sid])}
+    check("activation: entity_inactive_in(scenario) == the inactive rows of"
+          " entity_activation_resolved (one rule)",
+          inact == {k: s for k, (a, s) in want.items() if not a}, str(inact))
+    check("activation: an element-inactive entity is not a propagation seed"
+          " (uC_norow, member of element-inactive uX__uA, stays active)",
+          got.get("uC_norow") == (True, "default"))
+
+    rows = q("SELECT entity, active FROM resolved_value_rows('s')")  # case-insensitive
+    check("resolved_value_rows: only the scenario's active entities, `active` TRUE",
+          sorted(e for e, _ in rows) == sorted(k for k, (a, _) in want.items() if a)
+          and all(a for _, a in rows), str(rows))
+    rows_all = dict(q("SELECT entity, active FROM resolved_value_rows('S',"
+                      " include_inactive := TRUE)"))
+    check("resolved_value_rows(include_inactive := TRUE): every entity, `active` per entity",
+          rows_all == {k: a for k, (a, _) in want.items()}, str(rows_all))
+    check("resolved_value_rows: an unknown scenario yields no row, also with include_inactive",
+          q("SELECT count(*) FROM resolved_value_rows('nope', include_inactive := TRUE)")
+          == [(0,)])
+    # a cleared winner on an inactive entity: absent either way
+    write_scalar(con, c, ents["uA_inact_hi"], u[1], alt["hi"], "cleared", "v_float", None)
+    check("resolved_value_rows: a cleared winner is left out also with include_inactive",
+          q("SELECT count(*) FROM resolved_value_rows('S', include_inactive := TRUE)"
+            " WHERE entity = 'uA_inact_hi'") == [(0,)])
+    n_ids = q("SELECT count(*) FROM scenario_value_resolved WHERE scenario_id = ?", [sid])[0][0]
+    check("scenario_value_resolved keeps every entity's winner (no activation filter)",
+          n_ids == len(want), str(n_ids))
+    # scenario_contents: a model gets no inactive entity and no membership in
+    # an inactive group; include_inactive lists everything (the editor's view)
+    def contents(opt):
+        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
+                        f"{opt}) WHERE entity IN ('uG_group', 'uM_member', 'uM2_own_active',"
+                        " 'uC_norow', 'uX__uA')"), key=str)
+    check("scenario_contents: inactive entities and memberships in inactive groups"
+          " left out by default (uM2 active by its own row, its group uG off)",
+          contents("") == [("uC_norow", None, True), ("uM2_own_active", None, True)],
+          str(contents("")))
+    check("scenario_contents(include_inactive := TRUE): every entity and membership",
+          contents(", include_inactive := TRUE") == sorted(
+              [("uC_norow", "uX__uA", True), ("uG_group", None, False),
+               ("uM2_own_active", "uG_group", True), ("uM_member", "uG_group", False),
+               ("uX__uA", None, False)], key=str),
+          str(contents(", include_inactive := TRUE")))
+    # nested groups: gA > gB_off > mM (gB_off off by its own row, mM active by
+    # its own row) and gA > gC_on > mN. By default membership is flattened only
+    # through active groups: mM is not listed in gA (only path: the off gB).
+    for name in ("gA", "gB_off", "mM", "gC_on", "mN"):
+        ent(name, u)
+    for g, m in (("gA", "gB_off"), ("gB_off", "mM"), ("gA", "gC_on"), ("gC_on", "mN")):
+        con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                    " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents[g], ents[m], c])
+    act("gB_off", "hi", False)
+    act("mM", "lo", True)
+
+    def nested(opt):
+        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
+                        f"{opt}) WHERE entity IN ('gA', 'gB_off', 'mM', 'gC_on', 'mN')"),
+                      key=str)
+    check("scenario_contents: membership flattened only through active groups"
+          " (mM not in gA via the off gB_off; mN in gA via gC_on)",
+          nested("") == sorted([("gA", None, True), ("gC_on", "gA", True), ("mM", None, True),
+                                ("mN", "gA", True), ("mN", "gC_on", True)], key=str),
+          str(nested("")))
+    check("scenario_contents(include_inactive := TRUE): the full flattening (== membership_flat)",
+          nested(", include_inactive := TRUE") == sorted(
+              [("gA", None, True), ("gB_off", "gA", False), ("gC_on", "gA", True),
+               ("mM", "gA", True), ("mM", "gB_off", True), ("mN", "gA", True),
+               ("mN", "gC_on", True)], key=str),
+          str(nested(", include_inactive := TRUE")))
+    # a current membership row whose group entity is closed out: include_inactive
+    # keeps the member's row with NULL group (as before), the default drops it
+    gx = ent("gX_closed", u)
+    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
+                " valid_from_commit) VALUES (?, ?, TRUE, ?)", [gx, ents["mN"], c])
+    c_close = new_commit(con, "close gX")
+    con.execute("UPDATE entity SET valid_to_commit = ? WHERE id = ?", [c_close, gx])
+    n_incl = q("SELECT count(*) FROM scenario_contents('S', include_inactive := TRUE)"
+               " WHERE entity = 'mN'")[0][0]
+    n_def = q("SELECT count(*) FROM scenario_contents('S') WHERE entity = 'mN'")[0][0]
+    check("scenario_contents: a membership in a closed-out group: include_inactive keeps the"
+          " row (NULL group), the default leaves it out", (n_incl, n_def) == (3, 2),
+          f"{n_incl}, {n_def}")
+    # a second scenario without `hi`: uA active again, so its lo value is back
+    s2 = nextval(con, "seq_scenario")
+    con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S2', ?)", [s2, c])
+    con.execute("INSERT INTO scenario_alternative (scenario_id, alternative_id, rank,"
+                " valid_from_commit) VALUES (?, ?, 1, ?)", [s2, alt["lo"], c])
+    check("resolved_value_rows: activation is per scenario (uA_inact_hi active in S2)",
+          q("SELECT count(*) FROM resolved_value_rows('S2') WHERE entity = 'uA_inact_hi'")
+          == [(1,)])
+    # resolved_value_rows called correlated through the caller's `scenario s`
+    # (its aliases are prefixed, so `s.name` is the caller's)
+    per = sum(q(f"SELECT count(*) FROM resolved_value_rows('{n}')")[0][0] for n in ("S", "S2"))
+    lat = q("SELECT count(*) FROM scenario s,"
+            " LATERAL (SELECT * FROM resolved_value_rows(s.name))")[0][0]
+    check("resolved_value_rows(s.name) correlated through `scenario s` is not rebound",
+          lat == per and per > 0, f"{lat} vs {per}")
+    # entity_activation_in(name): the view's rows of that scenario, its columns
+    # in the view's order; case-insensitive; unknown name -> no rows; a
+    # correlated call through the caller's `scenario s` is not rebound
+    for nm, sc in (("s", sid), ("S2", s2)):
+        d = q("SELECT count(*) FROM ((SELECT * FROM entity_activation_in(?) EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved WHERE scenario_id = ?) UNION ALL"
+              " (SELECT * FROM entity_activation_resolved WHERE scenario_id = ? EXCEPT ALL"
+              " SELECT * FROM entity_activation_in(?)))", [nm, sc, sc, nm])[0][0]
+        check(f"entity_activation_in({nm!r}) == entity_activation_resolved of that scenario",
+              d == 0 and q("SELECT count(*) FROM entity_activation_in(?)", [nm])[0][0] > 0,
+              str(d))
+    cols_in = [r[0] for r in q("DESCRIBE SELECT * FROM entity_activation_in('S')")]
+    cols_v = [r[0] for r in q("DESCRIBE SELECT * FROM entity_activation_resolved")]
+    check("entity_activation_in: the view's columns in the view's order",
+          cols_in == cols_v, f"{cols_in} {cols_v}")
+    check("entity_activation_in: an unknown scenario yields no rows",
+          q("SELECT count(*) FROM entity_activation_in('nope')") == [(0,)])
+    lat = q("SELECT count(*) FROM scenario s,"
+            " LATERAL (SELECT * FROM entity_activation_in(s.name))")[0][0]
+    tot = q("SELECT count(*) FROM entity_activation_resolved")[0][0]
+    check("entity_activation_in(s.name) correlated through `scenario s` is not rebound",
+          lat == tot, f"{lat} vs {tot}")
+    # macro hygiene: a caller's correlated `s.id` must not rebind to an alias
+    # inside the activation macros (they are inlined)
+    n_all = q("SELECT count(*) FROM entity_inactive_in(NULL)")[0][0]
+    for sql in ("SELECT count(*) FROM scenario s, LATERAL (SELECT * FROM entity_inactive_in(s.id))",
+                "SELECT count(*) FROM scenario s,"
+                " LATERAL (SELECT * FROM entity_activation_own_in(s.id))",
+                "SELECT count(*) FROM scenario s,"
+                " LATERAL (SELECT * FROM entity_activation_resolved_in(s.id))"):
+        want = {"entity_inactive_in": n_all,
+                "entity_activation_own_in": q("SELECT count(*) FROM entity_activation_own")[0][0],
+                "entity_activation_resolved_in":
+                    q("SELECT count(*) FROM entity_activation_resolved")[0][0]}
+        name = next(k for k in want if k in sql)
+        got_n = q(sql)[0][0]
+        check(f"activation macros: {name}(s.id) correlated through `scenario s`"
+              " is not rebound", got_n == want[name], f"{got_n} vs {want[name]}")
+    # the per-scenario fast path equals the view, per scenario and for NULL
+    for sc in (sid, s2):
+        d = q("SELECT count(*) FROM ((SELECT * FROM entity_activation_resolved_in(?) EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved WHERE scenario_id = ?) UNION ALL"
+              " (SELECT * FROM entity_activation_resolved WHERE scenario_id = ? EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved_in(?)))", [sc, sc, sc, sc])[0][0]
+        check(f"activation: entity_activation_resolved_in({sc}) == the view's rows", d == 0, str(d))
+    # the required-value audit counts an N-D entity with an inactive element as
+    # inactive (uX__uA: own row active, element uA off in S)
+    rq = nextval(con, "seq_parameter_definition")
+    con.execute("INSERT INTO parameter_definition (id, entity_class_id, name, required,"
+                " valid_from_commit) VALUES (?, ?, 'need', TRUE, ?)", [rq, uu[0], c])
+    flagged = sorted(names[e] for (e,) in q(
+        "SELECT entity_id FROM audit_missing_required_value WHERE scenario_id = ?"
+        " AND parameter = 'need'", [sid]))
+    check("audit_missing_required_value: only the scenario's active N-D entities"
+          " (an inactive element exempts uX__uA, uX__uE, uX__uM)",
+          flagged == ["uX__uC"], str(flagged))
+    con.execute("UPDATE parameter_definition SET valid_to_commit = ? WHERE id = ?",
+                [new_commit(con, "drop need"), rq])
+    # scenario_diff (per-scenario activation) == the rev-8 formula over the view
+    old_diff = """
+      SELECT 'activation', e.name, aa.active, ab.active
+      FROM entity_activation_resolved aa
+      JOIN entity_activation_resolved ab ON aa.entity_id = ab.entity_id
+      JOIN entity e ON e.id = aa.entity_id AND e.valid_to_commit IS NULL
+      WHERE aa.scenario_id = ? AND ab.scenario_id = ? AND aa.active <> ab.active"""
+    for a_name, a_id, b_name, b_id in (("S", sid, "S2", s2), ("S2", s2, "S", sid)):
+        new = sorted(q("SELECT kind, entity_name, active_a, active_b FROM"
+                       f" scenario_diff('{a_name}', '{b_name}') WHERE kind = 'activation'"))
+        ref = sorted(q(old_diff, [a_id, b_id]))
+        check(f"scenario_diff({a_name}, {b_name}) activation rows == the view-based formula",
+              new == ref and len(new) > 0, f"{new} vs {ref}")
+    con.close()
+
+
 def horizon_and_binding_checks(workdir):
     """History-free extract support, on scratch databases of their own (so
     the main flow's single erasure marker and final sweep stay as they are):
@@ -860,11 +1160,18 @@ def main():
     n = one("SELECT count(*) FROM read_parameter('node', 'inflow_forecast')")[0]
     check("rank-3 stochastics: 2 entities x 576 cells", n == 1152, f"n={n}")
 
+    # node_a is inactive in s1 (its group `west` is off in `high`, propagated):
+    # resolved_value_rows leaves its values out unless include_inactive.
     r = {(e, s): v for e, s, v in allrows(
-        "SELECT entity, alternative, v_float FROM resolved_value_rows('s1')"
-        " WHERE parameter = 'demand'")}
+        "SELECT entity, alternative, v_float FROM resolved_value_rows('s1',"
+        " include_inactive := TRUE) WHERE parameter = 'demand'")}
     check("scenario resolution s1: high (rank 2) wins for node_a",
           r.get(("node_a", "high")) == 20.0 and ("node_a", "Base") not in r, str(r))
+    r_def = {(e, s): v for e, s, v in allrows(
+        "SELECT entity, alternative, v_float FROM resolved_value_rows('s1')"
+        " WHERE parameter = 'demand'")}
+    check("scenario resolution s1: inactive node_a's demand is left out by default",
+          r_def == {("node_b", "Base"): 5.0}, str(r_def))
     check("scenario resolution s1: Base survives where high is silent (node_b)",
           r.get(("node_b", "Base")) == 5.0, str(r))
     r0 = one("SELECT v_float FROM resolved_value_rows('s0')"
@@ -894,10 +1201,12 @@ def main():
         "SELECT entity_id, active FROM entity_activation_resolved WHERE scenario_id = ?", s0)}
     check("membership pass 2: everything active in s0", all(act0.values()))
 
-    sc = allrows("SELECT entity, active, in_group FROM scenario_contents('s1')"
-                 " WHERE entity = 'node_a'")
-    check("scenario_contents: node_a shown in west, inactive",
+    sc = allrows("SELECT entity, active, in_group FROM scenario_contents('s1',"
+                 " include_inactive := TRUE) WHERE entity = 'node_a'")
+    check("scenario_contents(include_inactive): node_a shown in west, inactive",
           sc == [("node_a", False, "west")], str(sc))
+    sc = allrows("SELECT entity FROM scenario_contents('s1') WHERE entity = 'node_a'")
+    check("scenario_contents: inactive node_a is left out by default", sc == [], str(sc))
     diff = {(k, g, e): (ia, ib, aa, ab) for k, g, e, ia, ib, aa, ab in allrows(
         "SELECT * FROM scenario_diff('s1', 's0')")}
     check("scenario_diff: membership delta (west, node_b)",
@@ -1993,8 +2302,9 @@ def main():
           rp_cols[24:] == ["v_float", "v_int", "v_bool", "v_str", "v_datetime", "v_dur_months",
                            "v_dur_micros", "idx1_end_ts", "idx2_end_ts", "idx3_end_ts",
                            "idx4_end_ts"]
-          and rv_cols[-12:] == [f"idx{i}_{k}" for k in ("ordinal", "coord", "end_ts")
-                                for i in range(1, 5)]
+          and rv_cols[-13:-1] == [f"idx{i}_{k}" for k in ("ordinal", "coord", "end_ts")
+                                  for i in range(1, 5)]
+          and rv_cols[-1] == "active"
           and rv_cols[:27][-1] == "v_dur_micros", f"{rp_cols} {rv_cols}")
     resolved_ok = one("""
         WITH r AS (SELECT * FROM resolved_value_rows(
@@ -2322,6 +2632,7 @@ def main():
 
     contract_gate_checks(gen_schema)
     horizon_and_binding_checks(workdir)
+    activation_checks(workdir)
 
     n_fail = RESULTS.count(False)
     print(f"\n{len(RESULTS)} checks, {n_fail} failures")

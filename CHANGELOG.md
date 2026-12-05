@@ -15,7 +15,7 @@ The first public release, for test users.
 |---|---|
 | Package (the Rust crates, the `nodal-db` CLI, the `nodal-db` Python package) | 0.1.0 |
 | Schema version (the table layout of the files it writes) | 8 |
-| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.8 (`contract_major` 1, `revision` 8) |
+| Read-surface contract (`SELECT * FROM nodal_read_surface()`) | 1.9 (`contract_major` 1, `revision` 9) |
 | Bulk import format (`nodal:format_version`) | 1.0 |
 
 See [Versions and compatibility](https://nodal-tools.github.io/nodal-db/versions/).
@@ -66,6 +66,27 @@ major changes.
   under `covered_writes="delete_wins"`. The Spine importer imports a null value (and
   a map whose entries are all null) as a cleared value, and leaves a
   single null map entry out with a counted report line.
+- **Entity activation in scenario resolution**: an entity is active in a
+  scenario by its own activation row of the highest-ranked alternative,
+  else by deactivation propagated from a group or a coarse entity of a
+  refinement link, else by its class's `active_by_default`; an N-D entity
+  with an inactive element (transitively through nested N-D elements) is
+  inactive whatever its own row says (`entity_activation_resolved`, or
+  `entity_activation_in(scenario)` for one scenario,
+  `active_source = 'element'`), as in spinedb_api's scenario filter.
+  `resolved_value_rows(scenario)` leaves out the values of entities
+  inactive in the scenario; `include_inactive := TRUE` keeps them, and its
+  trailing `active` column says which. The id-level views
+  (`scenario_value_resolved`, …) list every entity: join
+  `entity_activation_resolved` for activity. `scenario_contents(scenario)`
+  likewise lists only active entities and memberships in active groups
+  unless `include_inactive := TRUE`. A file made by an earlier
+  build keeps its older views until a write with this build or
+  `nodal-db maintain refresh-views FILE` (Python
+  `db.refresh_read_surface()`) refreshes them; until then a plain query
+  of `resolved_value_rows` returns the older, unfiltered rows (the
+  core's own reads warn; a query using `include_inactive` is retried
+  through this build's views).
 - **Declared defaults**: a parameter's `default_value` is a declared
   fallback the store never applies; `parameter_default_rows` (Python
   `db.parameter_defaults()`) lists the scalar defaults by name.

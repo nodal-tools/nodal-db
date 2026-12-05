@@ -82,14 +82,19 @@ From `schema/090_views_resolution.sql`.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `deact_edge` | view | Deactivation edges for the pass-2 fixpoint |
+| `entity_activation_in(scenario_name)` | macro | Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows) |
 | `entity_activation_own` | view | — |
-| `entity_activation_resolved` | view | Membership resolution, pass 2 |
+| `entity_activation_own_in(sid)` | macro | Own activation rows |
+| `entity_activation_resolved` | view | Activation per (current scenario, current entity), from the one rule (entity_inactive_in) |
+| `entity_activation_resolved_in(sid)` | macro | Activation per (current scenario, current entity), in entity_activation_resolved's columns, from the one rule (entity_inactive_in) |
+| `entity_element_closure` | view | Every (N-D entity, element) pair, transitively through nested N-D elements (an element may itself be an N-D entity) |
+| `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only) |
 | `membership_resolved` | view | Membership resolution, pass 1 |
 | `realizes_edge` | view | Refinement edges |
-| `resolved_value_rows(scenario_name)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
-| `scenario_contents(scenario_name)` | macro | Resolved-scenario-contents |
+| `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
+| `scenario_contents(scenario_name, include_inactive)` | macro | Resolved-scenario-contents |
 | `scenario_diff(scenario_a, scenario_b)` | macro | Scenario-diff |
 | `scenario_value_candidate` | view | Pre-collapse state |
 | `scenario_value_conflict` | view | Conflicts |

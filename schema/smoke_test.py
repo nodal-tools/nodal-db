@@ -443,6 +443,13 @@ def activation_checks(workdir):
     check("resolved_value_rows: activation is per scenario (uA_inact_hi active in S2)",
           q("SELECT count(*) FROM resolved_value_rows('S2') WHERE entity = 'uA_inact_hi'")
           == [(1,)])
+    # resolved_value_rows called correlated through the caller's `scenario s`
+    # (its aliases are prefixed, so `s.name` is the caller's)
+    per = sum(q(f"SELECT count(*) FROM resolved_value_rows('{n}')")[0][0] for n in ("S", "S2"))
+    lat = q("SELECT count(*) FROM scenario s,"
+            " LATERAL (SELECT * FROM resolved_value_rows(s.name))")[0][0]
+    check("resolved_value_rows(s.name) correlated through `scenario s` is not rebound",
+          lat == per and per > 0, f"{lat} vs {per}")
     # macro hygiene: a caller's correlated `s.id` must not rebind to an alias
     # inside the activation macros (they are inlined)
     n_all = q("SELECT count(*) FROM entity_inactive_in(NULL)")[0][0]

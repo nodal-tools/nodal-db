@@ -1099,9 +1099,10 @@ where
 }
 
 /// [`with_read`] for a re-runnable closure: when `f` fails on a missing view
-/// or macro of a stale file, the full set of this build's surface objects
-/// is installed as temporary copies and `f` runs once more (Python
-/// `db.query`). Never overlays a connection that `f` attached another
+/// or macro (or a macro parameter) of a stale file, the full set of this
+/// build's surface objects is installed as temporary copies and `f` runs
+/// once more (Python `db.query`); an error of that second run is returned
+/// as the engine's own, not as `ReadSurfaceStale`. Never overlays a connection that `f` attached another
 /// database to: the error is returned instead.
 pub fn with_read_retrying<T, F>(db_path: &Path, f: F) -> Result<T, DbError>
 where
@@ -1140,7 +1141,10 @@ where
                 if install_overlay(conn, None).is_err() {
                     return Err(map_read_error(e, &state));
                 }
-                f(conn).map_err(|e| map_read_error(e, &state))
+                // The retry runs on this build's objects: staleness no longer
+                // explains an error now, so it is returned as the engine's
+                // own (a wrong name or argument of the caller's).
+                f(conn)
             }
             r => r.map_err(|e| map_read_error(e, &state)),
         }

@@ -363,38 +363,40 @@ WHERE _ear_s.valid_to_commit IS NULL;
 -- would mean every scenario). Cleared and inactive are independent.
 -- The ordinal, coordinate and period-end columns are appended after the
 -- value columns (read_surface_contract_PLAN A-D3), and `active` after them,
--- so the order of the earlier columns is unchanged.
+-- so the order of the earlier columns is unchanged. Aliases are prefixed
+-- `_rvr_` so a caller's correlated argument (`resolved_value_rows(s.name)`
+-- over its own `scenario s`) cannot rebind to an alias inside.
 -- @surface: stable
 CREATE MACRO resolved_value_rows(scenario_name, include_inactive := FALSE) AS TABLE
-WITH inactive AS (
+WITH _rvr_inactive AS (
   SELECT _rvr_i.entity_id FROM entity_inactive_in(
     coalesce((SELECT _rvr_s.id FROM scenario _rvr_s
               WHERE _rvr_s.valid_to_commit IS NULL
                 AND lower(_rvr_s.name) = lower(scenario_name)), -1)) _rvr_i
 )
 SELECT * FROM (
-SELECT s.name AS scenario, e.name AS entity, ec.name AS entity_class,
-       pd.name AS parameter, al.name AS alternative, r.rank, vr.tier, vr.value_kind,
-       vr.idx1_text, vr.idx2_text, vr.idx3_text, vr.idx4_text,
-       vr.idx1_ts, vr.idx2_ts, vr.idx3_ts, vr.idx4_ts,
-       vr.idx1_num, vr.idx2_num, vr.idx3_num, vr.idx4_num,
-       vr.v_float, vr.v_int, vr.v_bool, vr.v_str, vr.v_datetime,
-       vr.v_dur_months, vr.v_dur_micros,
-       vr.idx1_ordinal, vr.idx2_ordinal, vr.idx3_ordinal, vr.idx4_ordinal,
-       vr.idx1_coord, vr.idx2_coord, vr.idx3_coord, vr.idx4_coord,
-       vr.idx1_end_ts, vr.idx2_end_ts, vr.idx3_end_ts, vr.idx4_end_ts,
-       r.entity_id NOT IN (SELECT entity_id FROM inactive) AS active
-FROM scenario_value_resolved r
-JOIN scenario s ON s.id = r.scenario_id AND s.valid_to_commit IS NULL
-JOIN value_rows vr ON vr.entity_id = r.entity_id
-                  AND vr.parameter_definition_id = r.parameter_definition_id
-                  AND vr.alternative_id = r.alternative_id
-JOIN entity e ON e.id = r.entity_id AND e.valid_to_commit IS NULL
-JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-JOIN parameter_definition pd ON pd.id = r.parameter_definition_id AND pd.valid_to_commit IS NULL
-JOIN alternative al ON al.id = r.alternative_id AND al.valid_to_commit IS NULL
-WHERE lower(s.name) = lower(scenario_name) AND NOT r.cleared
-) WHERE include_inactive OR active;
+SELECT _rvr_s.name AS scenario, _rvr_e.name AS entity, _rvr_ec.name AS entity_class,
+       _rvr_pd.name AS parameter, _rvr_al.name AS alternative, _rvr_r.rank, _rvr_vr.tier, _rvr_vr.value_kind,
+       _rvr_vr.idx1_text, _rvr_vr.idx2_text, _rvr_vr.idx3_text, _rvr_vr.idx4_text,
+       _rvr_vr.idx1_ts, _rvr_vr.idx2_ts, _rvr_vr.idx3_ts, _rvr_vr.idx4_ts,
+       _rvr_vr.idx1_num, _rvr_vr.idx2_num, _rvr_vr.idx3_num, _rvr_vr.idx4_num,
+       _rvr_vr.v_float, _rvr_vr.v_int, _rvr_vr.v_bool, _rvr_vr.v_str, _rvr_vr.v_datetime,
+       _rvr_vr.v_dur_months, _rvr_vr.v_dur_micros,
+       _rvr_vr.idx1_ordinal, _rvr_vr.idx2_ordinal, _rvr_vr.idx3_ordinal, _rvr_vr.idx4_ordinal,
+       _rvr_vr.idx1_coord, _rvr_vr.idx2_coord, _rvr_vr.idx3_coord, _rvr_vr.idx4_coord,
+       _rvr_vr.idx1_end_ts, _rvr_vr.idx2_end_ts, _rvr_vr.idx3_end_ts, _rvr_vr.idx4_end_ts,
+       _rvr_r.entity_id NOT IN (SELECT _rvr_x.entity_id FROM _rvr_inactive _rvr_x) AS active
+FROM scenario_value_resolved _rvr_r
+JOIN scenario _rvr_s ON _rvr_s.id = _rvr_r.scenario_id AND _rvr_s.valid_to_commit IS NULL
+JOIN value_rows _rvr_vr ON _rvr_vr.entity_id = _rvr_r.entity_id
+                  AND _rvr_vr.parameter_definition_id = _rvr_r.parameter_definition_id
+                  AND _rvr_vr.alternative_id = _rvr_r.alternative_id
+JOIN entity _rvr_e ON _rvr_e.id = _rvr_r.entity_id AND _rvr_e.valid_to_commit IS NULL
+JOIN entity_class _rvr_ec ON _rvr_ec.id = _rvr_e.entity_class_id AND _rvr_ec.valid_to_commit IS NULL
+JOIN parameter_definition _rvr_pd ON _rvr_pd.id = _rvr_r.parameter_definition_id AND _rvr_pd.valid_to_commit IS NULL
+JOIN alternative _rvr_al ON _rvr_al.id = _rvr_r.alternative_id AND _rvr_al.valid_to_commit IS NULL
+WHERE lower(_rvr_s.name) = lower(scenario_name) AND NOT _rvr_r.cleared
+) _rvr_q WHERE include_inactive OR _rvr_q.active;
 
 -- ---------------------------------------------------------------------------
 -- The two binding views of Decision 3 ("they are what makes

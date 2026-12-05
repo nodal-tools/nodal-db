@@ -14,7 +14,8 @@
 //! - reads of a stale file: the core's named reads overlay their closure and
 //!   return what they return after a refresh, generic reads use the file's
 //!   surface and map a missing object to `ReadSurfaceStale` (or retry with
-//!   the full overlay), nothing is written, one notice per file;
+//!   the full overlay, after which an error is the engine's own), nothing
+//!   is written, one notice per file;
 //! - extract of a stale (even tampered) source keeps its full self-check;
 //!   compaction of a newer file warns.
 
@@ -810,6 +811,16 @@ fn stale_reads_overlay_and_match_the_refreshed_file() {
     })
     .unwrap();
     assert_eq!(a, b);
+    // an error that survives the retry (on this build's objects) is the
+    // caller's, not staleness: the plain engine error, not ReadSurfaceStale
+    for bad in [
+        "SELECT count(*) FROM resolved_value_rows('s1', no_such_option := TRUE)",
+        "SELECT count(*) FROM no_such_view",
+    ] {
+        let e = with_read_retrying(&db, |c| Ok(c.query_row(bad, [], |r| r.get::<_, i64>(0))?))
+            .unwrap_err();
+        assert!(matches!(e, DbError::Duckdb(_)), "{bad}: {e:?}");
+    }
     // a current file's missing object stays the plain engine error
     let e = with_read(&refreshed, |c| {
         Ok(c.query_row("SELECT * FROM no_such_view", [], |r| r.get::<_, i64>(0))?)

@@ -75,6 +75,19 @@ View. Change-detection cookie (#2252).
     | --- | --- | --- |
     | 1 | `version` | `BIGINT` |
 
+#### `entity_activation_in(scenario_name)`
+
+Table macro. Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows).
+
+??? info "Columns of entity_activation_in (4)"
+
+    | # | Column | Type |
+    | --- | --- | --- |
+    | 1 | `scenario_id` | `BIGINT` |
+    | 2 | `entity_id` | `BIGINT` |
+    | 3 | `active` | `BOOLEAN` |
+    | 4 | `active_source` | `VARCHAR` |
+
 #### `entity_activation_resolved`
 
 View. Activation per (current scenario, current entity), from the one rule (entity_inactive_in).

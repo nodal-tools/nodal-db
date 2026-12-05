@@ -356,6 +356,10 @@ mirror	display_mode_current	view		3	description	VARCHAR
 mirror	display_mode_current	view		4	valid_from_commit	BIGINT
 mirror	display_mode_current	view		5	valid_to_commit	BIGINT
 mirror	display_mode_current	view		6	version	INTEGER
+stable	entity_activation_in	table_macro	scenario_name	1	scenario_id	BIGINT
+stable	entity_activation_in	table_macro	scenario_name	2	entity_id	BIGINT
+stable	entity_activation_in	table_macro	scenario_name	3	active	BOOLEAN
+stable	entity_activation_in	table_macro	scenario_name	4	active_source	VARCHAR
 stable	entity_activation_resolved	view		1	scenario_id	BIGINT
 stable	entity_activation_resolved	view		2	entity_id	BIGINT
 stable	entity_activation_resolved	view		3	active	BOOLEAN

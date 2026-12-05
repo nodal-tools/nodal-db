@@ -1304,6 +1304,7 @@ Commonly used parts of the read surface:
 | `resolved_value_rows(scenario)` | the winning value per (entity, parameter) in a scenario; nothing for a cleared winner or an entity inactive in the scenario (`include_inactive := TRUE` keeps inactive entities) |
 | `scenario_value_resolved` | the winner per (scenario, entity, parameter) by id, with `cleared`, for every entity (join `entity_activation_resolved` for activity) |
 | `entity_activation_resolved` | every entity's activation per scenario, with its reason (`active_source`) |
+| `entity_activation_in(scenario)` | the same for one scenario, by name (faster than filtering the view) |
 | `parameter_default_rows` | the declared scalar defaults by name (never applied by nodal-db) |
 | `scenario_value_conflict` | values that compete within a scenario, before resolution |
 | `scenario_contents(scenario)` | the entities active in a scenario and their memberships in active groups, nested groups flattened through active groups only (`include_inactive := TRUE`: every entity and membership, with activation) |

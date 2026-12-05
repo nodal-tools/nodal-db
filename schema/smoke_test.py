@@ -505,6 +505,28 @@ def activation_checks(workdir):
             " LATERAL (SELECT * FROM resolved_value_rows(s.name))")[0][0]
     check("resolved_value_rows(s.name) correlated through `scenario s` is not rebound",
           lat == per and per > 0, f"{lat} vs {per}")
+    # entity_activation_in(name): the view's rows of that scenario, its columns
+    # in the view's order; case-insensitive; unknown name -> no rows; a
+    # correlated call through the caller's `scenario s` is not rebound
+    for nm, sc in (("s", sid), ("S2", s2)):
+        d = q("SELECT count(*) FROM ((SELECT * FROM entity_activation_in(?) EXCEPT ALL"
+              " SELECT * FROM entity_activation_resolved WHERE scenario_id = ?) UNION ALL"
+              " (SELECT * FROM entity_activation_resolved WHERE scenario_id = ? EXCEPT ALL"
+              " SELECT * FROM entity_activation_in(?)))", [nm, sc, sc, nm])[0][0]
+        check(f"entity_activation_in({nm!r}) == entity_activation_resolved of that scenario",
+              d == 0 and q("SELECT count(*) FROM entity_activation_in(?)", [nm])[0][0] > 0,
+              str(d))
+    cols_in = [r[0] for r in q("DESCRIBE SELECT * FROM entity_activation_in('S')")]
+    cols_v = [r[0] for r in q("DESCRIBE SELECT * FROM entity_activation_resolved")]
+    check("entity_activation_in: the view's columns in the view's order",
+          cols_in == cols_v, f"{cols_in} {cols_v}")
+    check("entity_activation_in: an unknown scenario yields no rows",
+          q("SELECT count(*) FROM entity_activation_in('nope')") == [(0,)])
+    lat = q("SELECT count(*) FROM scenario s,"
+            " LATERAL (SELECT * FROM entity_activation_in(s.name))")[0][0]
+    tot = q("SELECT count(*) FROM entity_activation_resolved")[0][0]
+    check("entity_activation_in(s.name) correlated through `scenario s` is not rebound",
+          lat == tot, f"{lat} vs {tot}")
     # macro hygiene: a caller's correlated `s.id` must not rebind to an alias
     # inside the activation macros (they are inlined)
     n_all = q("SELECT count(*) FROM entity_inactive_in(NULL)")[0][0]

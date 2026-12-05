@@ -466,6 +466,7 @@ DUMMY_ARGS: dict[str, str] = {
     "read_value": "'c', 'p', 'e'",
     "entity_class_display": "'m'",
     "resolved_value_rows": "'s'",
+    "entity_activation_in": "'s'",
     "scenario_contents": "'s'",
     "scenario_diff": "'a', 'b'",
     "nodal_read_surface": "",

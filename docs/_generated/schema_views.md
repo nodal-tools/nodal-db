@@ -82,6 +82,7 @@ From `schema/090_views_resolution.sql`.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `deact_edge` | view | Deactivation edges for the pass-2 fixpoint |
+| `entity_activation_in(scenario_name)` | macro | Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows) |
 | `entity_activation_own` | view | — |
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
 | `entity_activation_resolved` | view | Activation per (current scenario, current entity), from the one rule (entity_inactive_in) |

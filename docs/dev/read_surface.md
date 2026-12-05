@@ -100,7 +100,7 @@ other names, for example a prefix of your tool's.
 | Everything current, by ids | `value_rows` (rendered) or `value_cells` (positions only) | For bulk export, not for point reads. |
 | One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row, nor has an entity inactive in the scenario (`include_inactive := TRUE` keeps those; see [Activation](#activation)). |
 | One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. It lists inactive entities too: join `entity_activation_resolved` on (`scenario_id`, `entity_id`). |
-| Which entities are active in a scenario, and why | `entity_activation_resolved` (`active`, `active_source`) | |
+| Which entities are active in a scenario, and why | `entity_activation_in(scenario)` | It computes that one scenario; `entity_activation_resolved` (every scenario, same columns) costs that much only when filtered by a constant `scenario_id`. |
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
@@ -195,6 +195,8 @@ the declared default") and a cleared winner as no value.
 
 An entity is **active** or **inactive** in each scenario.
 `entity_activation_resolved` lists every (scenario, entity) with `active`
+(`entity_activation_in(scenario)`: the same columns for one scenario, by
+name; an unknown name gives no rows)
 and the reason, `active_source`:
 
 | `active_source` | Meaning |

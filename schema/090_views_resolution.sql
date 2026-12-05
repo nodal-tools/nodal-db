@@ -350,6 +350,20 @@ FROM scenario _ear_s,
      LATERAL entity_activation_resolved_in(_ear_s.id) _ear_a
 WHERE _ear_s.valid_to_commit IS NULL;
 
+-- Activation in ONE scenario, by name (case-insensitive, like
+-- resolved_value_rows): entity_activation_resolved's columns, in its order,
+-- computed for that scenario only (the fast path for a single scenario;
+-- the view computes every scenario unless filtered by a constant
+-- scenario_id). An unknown name yields no rows. Aliases are prefixed
+-- `_eai_` so a caller's correlated argument cannot rebind.
+-- @surface: stable
+CREATE MACRO entity_activation_in(scenario_name) AS TABLE
+SELECT _eai_a.scenario_id, _eai_a.entity_id, _eai_a.active, _eai_a.active_source
+FROM entity_activation_resolved_in(coalesce(
+       (SELECT _eai_s.id FROM scenario _eai_s
+        WHERE _eai_s.valid_to_commit IS NULL
+          AND lower(_eai_s.name) = lower(scenario_name)), -1)) _eai_a;
+
 -- resolved long-shape read for one scenario (macro because views take no
 -- parameters; joins the collapsed winner back to the canonical rows).
 -- A cleared winner yields NO row: the scenario has no value for that entity

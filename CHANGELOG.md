@@ -71,7 +71,8 @@ major changes.
   else by deactivation propagated from a group or a coarse entity of a
   refinement link, else by its class's `active_by_default`; an N-D entity
   with an inactive element (transitively through nested N-D elements) is
-  inactive whatever its own row says (`entity_activation_resolved`,
+  inactive whatever its own row says (`entity_activation_resolved`, or
+  `entity_activation_in(scenario)` for one scenario,
   `active_source = 'element'`), as in spinedb_api's scenario filter.
   `resolved_value_rows(scenario)` leaves out the values of entities
   inactive in the scenario; `include_inactive := TRUE` keeps them, and its

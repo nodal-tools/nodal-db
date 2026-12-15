@@ -4,7 +4,7 @@
 //!
 //! **The verbs**: [`ensure_alternative`], [`set_scenario_alternatives`],
 //! [`set_entity_activation`], [`set_class_active_by_default`],
-//! [`set_class_refinement`], [`ensure_class`],
+//! [`set_class_refinement`], [`set_class_group`], [`ensure_class`],
 //! [`ensure_parameter`], [`ensure_entity`],
 //! [`stamp_template_identity`].
 //!
@@ -333,8 +333,17 @@ pub fn set_class_active_by_default(
 /// without spaces (`[12,40]`); absent when there are none.
 pub const REFINEMENT_CLASSES_KEY: &str = "refinement_classes";
 
-/// Parse the stored [`REFINEMENT_CLASSES_KEY`] value (ids that do not parse
-/// are skipped, as the view's `TRY_CAST` skips them).
+/// The core property that lists the group classes (read by the
+/// `group_classes` view): a JSON array of `entity_class` ids in the form of
+/// [`REFINEMENT_CLASSES_KEY`]; absent when there are none. In the reserved
+/// `nodal:` namespace, because the bare core keys are the closed list of
+/// 0.1.0 (`property::CORE_KEYS`).
+pub const GROUP_CLASSES_KEY: &str = "nodal:group_classes";
+
+type ClassIds = std::collections::BTreeSet<i64>;
+
+/// Parse a stored class-id list (ids that do not parse are skipped, as the
+/// views' `TRY_CAST` skips them).
 fn parse_class_ids(value: &str) -> Vec<i64> {
     value
         .trim()
@@ -345,47 +354,67 @@ fn parse_class_ids(value: &str) -> Vec<i64> {
         .collect()
 }
 
-/// The canonical stored form of a refinement-class id set.
-fn format_class_ids(ids: &std::collections::BTreeSet<i64>) -> String {
+/// The canonical stored form of a class-id set.
+fn format_class_ids(ids: &ClassIds) -> String {
     let parts: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
     format!("[{}]", parts.join(","))
 }
 
-/// The current refinement classes, by id.
-fn refinement_class_ids(conn: &Connection) -> Result<std::collections::BTreeSet<i64>, DbError> {
-    Ok(property::read(conn, REFINEMENT_CLASSES_KEY)?
+/// The class ids the class-id registry property `key` lists.
+fn registry_ids(conn: &Connection, key: &str) -> Result<ClassIds, DbError> {
+    Ok(property::read(conn, key)?
         .map(|v| parse_class_ids(&v).into_iter().collect())
         .unwrap_or_default())
 }
 
-/// Drop the ids of closed classes from [`REFINEMENT_CLASSES_KEY`] at commit
-/// `c`, in the commit that closed them (object deletes, purges, the
-/// template's `drop_class`): the list names current classes only, so a
-/// deleted class leaves no trace a reader could mistake for a live one. A
-/// no-op when nothing changes.
-pub(crate) fn prune_refinement_classes(conn: &Connection, c: i64) -> Result<(), DbError> {
-    let ids = refinement_class_ids(conn)?;
+/// Store `ids` under the class-id registry `key` at commit `c`; an empty
+/// set clears the key.
+fn store_registry(conn: &Connection, c: i64, key: &str, ids: &ClassIds) -> Result<(), DbError> {
     if ids.is_empty() {
-        return Ok(());
+        property::clear_core(conn, c, key)
+    } else {
+        property::set_core(conn, c, key, &format_class_ids(ids))
     }
-    let mut live = std::collections::BTreeSet::new();
-    for id in &ids {
-        let n: i64 = conn.query_row(
-            "SELECT count(*) FROM entity_class WHERE id = ? AND valid_to_commit IS NULL",
-            params![id],
-            |r| r.get(0),
-        )?;
-        if n > 0 {
-            live.insert(*id);
+}
+
+/// The current refinement classes, by id.
+fn refinement_class_ids(conn: &Connection) -> Result<ClassIds, DbError> {
+    registry_ids(conn, REFINEMENT_CLASSES_KEY)
+}
+
+/// The current group classes, by id ([`GROUP_CLASSES_KEY`]).
+pub(crate) fn group_class_ids(conn: &Connection) -> Result<ClassIds, DbError> {
+    registry_ids(conn, GROUP_CLASSES_KEY)
+}
+
+/// Drop the ids of closed classes from the class registries
+/// ([`REFINEMENT_CLASSES_KEY`], [`GROUP_CLASSES_KEY`]) at commit `c`, in
+/// the commit that closed them (object deletes, purges, the template's
+/// `drop_class`): the lists name current classes only, so a deleted class
+/// leaves no trace a reader could mistake for a live one. A no-op when
+/// nothing changes.
+pub(crate) fn prune_class_registries(conn: &Connection, c: i64) -> Result<(), DbError> {
+    for key in [REFINEMENT_CLASSES_KEY, GROUP_CLASSES_KEY] {
+        let ids = registry_ids(conn, key)?;
+        if ids.is_empty() {
+            continue;
+        }
+        let mut live = ClassIds::new();
+        for id in &ids {
+            let n: i64 = conn.query_row(
+                "SELECT count(*) FROM entity_class WHERE id = ? AND valid_to_commit IS NULL",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if n > 0 {
+                live.insert(*id);
+            }
+        }
+        if live != ids {
+            store_registry(conn, c, key, &live)?;
         }
     }
-    if live == ids {
-        Ok(())
-    } else if live.is_empty() {
-        property::clear_core(conn, c, REFINEMENT_CLASSES_KEY)
-    } else {
-        property::set_core(conn, c, REFINEMENT_CLASSES_KEY, &format_class_ids(&live))
-    }
+    Ok(())
 }
 
 /// Mark (or with `refinement = false`, unmark) `class` as a refinement
@@ -446,11 +475,153 @@ pub fn set_class_refinement(
         if !changed {
             return Ok(()); // raced into the desired state
         }
-        if ids.is_empty() {
-            property::clear_core(conn, c, REFINEMENT_CLASSES_KEY)
-        } else {
-            property::set_core(conn, c, REFINEMENT_CLASSES_KEY, &format_class_ids(&ids))
+        store_registry(conn, c, REFINEMENT_CLASSES_KEY, &ids)
+    })
+}
+
+/// The number of current membership rows (base or alternative-scoped,
+/// included or excluded) whose group entity is a current entity of class
+/// `cid`.
+pub(crate) fn class_live_memberships(conn: &Connection, cid: i64) -> Result<i64, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM membership m \
+         JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL \
+         WHERE m.valid_to_commit IS NULL AND e.entity_class_id = ?",
+        params![cid],
+        |r| r.get(0),
+    )?)
+}
+
+/// Refuse a new membership row whose group entity `group_entity_id` is not
+/// of a group class ([`GROUP_CLASSES_KEY`]), unless `allow_non_group_class`.
+/// Called by the one `membership` INSERT site
+/// (`template::reconcile::insert_membership_row`), so every writer of
+/// membership rows is gated.
+pub(crate) fn check_group_class(
+    conn: &Connection,
+    group_entity_id: i64,
+    allow_non_group_class: bool,
+) -> Result<(), DbError> {
+    if allow_non_group_class {
+        return Ok(());
+    }
+    let (cid, class, entity): (i64, String, String) = conn.query_row(
+        "SELECT e.entity_class_id, ec.name, e.name FROM entity e \
+         JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL \
+         WHERE e.id = ? AND e.valid_to_commit IS NULL",
+        params![group_entity_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if group_class_ids(conn)?.contains(&cid) {
+        return Ok(());
+    }
+    Err(DbError::Api(format!(
+        "set_membership: group {entity:?} is of class {class:?}, which is not a group \
+         class; register the class first (set_class_group), or set \
+         allow_non_group_class on the membership write"
+    )))
+}
+
+/// Mark (`group = true`) or unmark class id `cid` (named `class` in
+/// messages) as a group class at commit `c`: the one writer of
+/// [`GROUP_CLASSES_KEY`] besides the prune, shared by [`set_class_group`]
+/// and the template reconcile. Checks the 0-D rule on marking and refuses
+/// unmarking a class with live membership unless `allow_non_group_class`.
+/// Returns whether the registry changed.
+pub(crate) fn apply_set_class_group(
+    conn: &Connection,
+    c: i64,
+    cid: i64,
+    class: &str,
+    group: bool,
+    allow_non_group_class: bool,
+) -> Result<bool, DbError> {
+    if group {
+        check_group_class_shape(conn, cid, class)?;
+    }
+    let mut ids = group_class_ids(conn)?;
+    let changed = if group {
+        ids.insert(cid)
+    } else {
+        ids.remove(&cid)
+    };
+    if !changed {
+        return Ok(false);
+    }
+    if !group && !allow_non_group_class {
+        let n = class_live_memberships(conn, cid)?;
+        if n > 0 {
+            return Err(DbError::Api(format!(
+                "set_class_group: class {class:?} has {n} current membership row(s) with a \
+                 group of the class; close them first (set_membership with included = \
+                 None, or purge memberships), or set allow_non_group_class to keep them as \
+                 membership outside a group class"
+            )));
         }
+    }
+    store_registry(conn, c, GROUP_CLASSES_KEY, &ids)?;
+    Ok(true)
+}
+
+/// Only a 0-D class can be a group class.
+fn check_group_class_shape(conn: &Connection, cid: i64, class: &str) -> Result<(), DbError> {
+    let dims: i64 = conn.query_row(
+        "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
+        params![cid],
+        |r| r.get(0),
+    )?;
+    if dims != 0 {
+        return Err(DbError::Api(format!(
+            "set_class_group: class {class:?} has {dims} dimension(s); only a 0-D class can \
+             be a group class"
+        )));
+    }
+    Ok(())
+}
+
+/// Mark (or with `group = false`, unmark) `class` as a group class: a class
+/// whose entities are groups (they have members, through `membership`).
+/// Membership is written only with a group of a group class (any other
+/// membership write is refused unless it sets `allow_non_group_class`), and
+/// the stable `group_classes` view lists them, so a client knows where to
+/// offer membership editing and can show an empty group as a group.
+///
+/// Only a 0-D class can be a group class. Unmarking a class that has live
+/// membership (current membership rows whose group is of the class) is
+/// refused unless `allow_non_group_class`: the membership then stays, and
+/// `audit_membership_non_group_class` reports it. The marker is the core
+/// property [`GROUP_CLASSES_KEY`], keyed by class id, so it follows renames
+/// and is pruned when the class is deleted; it is independent of the
+/// refinement marker. Idempotent: no change burns no commit.
+pub fn set_class_group(
+    db: &Path,
+    class: &str,
+    group: bool,
+    allow_non_group_class: bool,
+    user: &str,
+) -> Result<(), DbError> {
+    // Names in NFC (the text rule, `text.rs`).
+    let class = &*nfc(class);
+    require_user(user)?;
+    require_name("class", class)?;
+    let class_id = |conn: &Connection| -> Result<i64, DbError> {
+        lookup_entity_class(conn, class)?
+            .ok_or_else(|| DbError::Api(format!("set_class_group: class {class:?} not found")))
+    };
+    let noop = with_read_plain(db, |conn| {
+        let cid = class_id(conn)?;
+        if group {
+            check_group_class_shape(conn, cid, class)?;
+        }
+        Ok(group_class_ids(conn)?.contains(&cid) == group)
+    })?;
+    if noop {
+        return Ok(());
+    }
+    let msg = format!("set_class_group {class} = {group}");
+    core_write_txn_retrying(db, user, &msg, |conn, c| {
+        let cid = class_id(conn)?;
+        apply_set_class_group(conn, c, cid, class, group, allow_non_group_class).map(|_| ())
     })
 }
 

@@ -960,6 +960,20 @@ def main():
                 [west, node_b, high, c2])
     insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
            [west, high, False, c2])
+    # group classes: before node_group is registered, its three membership
+    # rows (two base, one alternative-scoped) are outside the group classes
+    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class"
+                    " WHERE group_entity_id = ? AND group_class_id = ?",
+                    [west, node_group]).fetchone()[0]
+    check("group classes: audit_membership_non_group_class reports membership of an"
+          " unregistered class (base + alternative rows)", n == 3, f"n={n}")
+    insert("database_property", "key, value, owner, valid_from_commit",
+           ["nodal:group_classes", f"[{node_group}]", "core", c2])
+    gc = con.execute("SELECT class_id, class_name FROM group_classes").fetchall()
+    check("group classes: group_classes lists the registered class",
+          gc == [(node_group, "node_group")], str(gc))
+    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class").fetchone()[0]
+    check("group classes: audit clean once the class is registered", n == 0, f"n={n}")
 
     # scalars
     write_scalar(con, c2, node_a, demand, base, "float", "v_float", 10.0)
@@ -1325,6 +1339,7 @@ def main():
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
                  "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
         check(f"{view} clean", n == 0, f"n={n}")
@@ -2583,6 +2598,7 @@ def main():
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
                  "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:
         n = one(f"SELECT count(*) FROM {view}")[0]

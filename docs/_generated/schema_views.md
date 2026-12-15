@@ -89,6 +89,7 @@ From `schema/090_views_resolution.sql`.
 | `entity_activation_resolved_in(sid)` | macro | Activation per (current scenario, current entity), in entity_activation_resolved's columns, from the one rule (entity_inactive_in) |
 | `entity_element_closure` | view | Every (N-D entity, element) pair, transitively through nested N-D elements (an element may itself be an N-D entity) |
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
+| `group_classes` | view | Group classes |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only) |
 | `membership_resolved` | view | Membership resolution, pass 1 |
@@ -183,6 +184,7 @@ From `schema/120_views_audit.sql`.
 | `audit_license_non_spdx` | view | Licenses not flagged as SPDX identifiers (free license names are allowed; this lists them for review) |
 | `audit_long_value_coherence` | view | Long-value coherence audit |
 | `audit_membership_cycle` | view | Membership cycles (an accepted residual risk, surfaced) |
+| `audit_membership_non_group_class` | view | Membership outside the group classes |
 | `audit_position_range` | view | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
 | `audit_realizes_cycle` | view | Refinement (realizes) cycles (sibling of the membership-cycle audit) |
 | `audit_tier_intent` | view | Tier-intent audit |

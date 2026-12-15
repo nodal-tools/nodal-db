@@ -157,6 +157,39 @@ def test_created_by_and_refinement_classes(db):
     assert db.database_property("refinement_classes") is None
 
 
+def test_group_classes_gate_membership(db):
+    db.ensure_class("node", user="t")
+    db.ensure_class("region", user="t")
+    db.ensure_class("pair", ["node", "node"], user="t")
+    db.ensure_entity("node", "n1", user="t")
+    db.ensure_entity("node", "n2", user="t")
+    db.ensure_entity("region", "r1", user="t")
+    member = {"op": "set_membership", "group": ("region", "r1"), "member": ("node", "n1"),
+              "included": True}
+    with pytest.raises(nodal_db.ApiError, match="not a group class"):
+        db.commit_structural([member], user="t")
+    with pytest.raises(nodal_db.ApiError, match="0-D"):
+        db.set_class_group("pair", True, user="t")
+    db.set_class_group("region", True, user="t")
+    cid = one(db, "SELECT id FROM entity_class_current WHERE name = 'region'")["id"]
+    assert db.database_property("nodal:group_classes") == f"[{cid}]"
+    assert one(db, "SELECT class_name FROM group_classes")["class_name"] == "region"
+    db.commit_structural([member], user="t")
+    # A node group needs the flag, and the audit reports it.
+    node_group = {"op": "set_membership", "group": ("node", "n1"), "member": ("node", "n2"),
+                  "included": True}
+    with pytest.raises(nodal_db.ApiError, match="allow_non_group_class"):
+        db.commit_structural([node_group], user="t")
+    db.commit_structural([dict(node_group, allow_non_group_class=True)], user="t")
+    n = one(db, "SELECT count(*) AS n FROM audit_membership_non_group_class")["n"]
+    assert n == 1
+    # Unmarking a class with membership needs the flag too.
+    with pytest.raises(nodal_db.ApiError, match="current membership"):
+        db.set_class_group("region", False, user="t")
+    db.set_class_group("region", False, user="t", allow_non_group_class=True)
+    assert db.database_property("nodal:group_classes") is None
+
+
 def test_misspelled_keys_are_refused(db):
     annotated(db)
     bad = [

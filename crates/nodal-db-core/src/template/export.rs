@@ -342,6 +342,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
             description: c.description.clone(),
             active_by_default: c.active_by_default,
             required: c.required,
+            group_class: c.group_class,
             display_order: c.display_order,
             dimensions: c
                 .dims
@@ -396,12 +397,28 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
         })
         .collect();
     entities.sort_by_key(|e| (fold(&e.class), fold(&e.effective_name())));
+    // A template seeds membership only into group classes: base rows whose
+    // group is of another class (written with `allow_non_group_class`) are
+    // not representable, so they are left out, loudly.
+    let is_group = |class: &str| v.classes.get(&fold(class)).is_some_and(|c| c.group_class);
+    let non_group = v
+        .memberships
+        .iter()
+        .filter(|m| m.included && !is_group(&m.group_class))
+        .count();
+    if non_group > 0 {
+        warnings.push(format!(
+            "{non_group} base membership row(s) with a group outside the group classes \
+             (written with allow_non_group_class) are not exported: a template seeds \
+             membership only into group classes"
+        ));
+    }
     let mut memberships: Vec<SeedMembership> = v
         .memberships
         .iter()
         // Excluded base rows (included = FALSE) are user overrides, never
         // template content.
-        .filter(|m| m.included)
+        .filter(|m| m.included && is_group(&m.group_class))
         .map(|m| SeedMembership {
             group: EntityRef {
                 class: m.group_class.clone(),

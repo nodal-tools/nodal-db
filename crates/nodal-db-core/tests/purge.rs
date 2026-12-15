@@ -131,6 +131,7 @@ fn membership(group: (&str, &str), member: (&str, &str), alt: Option<&str>) -> S
         },
         alternative: alt.map(Into::into),
         included: Some(true),
+        allow_non_group_class: false,
     }
 }
 
@@ -160,6 +161,9 @@ fn purge1(db: &Path, scope: PS) -> WriteReport {
 fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
+    // `unit` holds the groups: a group class, registered in its own commit.
+    nodal_db_core::verbs::ensure_class(&db, "unit", &[], "t").unwrap();
+    nodal_db_core::verbs::set_class_group(&db, "unit", true, false, "t").unwrap();
     call(
         &db,
         ChangeSet {

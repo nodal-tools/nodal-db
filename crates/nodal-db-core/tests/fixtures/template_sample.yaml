@@ -49,6 +49,7 @@ class_sets:
 classes:
   - name: node
     active_by_default: false
+    group_class: true          # the seed membership's groups are nodes
     parameters:
       - name: demand
         types: &float_or_t          # anchor: parse-time only, never survives re-emission

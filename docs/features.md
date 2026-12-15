@@ -15,7 +15,10 @@ that are tuples of entities from other classes. This is how relationships
 such as "unit feeds node" are modelled.
 
 Entities can also be grouped (membership), and each entity can be
-switched on or off per alternative (activation). Both are resolved per
+switched on or off per alternative (activation). Groups are the entities
+of **group classes**, 0-D classes marked as holding groups (the
+`group_classes` view lists them); membership with a group of another class
+is refused unless the write explicitly allows it. Both are resolved per
 scenario in SQL. An entity without an activation row in the scenario
 follows its class's `active_by_default`; explicitly switching off a group
 switches off its members (unless a member has its own activation row);
@@ -422,7 +425,7 @@ schema includes views that report problems as rows:
   `audit_scenario_empty`.
 - Integrity: `audit_dangling_ref`, `audit_type_conformance`,
   `audit_value_list_membership`, `audit_axis_integrity`,
-  `audit_membership_cycle` and others.
+  `audit_membership_cycle`, `audit_membership_non_group_class` and others.
 - History and maintenance: `audit_history_tiling`, `audit_erasure`, and
   `audit_health`, a one-glance summary of live versus dead rows and file
   size.

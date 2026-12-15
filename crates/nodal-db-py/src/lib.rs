@@ -625,7 +625,10 @@ impl Database {
     ///   `description`?), `rename_class` (`current`, `new_name`,
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
-    ///   `allow_on_template`?) and `set_membership`. A rename keeps the id;
+    ///   `allow_on_template`?) and `set_membership` (`group`, `member`,
+    ///   `alternative`?, `included`?, `allow_non_group_class`?: a row with a
+    ///   group whose class is not a group class, see `set_class_group`, is
+    ///   refused without it). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
     ///   Within one call a rename may not take a name an earlier rename
@@ -1209,6 +1212,31 @@ impl Database {
         py.detach(move || verbs::set_class_refinement(&path, &class_name, refinement, &user))
             .map_err(db_err)
             .and_then(|v| with_notices(py, v))
+    }
+
+    /// Mark (or with `group=False`, unmark) `class_name` as a group class:
+    /// its entities are groups, and membership can be written only with a
+    /// group of a group class (a `set_membership` with another group is
+    /// refused unless it sets `allow_non_group_class`). The class must be
+    /// 0-D. Unmarking a class with current membership is refused unless
+    /// `allow_non_group_class=True` (the membership then stays and
+    /// `audit_membership_non_group_class` reports it). The `group_classes`
+    /// view lists the group classes. Idempotent.
+    #[pyo3(signature = (class_name, group, *, user, allow_non_group_class = false))]
+    fn set_class_group(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        group: bool,
+        user: String,
+        allow_non_group_class: bool,
+    ) -> PyResult<()> {
+        let path = self.path.clone();
+        py.detach(move || {
+            verbs::set_class_group(&path, &class_name, group, allow_non_group_class, &user)
+        })
+        .map_err(db_err)
+        .and_then(|v| with_notices(py, v))
     }
 
     /// Drop an orphan value list at runtime. Refuses a list a current

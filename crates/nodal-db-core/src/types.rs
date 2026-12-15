@@ -1023,11 +1023,19 @@ pub enum StructuralChange {
     /// Per-edge membership of `member` in group `group`. `alternative: None`
     /// writes/updates the base row; Some(a) the alternative-scoped override.
     /// `included: None` closes the current row; Some(b) sets `included = b`.
+    ///
+    /// A write that adds a row (`included: Some`) needs `group` to be of a
+    /// group class (`verbs::set_class_group`, the `group_classes` view), and
+    /// is refused otherwise unless `allow_non_group_class` is true (such
+    /// membership is reported by `audit_membership_non_group_class`).
+    /// Closing a row is always allowed.
     SetMembership {
         group: EntityAddr,
         member: EntityAddr,
         alternative: Option<String>,
         included: Option<bool>,
+        #[serde(default)]
+        allow_non_group_class: bool,
     },
 }
 

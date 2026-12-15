@@ -5,6 +5,33 @@ All notable changes to nodal-db are recorded here. The format follows
 version follows [Semantic Versioning](https://semver.org/). Each GitHub
 release copies its section of this file as its release notes.
 
+## [Unreleased]
+
+Read-surface contract 1.10 (`revision` 10); schema version stays 8 (no
+stored-format change: files made by 0.1.0 get the new views on their next
+write, or with `nodal-db maintain refresh-views`).
+
+### Added
+
+- **Group classes.** A 0-D class can be marked as holding groups:
+  `set_class_group` (Rust `verbs::set_class_group`, Python
+  `db.set_class_group`, CLI `nodal-db class set-group`), stored in the core
+  property `nodal:group_classes` by class id (it follows renames and is
+  pruned when the class is deleted). The stable view `group_classes`
+  lists them; templates declare them with `group_class: true` (reconciled
+  and exported). The advisory view `audit_membership_non_group_class`
+  reports membership whose group is of another class.
+
+### Changed
+
+- **A membership write needs a group of a group class.** `SetMembership`
+  (Python op `set_membership`) that adds a membership row whose group is
+  not of a group class is refused unless it sets `allow_non_group_class`;
+  closing a row is always allowed. Unmarking a class that has membership
+  needs the same flag. A template's seed memberships must use groups of
+  classes it declares `group_class: true`. Mark the group classes of
+  existing files before writing membership.
+
 ## [0.1.0] - 2026-12-09
 
 The first public release, for test users.

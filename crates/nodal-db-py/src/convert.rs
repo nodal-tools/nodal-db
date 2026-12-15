@@ -815,6 +815,7 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 member,
                 alternative: opt_str(obj, "alternative")?,
                 included: opt_bool(obj, "included")?,
+                allow_non_group_class: opt_bool(obj, "allow_non_group_class")?.unwrap_or(false),
             }
         }
         other => {

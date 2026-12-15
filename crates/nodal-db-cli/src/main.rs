@@ -299,6 +299,11 @@ enum Command {
         #[arg(long, default_value = "")]
         message: String,
     },
+    /// Class roles.
+    Class {
+        #[command(subcommand)]
+        command: ClassCommand,
+    },
     /// Database maintenance.
     Maintain {
         #[command(subcommand)]
@@ -308,6 +313,32 @@ enum Command {
     Template {
         #[command(subcommand)]
         command: template::TemplateCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClassCommand {
+    /// Mark a class as a group class (its entities are groups).
+    ///
+    /// Membership can be written only with a group of a group class. Only
+    /// a 0-D class can be one. With --unset the mark is removed; a class
+    /// that still has membership then needs --allow-non-group-class (the
+    /// membership stays, reported by audit_membership_non_group_class).
+    /// Makes no commit when nothing changes.
+    SetGroup {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// Remove the mark instead of setting it.
+        #[arg(long)]
+        unset: bool,
+        /// With --unset: allow it although the class has membership.
+        #[arg(long, requires = "unset")]
+        allow_non_group_class: bool,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
     },
 }
 
@@ -933,6 +964,32 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     db.display(),
                     r.check.found_label()
                 );
+            }
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetGroup {
+                    db,
+                    class,
+                    unset,
+                    allow_non_group_class,
+                    user,
+                },
+        } => {
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            nodal_db_core::verbs::set_class_group(
+                &db,
+                &class,
+                !unset,
+                allow_non_group_class,
+                &user,
+            )?;
+            if unset {
+                say!("class '{class}' is not a group class");
+            } else {
+                say!("class '{class}' is a group class");
             }
             Ok(())
         }

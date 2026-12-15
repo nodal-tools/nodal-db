@@ -843,6 +843,21 @@ SELECT NULL::BIGINT, group_entity_id
 FROM membership_base_flat
 WHERE group_entity_id = member_entity_id;
 
+-- Membership outside the group classes: current membership rows (base or
+-- alternative-scoped, included or excluded) whose current group entity is
+-- of a class that is not a group class (`group_classes`). The core writes
+-- such a row only when the write sets `allow_non_group_class`; it also
+-- appears when a class with membership is unregistered with that flag, or
+-- through raw SQL. The resolution views treat these rows like any other.
+-- @surface: advisory
+CREATE VIEW audit_membership_non_group_class AS
+SELECT e.entity_class_id AS group_class_id, m.group_entity_id, m.member_entity_id,
+       m.alternative_id, m.included
+FROM membership m
+JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL
+WHERE m.valid_to_commit IS NULL
+  AND e.entity_class_id NOT IN (SELECT class_id FROM group_classes);
+
 -- Refinement (realizes) cycles (sibling of the
 -- membership-cycle audit): the coarse->fine fixpoint terminates on a cycle
 -- via the distinct UNION, but a cycle is a modelling error worth surfacing.

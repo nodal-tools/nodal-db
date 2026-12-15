@@ -320,6 +320,14 @@ pub enum Action {
         description: Option<String>,
         elements: Vec<String>,
     },
+    /// Register (`group = true`) or unregister a declared class as a group
+    /// class (`group_class:`), through the core's one registry writer
+    /// (`verbs::apply_set_class_group`). Runs before the seed memberships,
+    /// which need it.
+    SetClassGroup {
+        class: String,
+        group: bool,
+    },
     /// Insert a base membership row — unless one already exists: an
     /// `included = TRUE` row is a benign no-op, an `included = FALSE` row is
     /// a USER EXCLUSION the loader respects (skip + convergence withheld;
@@ -454,6 +462,13 @@ impl fmt::Display for Action {
                     write!(f, "seed entity {class}: {name}")
                 } else {
                     write!(f, "seed entity {class}: {name} = ({})", elements.join(", "))
+                }
+            }
+            Action::SetClassGroup { class, group } => {
+                if *group {
+                    write!(f, "register group class {class}")
+                } else {
+                    write!(f, "unregister group class {class}")
                 }
             }
             Action::CreateSeedMembership {
@@ -1774,6 +1789,12 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                     required: c.required,
                     display_order: c.display_order,
                 });
+                if c.group_class {
+                    p.actions.push(Action::SetClassGroup {
+                        class: c.name.clone(),
+                        group: true,
+                    });
+                }
                 if !c.dimensions.is_empty() {
                     p.actions.push(Action::CreateClassDims {
                         class: c.name.clone(),
@@ -1822,6 +1843,23 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         required: c.required,
                         display_order: c.display_order,
                     });
+                }
+                // The template is authoritative for the group-class marker of
+                // the classes it declares (as for `active_by_default`).
+                if db.group_class != c.group_class {
+                    if !c.group_class && db.live_memberships > 0 {
+                        p.blocked.push(format!(
+                            "class {:?}: the template does not declare it group_class, but it \
+                             is a group class with {} current membership row(s) — declare \
+                             group_class: true, or close its membership first",
+                            c.name, db.live_memberships
+                        ));
+                    } else {
+                        p.actions.push(Action::SetClassGroup {
+                            class: c.name.clone(),
+                            group: c.group_class,
+                        });
+                    }
                 }
             }
         }
@@ -2370,9 +2408,10 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
-        Action::CreateSeedMembership { .. } => 8,
-        Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
-        Action::StampIdentity { .. } => 10,
+        Action::SetClassGroup { .. } => 8,
+        Action::CreateSeedMembership { .. } => 9,
+        Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 10,
+        Action::StampIdentity { .. } => 11,
     }
 }
 
@@ -3018,6 +3057,11 @@ fn revise_identity_row(
 /// alternative-scoped rows both insert here. The loader's seed base row
 /// (`Action::CreateSeedMembership`, via [`insert_base_membership_row`]) and the
 /// structural `SetMembership` applier share this one site.
+///
+/// The group-class gate lives here, so it covers every membership writer:
+/// a row whose group entity is not of a group class is refused unless
+/// `allow_non_group_class` (`verbs::check_group_class`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_membership_row(
     conn: &Connection,
     c: i64,
@@ -3026,7 +3070,9 @@ pub(crate) fn insert_membership_row(
     alternative_id: Option<i64>,
     included: bool,
     version: i64,
+    allow_non_group_class: bool,
 ) -> Result<(), DbError> {
+    crate::verbs::check_group_class(conn, group_entity_id, allow_non_group_class)?;
     conn.execute(
         "INSERT INTO membership \
            (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
@@ -3038,13 +3084,24 @@ pub(crate) fn insert_membership_row(
 
 /// The base seed row (`alternative_id NULL`, `included TRUE`, version 1) — the
 /// loader's `CreateSeedMembership` path, over the one [`insert_membership_row`].
+/// A template seeds membership only into its declared group classes (the
+/// template check), registered before the seeds run, so no allowance.
 pub(crate) fn insert_base_membership_row(
     conn: &Connection,
     c: i64,
     group_entity_id: i64,
     member_entity_id: i64,
 ) -> Result<(), DbError> {
-    insert_membership_row(conn, c, group_entity_id, member_entity_id, None, true, 1)
+    insert_membership_row(
+        conn,
+        c,
+        group_entity_id,
+        member_entity_id,
+        None,
+        true,
+        1,
+        false,
+    )
 }
 
 struct ListRow {
@@ -3764,6 +3821,12 @@ fn execute_action(
                     insert_base_membership_row(conn, c, gid, mid)?;
                 }
             }
+        }
+        Action::SetClassGroup { class, group } => {
+            let cid = ctx.ids.class(conn, class)?;
+            // The diff blocks an unregister over live membership, and the
+            // apply re-diffs inside this transaction: no allowance.
+            crate::verbs::apply_set_class_group(conn, c, cid, class, *group, false)?;
         }
         Action::SetPresentation { doc } => {
             property::set_core(conn, c, "presentation", doc)?;
@@ -4680,7 +4743,7 @@ fn execute_step(
                 },
                 fx,
             )?;
-            crate::verbs::prune_refinement_classes(conn, c)?;
+            crate::verbs::prune_class_registries(conn, c)?;
         }
         MigrationStep::DropValueList { list } => {
             let step_name = format!("drop_value_list {list}");

@@ -163,6 +163,9 @@ fn by_name(class: &str, name: &str) -> (ObjectDeleteKey, ObjectDeleteOpts) {
 fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
+    // n2 is a group: `node` is a group class, registered in its own commit.
+    nodal_db_core::verbs::ensure_class(&db, "node", &[], "t").unwrap();
+    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
     ok(
         &db,
         vec![
@@ -195,6 +198,7 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
                 },
                 alternative: None,
                 included: Some(true),
+                allow_non_group_class: false,
             },
         ],
     );
@@ -578,6 +582,7 @@ fn the_old_name_is_refused_in_every_channel() {
         },
         alternative: None,
         included: Some(true),
+        allow_non_group_class: false,
     });
     check(
         "membership",

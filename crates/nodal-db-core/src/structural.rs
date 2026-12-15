@@ -183,6 +183,7 @@ fn apply_one(
             member,
             alternative,
             included,
+            allow_non_group_class,
         } => {
             let (id, e) = apply_set_membership(
                 conn,
@@ -191,6 +192,7 @@ fn apply_one(
                 member,
                 alternative.as_deref(),
                 *included,
+                *allow_non_group_class,
                 folds,
             )?;
             (StructuralKind::Membership, id, e)
@@ -1874,6 +1876,7 @@ fn insert_activation_row(
 // Membership — activation mirror with the base-row sentinel spelled out (M4)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_set_membership(
     conn: &Connection,
     c: i64,
@@ -1881,6 +1884,7 @@ pub(crate) fn apply_set_membership(
     member: &EntityAddr,
     alternative: Option<&str>,
     included: Option<bool>,
+    allow_non_group_class: bool,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
     let gid = resolve_entity_addr(conn, group, "group", folds)?;
@@ -1935,9 +1939,20 @@ pub(crate) fn apply_set_membership(
                          WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit < ?",
                         params![c, gid, mid, cur_a, c],
                     )?;
-                    insert_membership_row(conn, c, gid, mid, alt_id, b, v + 1)?;
+                    insert_membership_row(
+                        conn,
+                        c,
+                        gid,
+                        mid,
+                        alt_id,
+                        b,
+                        v + 1,
+                        allow_non_group_class,
+                    )?;
                 }
-                None => insert_membership_row(conn, c, gid, mid, alt_id, b, 1)?,
+                None => {
+                    insert_membership_row(conn, c, gid, mid, alt_id, b, 1, allow_non_group_class)?
+                }
             }
             StructuralEffect::Updated
         }

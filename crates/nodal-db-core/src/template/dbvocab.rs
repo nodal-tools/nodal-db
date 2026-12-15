@@ -97,6 +97,11 @@ pub struct DbClass {
     pub active_by_default: bool,
     pub required: bool,
     pub display_order: Option<i64>,
+    /// Listed in the core's group-class registry (`nodal:group_classes`).
+    pub group_class: bool,
+    /// Current membership rows whose group entity is of this class (the
+    /// reconcile's unregister blocker).
+    pub live_memberships: i64,
     /// Position order (1..rank).
     pub dims: Vec<DbDimRef>,
     /// folded name -> parameter.
@@ -334,18 +339,36 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
+        let groups = crate::verbs::group_class_ids(conn)?;
+        // Current membership rows per class of their (current) group entity.
+        let mut live: BTreeMap<i64, i64> = BTreeMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT e.entity_class_id, count(*) FROM membership m \
+                 JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL \
+                 WHERE m.valid_to_commit IS NULL GROUP BY e.entity_class_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (cid, n) = row?;
+                live.insert(cid, n);
+            }
+        }
         let mut stmt = conn.prepare(
             "SELECT id, name, description, active_by_default, required, display_order \
              FROM entity_class WHERE valid_to_commit IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
+            let id: i64 = r.get(0)?;
             Ok(DbClass {
-                id: r.get(0)?,
+                id,
                 name: r.get(1)?,
                 description: r.get(2)?,
                 active_by_default: r.get(3)?,
                 required: r.get(4)?,
                 display_order: r.get(5)?,
+                group_class: groups.contains(&id),
+                live_memberships: live.get(&id).copied().unwrap_or(0),
                 dims: Vec::new(),
                 params: BTreeMap::new(),
             })

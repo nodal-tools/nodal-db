@@ -613,6 +613,65 @@ parameter's default applies then is your application's choice:
 nodal-db never applies defaults (`db.parameter_defaults()` lists them).
 See [Cleared values](features.md#cleared-values-no-value-here).
 
+#### Groups and group classes
+
+A group is an entity with members: `membership` rows say that an entity
+is a member of a group, in the base or in one alternative
+(`SetMembership`, Python op `set_membership`). A group's explicit
+deactivation switches its members off too (see
+[Activation](dev/read_surface.md#activation)).
+
+Groups live in **group classes**: 0-D classes marked as holding groups,
+named for their purpose (`region`, `zone`, `portfolio`, or a generic
+`group`). A membership row can be written only with a group of a group
+class; any other is refused, so a `node` cannot become a group by a
+scripting slip. Mark the class first:
+
+=== "Python"
+
+    ```python
+    db.set_class_group("region", True, user="alice")
+    db.commit_structural([
+        {"op": "set_membership", "group": ("region", "north"),
+         "member": ("node", "n1"), "included": True},
+    ], user="alice")
+    ```
+
+=== "Rust"
+
+    `verbs::set_class_group(db_path, "region", true, false, "alice")`,
+    then `StructuralChange::SetMembership { .. }`.
+
+=== "CLI"
+
+    `nodal-db class set-group model.duckdb region`
+
+The stable view `group_classes` lists them (`class_id`, `class_name`), so a
+client knows which classes get a members view and can show an empty group
+as a group. The mark is stored in the core property `nodal:group_classes`
+(a JSON array of class ids), so it follows class renames; deleting or
+purging a marked class removes it in the same commit. A template marks a
+class with `group_class: true`, and a template's seed memberships must
+use groups of such classes.
+
+Rules:
+
+- Only a 0-D class can be a group class.
+- Closing a membership row (`included: None`) is always allowed.
+- A membership write with a group of another class needs
+  `allow_non_group_class` (Python dict key, Rust field). Such rows are
+  reported by the advisory view `audit_membership_non_group_class`.
+- Unmarking a class that still has membership (current rows with a group
+  of the class) is refused unless the call sets `allow_non_group_class`
+  (CLI `--unset --allow-non-group-class`); the membership then stays, and
+  the audit reports it. Close it first (or `purge` scope `memberships`)
+  to unmark cleanly.
+- The mark is a declaration and a write rule only: the resolution views
+  (`membership_resolved`, `membership_flat`, `scenario_contents`,
+  activation) read every membership row, whatever the class.
+- A class can be both a group class and a refinement class; the two marks
+  are independent.
+
 #### Refinement links
 
 A refinement link says that two entities are the same real thing at two
@@ -1197,7 +1256,9 @@ current value per key:
     - the template stamp (`template_name`, `template_version`,
       `template_content_hash`, `template_migration_step`,
       `template_applied_commit`);
-    - `refinement_classes` (see [Refinement links](#refinement-links));
+    - `refinement_classes` (see [Refinement links](#refinement-links))
+      and `nodal:group_classes` (see
+      [Groups and group classes](#groups-and-group-classes));
     - `presentation` and `audit_rules`: JSON documents the core and the
       editor share (parameter groups; conditional requirements). Their
       shape is internal to nodal-db and may change in 0.x; each carries a

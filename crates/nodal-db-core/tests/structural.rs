@@ -690,6 +690,7 @@ fn same_commit_membership_create_then_close() {
         &db,
         vec![class("node"), entity("node", "g"), entity("node", "m")],
     );
+    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -699,6 +700,7 @@ fn same_commit_membership_create_then_close() {
         member: addr("m"),
         alternative: None,
         included,
+        allow_non_group_class: false,
     };
     // Create then close the base row in ONE commit: uncommitted insert DELETEd.
     let r = cs(&db, vec![mem(Some(true)), mem(None)]);
@@ -749,6 +751,7 @@ fn set_membership_base_and_scoped() {
             create_alt("Base"),
         ],
     );
+    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -762,6 +765,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: Some(true),
+            allow_non_group_class: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Updated);
@@ -788,6 +792,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: Some("Base".into()),
             included: Some(false),
+            allow_non_group_class: false,
         }],
     );
     assert_eq!(
@@ -806,6 +811,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: None,
+            allow_non_group_class: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Cleared);

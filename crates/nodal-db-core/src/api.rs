@@ -927,10 +927,10 @@ pub fn commit(
             &calls,
             purged_vocabulary || deleted_vocabulary,
         )?;
-        // A closed refinement class leaves the core's list in the same
-        // commit (one writer: the core).
+        // A closed refinement or group class leaves the core's lists in the
+        // same commit (one writer: the core).
         if purged_vocabulary || deleted_vocabulary {
-            crate::verbs::prune_refinement_classes(conn, commit_id)?;
+            crate::verbs::prune_class_registries(conn, commit_id)?;
         }
         // `tiers` lists the tiers written; the canonicalization noted every
         // value's tier, unchanged ones included.

@@ -1906,8 +1906,9 @@ pub(crate) fn apply_set_membership(
     allow_non_group_class: bool,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
-    let gid = resolve_entity_addr(conn, group, "group", folds)?;
-    let mid = resolve_entity_addr(conn, member, "member", folds)?;
+    let (gcid, gid) = resolve_entity_addr(conn, group, "group", folds)?;
+    let (_, mid) = resolve_entity_addr(conn, member, "member", folds)?;
+    let gate = MembershipGate::new(gcid, &group.name, allow_non_group_class);
     let alt_id: Option<i64> = match alternative {
         Some(a) => Some(
             find_alternative(conn, a)?
@@ -1958,20 +1959,9 @@ pub(crate) fn apply_set_membership(
                          WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit < ?",
                         params![c, gid, mid, cur_a, c],
                     )?;
-                    insert_membership_row(
-                        conn,
-                        c,
-                        gid,
-                        mid,
-                        alt_id,
-                        b,
-                        v + 1,
-                        allow_non_group_class,
-                    )?;
+                    insert_membership_row(conn, c, gid, mid, alt_id, b, v + 1, gate)?;
                 }
-                None => {
-                    insert_membership_row(conn, c, gid, mid, alt_id, b, 1, allow_non_group_class)?
-                }
+                None => insert_membership_row(conn, c, gid, mid, alt_id, b, 1, gate)?,
             }
             StructuralEffect::Updated
         }
@@ -2008,12 +1998,13 @@ fn membership_current(
     }
 }
 
+/// Resolve an entity address to `(class id, entity id)`.
 fn resolve_entity_addr(
     conn: &Connection,
     addr: &EntityAddr,
     role: &str,
     folds: &mut NameFolds,
-) -> Result<i64, DbError> {
+) -> Result<(i64, i64), DbError> {
     let cid = find_entity_class(conn, &addr.class)?
         .ok_or_else(|| {
             DbError::Api(format!(
@@ -2022,14 +2013,15 @@ fn resolve_entity_addr(
             ))
         })?
         .noted(folds, "entity_class", &addr.class);
-    Ok(find_entity(conn, cid, &addr.name)?
+    let eid = find_entity(conn, cid, &addr.name)?
         .ok_or_else(|| {
             DbError::Api(format!(
                 "set_membership: {role} entity {}:{} not found",
                 addr.class, addr.name
             ))
         })?
-        .noted(folds, "entity", &addr.name))
+        .noted(folds, "entity", &addr.name);
+    Ok((cid, eid))
 }
 
 /// A `(bool, i64, i64)` current-row read keyed on two ids (activation), or
@@ -2195,8 +2187,9 @@ pub(crate) fn check_role_change(
             return Err(DbError::Api(format!(
                 "set_class_role: class {class:?} has {n} current membership row(s) with a \
                  group of the class; close them first (set_membership with included = \
-                 None, or purge memberships), or set allow_non_group_class to keep them as \
-                 membership outside a group class"
+                 None earlier in the save, or a purge of memberships in an earlier save: \
+                 purges run after the structural changes), or set allow_non_group_class to \
+                 keep them as membership outside a group class"
             )));
         }
     }
@@ -2226,33 +2219,51 @@ pub(crate) fn apply_set_class_role(
     Ok((cid, StructuralEffect::Updated))
 }
 
-/// Refuse a new membership row whose group entity `group_entity_id` is not
-/// of a class with role `group`, unless `allow_non_group_class`. Called by
-/// the one `membership` INSERT site
+/// How the one `membership` INSERT site gates a new row on its group's
+/// class role.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MembershipGate<'a> {
+    /// Check that the group's class (`class_id`, resolved by the caller;
+    /// `group` names the group entity for the message) has role `group`.
+    Check { class_id: i64, group: &'a str },
+    /// The write set `allow_non_group_class`.
+    Allowed,
+}
+
+impl<'a> MembershipGate<'a> {
+    /// The gate of a write with or without `allow_non_group_class`.
+    pub(crate) fn new(class_id: i64, group: &'a str, allow_non_group_class: bool) -> Self {
+        if allow_non_group_class {
+            MembershipGate::Allowed
+        } else {
+            MembershipGate::Check { class_id, group }
+        }
+    }
+}
+
+/// Refuse a new membership row whose group is not of a class with role
+/// `group`, unless the gate is [`MembershipGate::Allowed`]. Called by the
+/// one `membership` INSERT site
 /// (`template::reconcile::insert_membership_row`), so every writer of
-/// membership rows is gated.
+/// membership rows is gated. Reads the class row by id (an index lookup),
+/// never the entity table.
 pub(crate) fn check_group_class(
     conn: &Connection,
-    group_entity_id: i64,
-    allow_non_group_class: bool,
+    gate: MembershipGate<'_>,
 ) -> Result<(), DbError> {
-    if allow_non_group_class {
+    let MembershipGate::Check { class_id, group } = gate else {
         return Ok(());
-    }
-    let (class, entity, role): (String, String, String) = conn.query_row(
-        "SELECT ec.name, e.name, ec.role FROM entity e \
-         JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL \
-         WHERE e.id = ? AND e.valid_to_commit IS NULL",
-        params![group_entity_id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    if role == ClassRole::Group.tag() {
+    };
+    let row = read_ec_row(conn, class_id)?;
+    if row.role == ClassRole::Group {
         return Ok(());
     }
     Err(DbError::Api(format!(
-        "set_membership: group {entity:?} is of class {class:?}, which is not a group \
-         class (role {role}); set the class's role to group first (set_class_role, or \
-         role on create_class), or set allow_non_group_class on the membership write"
+        "set_membership: group {group:?} is of class {:?}, which is not a group class \
+         (role {}); set the class's role to group first (set_class_role, or role on \
+         create_class, earlier in the save), or set allow_non_group_class on the \
+         membership write",
+        row.name, row.role
     )))
 }
 

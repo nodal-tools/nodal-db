@@ -185,6 +185,10 @@ pub struct DbVocab {
     pub entities: BTreeMap<(String, String), DbEntity>,
     /// Base (alternative-NULL, included) membership rows.
     pub memberships: Vec<DbMembership>,
+    /// Every current membership row, counted per (group class id, member
+    /// class id): what a simulated `drop_class` uses to recompute
+    /// [`DbClass::live_memberships`].
+    pub membership_classes: Vec<(i64, Option<i64>, i64)>,
     /// The full Decision-7 `presentation` document (whole JSON value — the
     /// template owns only its two keys; foreign keys are preserved on write).
     pub presentation: Option<serde_json::Value>,
@@ -340,18 +344,28 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
-        // Current membership rows per class of their (current) group entity.
+        // Current membership rows (any alternative, included or not) per
+        // (class of the current group entity, class of the member entity).
         let mut live: BTreeMap<i64, i64> = BTreeMap::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT e.entity_class_id, count(*) FROM membership m \
-                 JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL \
-                 WHERE m.valid_to_commit IS NULL GROUP BY e.entity_class_id",
+                "SELECT g.entity_class_id, me.entity_class_id, count(*) FROM membership m \
+                 JOIN entity g ON g.id = m.group_entity_id AND g.valid_to_commit IS NULL \
+                 LEFT JOIN entity me ON me.id = m.member_entity_id \
+                   AND me.valid_to_commit IS NULL \
+                 WHERE m.valid_to_commit IS NULL GROUP BY ALL",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
             for row in rows {
-                let (cid, n) = row?;
-                live.insert(cid, n);
+                let (g, m, n) = row?;
+                *live.entry(g).or_default() += n;
+                v.membership_classes.push((g, m, n));
             }
         }
         let mut stmt = conn.prepare(

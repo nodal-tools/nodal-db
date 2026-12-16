@@ -670,42 +670,119 @@ seed:
     assert!(plan(&db, &t).unwrap().no_op, "export round-trips the roles");
 }
 
-/// A migration step that closes a group class's membership runs before the
-/// role change: the pre-chain plan must not refuse on the pre-chain count.
-#[test]
-fn a_migration_chain_that_closes_the_membership_lets_the_role_change_through() {
-    const V1: &str = r#"
+/// v1 of the migration-chain cases: `region` (group) holds r1 > legacy:x1;
+/// `node` has a parameter `cap`; `other` is an unrelated class.
+const CHAIN_V1: &str = r#"
 template: {name: chain, version: "1"}
 classes:
   - name: legacy
+  - name: other
+  - name: node
+    parameters:
+      - name: cap
   - name: region
     role: group
 seed:
   entities:
     - {class: legacy, name: x1}
+    - {class: other, name: o1}
     - {class: region, name: r1}
   memberships:
     - {group: {class: region, entity: r1}, member: {class: legacy, entity: x1}}
 "#;
-    const V2: &str = r#"
-template: {name: chain, version: "2"}
-classes:
-  - name: region
-seed:
-  entities:
-    - {class: region, name: r1}
-migrations:
-  - from: "1"
-    to: "2"
-    steps:
-      - drop_class: {class: legacy}
-"#;
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("c.duckdb");
+
+/// v2: `region` becomes plain, after one migration `step` (YAML).
+fn chain_v2(classes: &str, step: &str) -> String {
+    format!(
+        "template: {{name: chain, version: \"2\"}}\nclasses:\n{classes}  - name: region\n\
+         seed:\n  entities:\n    - {{class: region, name: r1}}\n\
+         migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - {step}\n"
+    )
+}
+
+fn chain_db(dir: &Path) -> PathBuf {
+    let db = dir.join("c.duckdb");
     init_schema(&db).unwrap();
-    apply_text(&db, V1).unwrap();
+    apply_text(&db, CHAIN_V1).unwrap();
     assert_eq!(live_memberships(&db), 1);
-    let p = plan(&db, &parse_str(V2).unwrap()).unwrap();
+    db
+}
+
+fn stamped_version(db: &Path) -> Option<String> {
+    nodal_db_core::api::database_property(db, "template_version").unwrap()
+}
+
+/// A `drop_class` that closes the group class's membership (its members'
+/// class) runs before the role change: the plan sees the recomputed count,
+/// and the apply goes through.
+#[test]
+fn a_migration_chain_that_closes_the_membership_lets_the_role_change_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = chain_db(dir.path());
+    let v2 = chain_v2(
+        "  - name: other\n  - name: node\n    parameters:\n      - name: cap\n",
+        "drop_class: {class: legacy}",
+    );
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(p.blocked.is_empty(), "{p}");
+    apply_text(&db, &v2).unwrap();
+    assert!(groups(&db).is_empty());
+    assert_eq!(live_memberships(&db), 0);
+}
+
+/// A chain that does NOT close the membership: the blocker is known before
+/// the chain, so the plan shows it and the apply refuses before writing
+/// anything (no step commit, no version stamp).
+#[test]
+fn a_chain_that_leaves_the_membership_refuses_before_writing_anything() {
+    let cases = [
+        // a harmless rename
+        (
+            "  - name: legacy\n  - name: other\n  - name: node\n    parameters:\n      \
+             - name: capacity\n",
+            "rename_parameter: {class: node, from: cap, to: capacity}",
+        ),
+        // a drop of an unrelated class
+        (
+            "  - name: legacy\n  - name: node\n    parameters:\n      - name: cap\n",
+            "drop_class: {class: other}",
+        ),
+    ];
+    for (classes, step) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let db = chain_db(dir.path());
+        let v2 = chain_v2(classes, step);
+        let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+        assert!(
+            p.blocked
+                .iter()
+                .any(|b| b.contains("region") && b.contains("1 current membership row")),
+            "{step}: {p}"
+        );
+        let head = head_commit(&db).unwrap();
+        let err = apply_text(&db, &v2).unwrap_err();
+        assert!(
+            err.to_string().contains("current membership row"),
+            "{step}: {err}"
+        );
+        assert_eq!(head_commit(&db).unwrap(), head, "{step}: nothing written");
+        assert_eq!(stamped_version(&db).as_deref(), Some("1"), "{step}");
+        assert_eq!(groups(&db), vec!["region".to_string()], "{step}");
+    }
+}
+
+/// A `run:` program is opaque: the plan cannot know the count after it, so
+/// it notes the check instead of blocking (the apply re-checks after the
+/// chain).
+#[test]
+fn a_run_program_defers_the_membership_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = chain_db(dir.path());
+    let v2 = chain_v2(
+        "  - name: legacy\n  - name: other\n  - name: node\n    parameters:\n      - name: cap\n",
+        "run: close_members",
+    );
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
     assert!(p.blocked.is_empty(), "{p}");
     assert!(
         p.notes
@@ -713,9 +790,28 @@ migrations:
             .any(|n| n.contains("after the migration steps")),
         "{p}"
     );
-    apply_text(&db, V2).unwrap();
+    // The program closes the membership: the apply goes through.
+    let mut registry = MigrationRegistry::new();
+    registry.register("close_members", |db: &Path, user: &str| {
+        commit_structural(
+            db,
+            vec![membership(("region", "r1"), ("legacy", "x1"), None)],
+            user,
+            "close",
+            WriteOptions::default(),
+        )
+        .map(|_| ())
+    });
+    apply(
+        &db,
+        &parse_str(&v2).unwrap(),
+        &registry,
+        U,
+        "apply",
+        &ApplyOptions::default(),
+    )
+    .unwrap();
     assert!(groups(&db).is_empty());
-    assert_eq!(live_memberships(&db), 0);
 }
 
 #[test]

@@ -1368,7 +1368,30 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
         .cloned()
         .collect();
     vocab.removed_classes.retain(|k, _| !closed.contains(k));
+    // The cascade closes the memberships of the doomed classes' entities,
+    // as group or member: recompute the survivors' counts.
+    let doomed_ids: HashSet<i64> = vocab
+        .classes
+        .iter()
+        .filter(|(k, _)| doomed.contains(*k))
+        .map(|(_, c)| c.id)
+        .collect();
+    vocab
+        .membership_classes
+        .retain(|(g, m, _)| !doomed_ids.contains(g) && !m.is_some_and(|m| doomed_ids.contains(&m)));
     vocab.classes.retain(|k, _| !doomed.contains(k));
+    for c in vocab.classes.values_mut() {
+        if c.live_memberships.is_some() {
+            c.live_memberships = Some(
+                vocab
+                    .membership_classes
+                    .iter()
+                    .filter(|(g, _, _)| *g == c.id)
+                    .map(|(_, _, n)| n)
+                    .sum(),
+            );
+        }
+    }
     for s in vocab.class_sets.values_mut() {
         s.members.retain(|m| !doomed.contains(&fold(m)));
     }
@@ -1378,9 +1401,36 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     });
 }
 
-/// After a simulated migration span the membership counts are unknown: a
-/// drop or a `run:` program may close membership. The diff then defers the
-/// role-change membership check to the apply's re-diff after the chain.
+/// Can `step` change membership rows in a way the simulation does not
+/// follow? A `run:` program is opaque. `drop_class` closes the entities of
+/// the dropped classes (and of the classes that use them as a dimension)
+/// with their memberships as group or member, which `simulate_drop_class`
+/// recomputes exactly. Renames, moves, merges and the parameter / list
+/// drops touch no entity or membership row. Exhaustive on purpose: a new
+/// step kind must answer.
+fn step_may_close_membership(step: &MigrationStep) -> bool {
+    match step {
+        MigrationStep::Run(_) => true,
+        MigrationStep::DropClass { .. }
+        | MigrationStep::RenameClass { .. }
+        | MigrationStep::RenameParameter { .. }
+        | MigrationStep::RenameValueList { .. }
+        | MigrationStep::RenameListMember { .. }
+        | MigrationStep::MoveParameter { .. }
+        | MigrationStep::MergeParameter { .. }
+        | MigrationStep::MergeListMember { .. }
+        | MigrationStep::DropParameter { .. }
+        | MigrationStep::DropValueList { .. }
+        | MigrationStep::DropListMember { .. } => false,
+    }
+}
+
+/// After a simulated span with a step whose effect on membership the
+/// simulation cannot follow ([`step_may_close_membership`]: a `run:`
+/// program) the membership counts are unknown. The
+/// diff then defers the role-change membership check to the apply's
+/// re-diff after the chain; every other span keeps the exact pre-chain
+/// counts, so the blocker refuses the apply before anything is written.
 fn forget_membership_counts(vocab: &mut DbVocab) {
     for c in vocab.classes.values_mut() {
         c.live_memberships = None;
@@ -1400,7 +1450,7 @@ fn simulate_span(
     warnings: &mut Vec<String>,
     blocked: &mut Vec<String>,
 ) {
-    if !m.steps.is_empty() {
+    if m.steps.iter().any(step_may_close_membership) {
         forget_membership_counts(vocab);
     }
     for step in &m.steps {
@@ -3080,8 +3130,8 @@ fn revise_identity_row(
 /// structural `SetMembership` applier share this one site.
 ///
 /// The group-class gate lives here, so it covers every membership writer:
-/// a row whose group entity is not of a group class is refused unless
-/// `allow_non_group_class` (`structural::check_group_class`).
+/// a row whose group is not of a group class is refused unless the gate is
+/// `Allowed` (`structural::check_group_class`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_membership_row(
     conn: &Connection,
@@ -3091,9 +3141,9 @@ pub(crate) fn insert_membership_row(
     alternative_id: Option<i64>,
     included: bool,
     version: i64,
-    allow_non_group_class: bool,
+    gate: crate::structural::MembershipGate<'_>,
 ) -> Result<(), DbError> {
-    crate::structural::check_group_class(conn, group_entity_id, allow_non_group_class)?;
+    crate::structural::check_group_class(conn, gate)?;
     conn.execute(
         "INSERT INTO membership \
            (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
@@ -3110,6 +3160,8 @@ pub(crate) fn insert_membership_row(
 pub(crate) fn insert_base_membership_row(
     conn: &Connection,
     c: i64,
+    group_class_id: i64,
+    group: &str,
     group_entity_id: i64,
     member_entity_id: i64,
 ) -> Result<(), DbError> {
@@ -3121,7 +3173,10 @@ pub(crate) fn insert_base_membership_row(
         None,
         true,
         1,
-        false,
+        crate::structural::MembershipGate::Check {
+            class_id: group_class_id,
+            group,
+        },
     )
 }
 
@@ -3851,7 +3906,7 @@ fn execute_action(
                      overridden"
                 )),
                 None => {
-                    insert_base_membership_row(conn, c, gid, mid)?;
+                    insert_base_membership_row(conn, c, gc, group, gid, mid)?;
                 }
             }
         }

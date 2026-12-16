@@ -40,6 +40,14 @@ version.
   that has membership away from `group` needs the same flag (a template
   apply that would do it is blocked). A template's seed memberships must
   use groups of classes it declares `role: group`.
+- **Rust API (breaking for struct literals):** `StructuralChange::CreateClass`
+  gains `role: Option<ClassRole>`, `StructuralChange::SetMembership` gains
+  `allow_non_group_class: bool`, and the template IR's `Class` gains
+  `role: ClassRole` (all serde-defaulted, so JSON/YAML inputs are
+  unaffected). New `StructuralChange::SetClassRole` and `types::ClassRole`.
+- `CreateClass` on an existing class now refuses a stated `role` that
+  differs from the class's role (before, a re-stated class was a NoOp);
+  without `role` it stays a NoOp.
 
 ### Removed
 
@@ -47,7 +55,8 @@ version.
   `refinement` role); `realizes_edge` reads the role. `refinement_classes`
   is no longer a reserved key.
 - `verbs::set_class_refinement` / Python `db.set_class_refinement`
-  (replaced by `set_class_role`).
+  (replaced by `set_class_role`) and the constant
+  `verbs::REFINEMENT_CLASSES_KEY`.
 
 ## [0.1.0] - 2026-12-09
 

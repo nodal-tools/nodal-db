@@ -1368,47 +1368,87 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
         .cloned()
         .collect();
     vocab.removed_classes.retain(|k, _| !closed.contains(k));
-    // The cascade closes the memberships of the doomed classes' entities,
-    // as group or member: recompute the survivors' counts.
+    // The entity cascade, as the real class delete runs it
+    // (`object_delete::cascade_edges`): every entity of a doomed class, then,
+    // transitively, every entity with a closed element (edge B1), whatever
+    // its class — this reaches surviving classes whose dimension is a class
+    // set containing a doomed class. Membership rows with a closed group or
+    // member close with them.
     let doomed_ids: HashSet<i64> = vocab
         .classes
         .iter()
         .filter(|(k, _)| doomed.contains(*k))
         .map(|(_, c)| c.id)
         .collect();
+    let mut closed_ents: HashSet<i64> = vocab
+        .entities
+        .values()
+        .filter(|e| doomed_ids.contains(&e.class_id))
+        .map(|e| e.id)
+        .collect();
+    loop {
+        let more: Vec<i64> = vocab
+            .entities
+            .values()
+            .filter(|e| {
+                !closed_ents.contains(&e.id)
+                    && e.element_ids.iter().any(|el| closed_ents.contains(el))
+            })
+            .map(|e| e.id)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        closed_ents.extend(more);
+    }
     vocab
-        .membership_classes
-        .retain(|(g, m, _)| !doomed_ids.contains(g) && !m.is_some_and(|m| doomed_ids.contains(&m)));
+        .membership_rows
+        .retain(|(g, m, _)| !closed_ents.contains(g) && !closed_ents.contains(m));
+    vocab.entities.retain(|_, e| !closed_ents.contains(&e.id));
     vocab.classes.retain(|k, _| !doomed.contains(k));
+    // Recount what the role-change blockers read (known counts only).
     for c in vocab.classes.values_mut() {
         if c.live_memberships.is_some() {
             c.live_memberships = Some(
                 vocab
-                    .membership_classes
+                    .membership_rows
                     .iter()
-                    .filter(|(g, _, _)| *g == c.id)
-                    .map(|(_, _, n)| n)
-                    .sum(),
+                    .filter(|(_, _, gc)| *gc == c.id)
+                    .count() as i64,
+            );
+        }
+        if c.live_entities.is_some() {
+            c.live_entities = Some(
+                vocab
+                    .entities
+                    .values()
+                    .filter(|e| e.class_id == c.id)
+                    .count() as i64,
             );
         }
     }
     for s in vocab.class_sets.values_mut() {
         s.members.retain(|m| !doomed.contains(&fold(m)));
     }
-    vocab.entities.retain(|(c, _), _| !doomed.contains(c));
-    vocab.memberships.retain(|m| {
-        !doomed.contains(&fold(&m.group_class)) && !doomed.contains(&fold(&m.member_class))
-    });
+    let live_key =
+        |class: &str, name: &str| vocab.entities.contains_key(&(fold(class), fold(name)));
+    let keep: Vec<bool> = vocab
+        .memberships
+        .iter()
+        .map(|m| live_key(&m.group_class, &m.group) && live_key(&m.member_class, &m.member))
+        .collect();
+    let mut keep = keep.into_iter();
+    vocab.memberships.retain(|_| keep.next().unwrap_or(false));
 }
 
-/// Can `step` change membership rows in a way the simulation does not
-/// follow? A `run:` program is opaque. `drop_class` closes the entities of
-/// the dropped classes (and of the classes that use them as a dimension)
-/// with their memberships as group or member, which `simulate_drop_class`
-/// recomputes exactly. Renames, moves, merges and the parameter / list
-/// drops touch no entity or membership row. Exhaustive on purpose: a new
-/// step kind must answer.
-fn step_may_close_membership(step: &MigrationStep) -> bool {
+/// Can `step` change the counts the role-change blockers read (current
+/// membership per group class, current entities per class) in a way the
+/// simulation does not follow? A `run:` program is opaque. `drop_class`
+/// closes entities and their membership, which `simulate_drop_class`
+/// recomputes by running the entity cascade on the snapshot. Renames, moves,
+/// merges and the parameter / list drops touch no entity or membership row.
+/// Exhaustive on purpose: a new step kind must answer.
+fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
     match step {
         MigrationStep::Run(_) => true,
         MigrationStep::DropClass { .. }
@@ -1425,13 +1465,14 @@ fn step_may_close_membership(step: &MigrationStep) -> bool {
     }
 }
 
-/// After a simulated span with a step whose effect on membership the
-/// simulation cannot follow ([`step_may_close_membership`]: a `run:`
-/// program) the membership counts are unknown. The
-/// diff then defers the role-change membership check to the apply's
-/// re-diff after the chain; every other span keeps the exact pre-chain
-/// counts, so the blocker refuses the apply before anything is written.
-fn forget_membership_counts(vocab: &mut DbVocab) {
+/// After a simulated span with a step the simulation cannot follow
+/// ([`step_is_opaque_to_counts`]: a `run:` program) the counts the
+/// role-change blockers read are unknown: current membership per group
+/// class (leaving `group`) and current entities per class (leaving
+/// `refinement`). The diff then defers those checks to the apply's re-diff
+/// after the chain; every other span keeps exact counts, so a blocker
+/// refuses the apply before anything is written.
+fn forget_live_counts(vocab: &mut DbVocab) {
     for c in vocab.classes.values_mut() {
         c.live_memberships = None;
         c.live_entities = None;
@@ -1451,8 +1492,8 @@ fn simulate_span(
     warnings: &mut Vec<String>,
     blocked: &mut Vec<String>,
 ) {
-    if m.steps.iter().any(step_may_close_membership) {
-        forget_membership_counts(vocab);
+    if m.steps.iter().any(step_is_opaque_to_counts) {
+        forget_live_counts(vocab);
     }
     for step in &m.steps {
         match step {

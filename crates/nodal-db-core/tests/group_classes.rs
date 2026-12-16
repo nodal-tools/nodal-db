@@ -995,3 +995,85 @@ fn resolution_reads_only_membership_of_group_classes() {
     assert_eq!(count(&db, "membership_base_flat"), 1);
     assert_eq!(audit_count(&db), 0);
 }
+
+/// v1 for the class-set cascade cases: class set `anything = [legacy,
+/// other]`; `wrap: [{class_set: anything}, other]` holds `x1__o1` over
+/// (legacy:x1, other:o1); `region` (group) holds it; `link` (refinement,
+/// same dimensions) holds a link over (x1, o1).
+const SET_V1: &str = r#"
+template: {name: sets, version: "1"}
+class_sets:
+  - name: anything
+    members: [legacy, other]
+classes:
+  - name: legacy
+  - name: other
+  - name: wrap
+    dimensions: [{class_set: anything}, other]
+  - name: link
+    dimensions: [{class_set: anything}, other]
+    role: refinement
+  - name: region
+    role: group
+seed:
+  entities:
+    - {class: legacy, name: x1}
+    - {class: other, name: o1}
+    - {class: wrap, elements: [x1, o1]}
+    - {class: link, name: l1, elements: [x1, o1]}
+    - {class: region, name: r1}
+  memberships:
+    - {group: {class: region, entity: r1}, member: {class: wrap, entity: x1__o1}}
+"#;
+
+/// v2 drops `legacy` (migration step) and declares `region` and `link`
+/// with the given role lines.
+fn set_v2(region_role: &str, link_role: &str) -> String {
+    format!(
+        "template: {{name: sets, version: \"2\"}}\nclass_sets:\n  - name: anything\n    \
+         members: [other]\nclasses:\n  - name: other\n  - name: wrap\n    dimensions: \
+         [{{class_set: anything}}, other]\n  - name: link\n    dimensions: [{{class_set: \
+         anything}}, other]\n{link_role}  - name: region\n{region_role}seed:\n  entities:\n    \
+         - {{class: other, name: o1}}\n    - {{class: region, name: r1}}\nmigrations:\n  - from: \
+         \"1\"\n    to: \"2\"\n    steps:\n      - drop_class: {{class: legacy}}\n"
+    )
+}
+
+fn set_db(dir: &Path) -> PathBuf {
+    let db = dir.join("s.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, SET_V1).unwrap();
+    assert_eq!(live_memberships(&db), 1);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    db
+}
+
+/// A `drop_class` closes, through the entity cascade, the entities of a
+/// surviving class whose dimension is a class set containing the dropped
+/// class, with their membership: a group class whose only member was such
+/// an entity can leave `group` in the same upgrade.
+#[test]
+fn a_drop_through_a_class_set_dimension_closes_the_membership_in_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = set_db(dir.path());
+    let v2 = set_v2("", "    role: refinement\n");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(p.blocked.is_empty(), "{p}");
+    apply_text(&db, &v2).unwrap();
+    assert!(groups(&db).is_empty());
+    assert_eq!(live_memberships(&db), 0);
+}
+
+/// The same cascade closes the links of a refinement class with a class-set
+/// dimension: it can leave `refinement` in the same upgrade.
+#[test]
+fn a_drop_through_a_class_set_dimension_closes_the_links_in_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = set_db(dir.path());
+    let v2 = set_v2("    role: group\n", "");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(p.blocked.is_empty(), "{p}");
+    apply_text(&db, &v2).unwrap();
+    assert!(with_role(&db, "refinement").is_empty());
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
+}

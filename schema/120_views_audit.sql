@@ -848,7 +848,8 @@ WHERE group_entity_id = member_entity_id;
 -- of a class whose `role` is not 'group'. The core writes
 -- such a row only when the write sets `allow_role_mismatch`; it also
 -- appears when a class with membership leaves the 'group' role with that
--- flag, or through raw SQL. The resolution views treat these rows like any other.
+-- flag, or through raw SQL. The resolution views ignore these rows
+-- (`membership_in_group_class`); this audit is where they show.
 -- @surface: advisory
 CREATE VIEW audit_membership_non_group_class AS
 SELECT e.entity_class_id AS group_class_id, m.group_entity_id, m.member_entity_id,

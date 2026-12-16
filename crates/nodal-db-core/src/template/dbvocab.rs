@@ -154,6 +154,8 @@ pub struct DbUnit {
 #[derive(Clone, Debug)]
 pub struct DbEntity {
     pub id: i64,
+    /// The class id (stable across renames, also simulated ones).
+    pub class_id: i64,
     pub class: String,
     pub name: String,
     pub description: Option<String>,
@@ -188,10 +190,10 @@ pub struct DbVocab {
     pub entities: BTreeMap<(String, String), DbEntity>,
     /// Base (alternative-NULL, included) membership rows.
     pub memberships: Vec<DbMembership>,
-    /// Every current membership row, counted per (group class id, member
-    /// class id): what a simulated `drop_class` uses to recompute
-    /// [`DbClass::live_memberships`].
-    pub membership_classes: Vec<(i64, Option<i64>, i64)>,
+    /// Every current membership row whose group is a current entity, as
+    /// (group entity id, member entity id, group class id): what a simulated
+    /// `drop_class` uses to recompute [`DbClass::live_memberships`].
+    pub membership_rows: Vec<(i64, i64, i64)>,
     /// The full Decision-7 `presentation` document (whole JSON value — the
     /// template owns only its two keys; foreign keys are preserved on write).
     pub presentation: Option<serde_json::Value>,
@@ -347,28 +349,27 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
-        // Current membership rows (any alternative, included or not) per
-        // (class of the current group entity, class of the member entity).
+        // Every current membership row (any alternative, included or not)
+        // whose group is a current entity: (group, member, group's class).
         let mut live: BTreeMap<i64, i64> = BTreeMap::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT g.entity_class_id, me.entity_class_id, count(*) FROM membership m \
+                "SELECT m.group_entity_id, m.member_entity_id, g.entity_class_id \
+                 FROM membership m \
                  JOIN entity g ON g.id = m.group_entity_id AND g.valid_to_commit IS NULL \
-                 LEFT JOIN entity me ON me.id = m.member_entity_id \
-                   AND me.valid_to_commit IS NULL \
-                 WHERE m.valid_to_commit IS NULL GROUP BY ALL",
+                 WHERE m.valid_to_commit IS NULL",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, i64>(1)?,
                     r.get::<_, i64>(2)?,
                 ))
             })?;
             for row in rows {
-                let (g, m, n) = row?;
-                *live.entry(g).or_default() += n;
-                v.membership_classes.push((g, m, n));
+                let (g, m, gc) = row?;
+                *live.entry(gc).or_default() += 1;
+                v.membership_rows.push((g, m, gc));
             }
         }
         // Current entities per class.
@@ -762,6 +763,7 @@ pub(crate) fn read_vocab(
                 (cf.clone(), fold(&name)),
                 DbEntity {
                     id,
+                    class_id: cid,
                     class: cname.clone(),
                     name,
                     description,

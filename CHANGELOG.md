@@ -46,7 +46,10 @@ version.
   10).** `membership_resolved`, `membership_flat`, `membership_base_flat`,
   `scenario_contents`, `scenario_diff`, `entity_activation_resolved` /
   `entity_activation_in` (a group's deactivation propagating to its
-  members) and `resolved_value_rows` read only membership whose group is a
+  members), `resolved_value_rows`, `audit_missing_required_value` (through
+  activation) and `audit_membership_cycle` (a cycle among membership of
+  non-group classes is no longer reported there; such rows show only in
+  `audit_membership_non_group_class`) read only membership whose group is a
   current entity of a class with role `group`, as `realizes_edge` reads
   only refinement classes. Other membership rows are kept, reported by
   `audit_membership_non_group_class`, and ignored. A membership row whose

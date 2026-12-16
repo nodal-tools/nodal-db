@@ -223,7 +223,9 @@ Activation rows of alternatives outside the scenario play no part.
   activation.
 - Every membership reader (`membership_resolved`, `membership_flat`,
   `membership_base_flat`, `scenario_contents`, `scenario_diff`, the
-  activation propagation) reads only rows whose group is a current entity
+  activation propagation and so `resolved_value_rows` and
+  `audit_missing_required_value`, and `audit_membership_cycle`, which no
+  longer sees cycles among such rows) reads only rows whose group is a current entity
   of a class with role `group`; other rows (written with
   `allow_role_mismatch`) are ignored and reported by
   `audit_membership_non_group_class`. Likewise `realizes_edge` reads only
@@ -304,8 +306,10 @@ What nodal-db does with a file whose surface differs from its own:
   `ReadSurfaceStale` (`conn::with_read`). From 1.0.0 the objects of one
   contract major are compatible; **through 0.x a revision may change what
   an object returns** (revision 9: `resolved_value_rows` leaves out
-  inactive entities; revision 10: the membership views and activation
-  read only groups of classes with role `group`), so on an older file such a read returns the older
+  inactive entities; revision 10: the membership views, activation and
+  the audits built on them (`audit_membership_cycle`,
+  `audit_missing_required_value`) read only groups of classes with role
+  `group`), so on an older file such a read returns the older
   answer until the file is refreshed. A file of another contract major is always read
   through this build's objects. Do not `ATTACH` another nodal-db file
   inside such a read: the temporary copies would shadow its views too.

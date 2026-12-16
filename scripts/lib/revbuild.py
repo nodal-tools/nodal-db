@@ -272,10 +272,57 @@ def sccache_basedirs(target_dir):
     return dirs
 
 
-def cargo_build(tool, target_dir, bin_name, features=None, package=None, quiet=True):
+SOURCE_MARKER = ".ab-last-source"
+
+
+def touch_tree(root, now=None):
+    """Set the mtime of every regular file under `root` to `now`."""
+    now = time.time() if now is None else now
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            path = os.path.join(dirpath, name)
+            if os.path.isfile(path) and not os.path.islink(path):
+                os.utime(path, (now, now))
+
+
+def claim_target(target_dir, src_root):
+    """Make `target_dir` safe to build the checkout at `src_root` in.
+
+    Several revision checkouts share one target directory (the arms of a
+    gate, the revisions of a check). Cargo keys a workspace's path crates by
+    their path RELATIVE to the workspace root, and checks a unit's freshness
+    by the mtimes of its sources relative to the package root. So a second
+    checkout of the same workspace finds the first checkout's units "fresh"
+    whenever its own files are older than that build (an extract keeps the
+    commit's mtimes), and cargo hands back the other revision's binary,
+    silently. When the last checkout built here was another one, every file
+    of this checkout is touched first, which makes its units dirty: cargo
+    rebuilds what differs (sccache keeps that cheap) and nothing else."""
+    if src_root is None:
+        return
+    os.makedirs(target_dir, exist_ok=True)
+    marker = os.path.join(target_dir, SOURCE_MARKER)
+    src_root = os.path.realpath(src_root)
+    try:
+        with open(marker) as f:
+            last = f.read().strip()
+    except OSError:
+        last = None
+    if last != src_root:
+        touch_tree(src_root)
+    with open(marker + ".tmp", "w") as f:
+        f.write(src_root)
+    os.replace(marker + ".tmp", marker)
+
+
+def cargo_build(tool, target_dir, bin_name, features=None, package=None, quiet=True,
+                src_root=None):
     """`cargo build --release` of the crate (or workspace `package`) at
     `tool` into `target_dir` (environment: `cargo_env`); returns the built
-    binary's path."""
+    binary's path. `src_root`, the extracted checkout `tool` lives in, is
+    claimed first (`claim_target`), so a target directory shared between
+    checkouts never returns another checkout's binary."""
+    claim_target(target_dir, src_root)
     cmd = ["cargo", "build", "--release"]
     if quiet:
         cmd.append("--quiet")
@@ -306,7 +353,7 @@ def build_tool(repo, rev, tool_dir, tool_rel, work, bin_name, features=None,
         return binary, key, src
     t0 = time.time()
     log(f"{rev} ({key}): building ...")
-    built = cargo_build(tool, os.path.join(work, "target"), bin_name, features)
+    built = cargo_build(tool, os.path.join(work, "target"), bin_name, features, src_root=src)
     os.makedirs(os.path.dirname(binary), exist_ok=True)
     shutil.copy2(built, binary + ".tmp")
     os.replace(binary + ".tmp", binary)

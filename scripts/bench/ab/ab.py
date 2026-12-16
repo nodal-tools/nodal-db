@@ -246,7 +246,8 @@ class Arm:
             return
         t0 = time.time()
         log(f"{self.name} {self.rev} ({self.key}): building the harness ...")
-        built = revbuild.cargo_build(self.tool, os.path.join(work, "target"), BIN, features)
+        built = revbuild.cargo_build(self.tool, os.path.join(work, "target"), BIN, features,
+                                     src_root=self.src)
         install(built, self.binary)
         log(f"{self.name}: built in {time.time() - t0:.0f} s")
 
@@ -262,7 +263,7 @@ class Arm:
         t0 = time.time()
         log(f"{self.name}: building the nodal-db CLI ...")
         built = revbuild.cargo_build(self.src, os.path.join(work, "target"), "nodal-db",
-                                     package="nodal-db-cli")
+                                     package="nodal-db-cli", src_root=self.src)
         install(built, self.cli)
         log(f"{self.name}: CLI built in {time.time() - t0:.0f} s")
 

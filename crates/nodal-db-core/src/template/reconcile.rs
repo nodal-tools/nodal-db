@@ -1434,6 +1434,7 @@ fn step_may_close_membership(step: &MigrationStep) -> bool {
 fn forget_membership_counts(vocab: &mut DbVocab) {
     for c in vocab.classes.values_mut() {
         c.live_memberships = None;
+        c.live_entities = None;
     }
 }
 
@@ -1897,6 +1898,26 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         None => p.notes.push(format!(
                             "class {:?}: leaves role group; its membership is checked after \
                              the migration steps",
+                            c.name
+                        )),
+                    }
+                }
+                if db.role == ClassRole::Refinement && c.role != ClassRole::Refinement {
+                    match db.live_entities {
+                        Some(n) if n > 0 => {
+                            p.blocked.push(format!(
+                                "class {:?}: the template declares role {}, but it is a \
+                                 refinement class with {n} current entit(y/ies) (links) — \
+                                 declare role: refinement, or delete its entities first (a \
+                                 migration step or the API)",
+                                c.name, c.role
+                            ));
+                            continue;
+                        }
+                        Some(_) => {}
+                        None => p.notes.push(format!(
+                            "class {:?}: leaves role refinement; its entities are checked \
+                             after the migration steps",
                             c.name
                         )),
                     }

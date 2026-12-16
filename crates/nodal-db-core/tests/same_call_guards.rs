@@ -233,7 +233,7 @@ fn include_ab_in_g() -> SC {
         member: addr("link", "ab"),
         alternative: None,
         included: Some(true),
-        allow_non_group_class: false,
+        allow_role_mismatch: false,
     }
 }
 
@@ -343,7 +343,7 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
                     member: addr("link", "ab"),
                     alternative: None,
                     included: None,
-                    allow_non_group_class: false,
+                    allow_role_mismatch: false,
                 },
             ],
             object_deletes: vec![(

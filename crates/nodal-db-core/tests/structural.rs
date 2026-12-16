@@ -708,7 +708,7 @@ fn same_commit_membership_create_then_close() {
         member: addr("m"),
         alternative: None,
         included,
-        allow_non_group_class: false,
+        allow_role_mismatch: false,
     };
     // Create then close the base row in ONE commit: uncommitted insert DELETEd.
     let r = cs(&db, vec![mem(Some(true)), mem(None)]);
@@ -780,7 +780,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: Some(true),
-            allow_non_group_class: false,
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Updated);
@@ -807,7 +807,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: Some("Base".into()),
             included: Some(false),
-            allow_non_group_class: false,
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(
@@ -826,7 +826,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: None,
-            allow_non_group_class: false,
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Cleared);

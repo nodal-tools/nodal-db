@@ -91,6 +91,7 @@ From `schema/090_views_resolution.sql`.
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only) |
+| `membership_in_group_class` | view | The membership rows that resolution reads |
 | `membership_resolved` | view | Membership resolution, pass 1 |
 | `realizes_edge` | view | Refinement edges |
 | `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |

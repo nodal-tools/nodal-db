@@ -36,13 +36,25 @@ version.
 - **A membership write needs a group of a group class.** A `SetMembership`
   (Python op `set_membership`) that adds a membership row whose group's
   class role is not `group` is refused unless it sets
-  `allow_non_group_class`; closing a row is always allowed. Moving a class
-  that has membership away from `group` needs the same flag (a template
-  apply that would do it is blocked). A template's seed memberships must
-  use groups of classes it declares `role: group`.
+  `allow_role_mismatch`; closing a row is always allowed. Moving a class
+  that has membership away from `group`, or a class that has entities
+  (links) away from `refinement`, needs the same flag (a template apply
+  that would do it is blocked). A template's seed memberships must use
+  groups of classes it declares `role: group`. `allow_role_mismatch` is the
+  one override for data that does not match its class's role.
+- **Resolution follows the role (behaviour change, read-surface revision
+  10).** `membership_resolved`, `membership_flat`, `membership_base_flat`,
+  `scenario_contents`, `scenario_diff`, `entity_activation_resolved` /
+  `entity_activation_in` (a group's deactivation propagating to its
+  members) and `resolved_value_rows` read only membership whose group is a
+  current entity of a class with role `group`, as `realizes_edge` reads
+  only refinement classes. Other membership rows are kept, reported by
+  `audit_membership_non_group_class`, and ignored. A membership row whose
+  group entity is closed is no longer listed by `scenario_contents(…,
+  include_inactive := TRUE)`.
 - **Rust API (breaking for struct literals):** `StructuralChange::CreateClass`
   gains `role: Option<ClassRole>`, `StructuralChange::SetMembership` gains
-  `allow_non_group_class: bool`, and the template IR's `Class` gains
+  `allow_role_mismatch: bool`, and the template IR's `Class` gains
   `role: ClassRole` (all serde-defaulted, so JSON/YAML inputs are
   unaffected). New `StructuralChange::SetClassRole` and `types::ClassRole`.
 - `CreateClass` on an existing class now refuses a stated `role` that

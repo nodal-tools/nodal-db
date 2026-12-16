@@ -182,15 +182,15 @@ def test_group_role_gates_membership(db):
     # A node group needs the flag, and the audit reports it.
     node_group = {"op": "set_membership", "group": ("node", "n1"), "member": ("node", "n2"),
                   "included": True}
-    with pytest.raises(nodal_db.ApiError, match="allow_non_group_class"):
+    with pytest.raises(nodal_db.ApiError, match="allow_role_mismatch"):
         db.commit_structural([node_group], user="t")
-    db.commit_structural([dict(node_group, allow_non_group_class=True)], user="t")
+    db.commit_structural([dict(node_group, allow_role_mismatch=True)], user="t")
     n = one(db, "SELECT count(*) AS n FROM audit_membership_non_group_class")["n"]
     assert n == 1
     # Leaving the group role with membership needs the flag too.
     with pytest.raises(nodal_db.ApiError, match="current membership"):
         db.set_class_role("region", "plain", user="t")
-    db.set_class_role("region", "plain", user="t", allow_non_group_class=True)
+    db.set_class_role("region", "plain", user="t", allow_role_mismatch=True)
     assert role(db, "region") == "plain"
 
 

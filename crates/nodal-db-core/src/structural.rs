@@ -183,7 +183,7 @@ fn apply_one(
             member,
             alternative,
             included,
-            allow_non_group_class,
+            allow_role_mismatch,
         } => {
             let (id, e) = apply_set_membership(
                 conn,
@@ -192,7 +192,7 @@ fn apply_one(
                 member,
                 alternative.as_deref(),
                 *included,
-                *allow_non_group_class,
+                *allow_role_mismatch,
                 folds,
             )?;
             (StructuralKind::Membership, id, e)
@@ -235,10 +235,9 @@ fn apply_one(
         StructuralChange::SetClassRole {
             class,
             role,
-            allow_non_group_class,
+            allow_role_mismatch,
         } => {
-            let (id, e) =
-                apply_set_class_role(conn, c, class, *role, *allow_non_group_class, folds)?;
+            let (id, e) = apply_set_class_role(conn, c, class, *role, *allow_role_mismatch, folds)?;
             (StructuralKind::Class, id, e)
         }
         StructuralChange::RenameClass {
@@ -1903,12 +1902,12 @@ pub(crate) fn apply_set_membership(
     member: &EntityAddr,
     alternative: Option<&str>,
     included: Option<bool>,
-    allow_non_group_class: bool,
+    allow_role_mismatch: bool,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
     let (gcid, gid) = resolve_entity_addr(conn, group, "group", folds)?;
     let (_, mid) = resolve_entity_addr(conn, member, "member", folds)?;
-    let gate = MembershipGate::new(gcid, &group.name, allow_non_group_class);
+    let gate = MembershipGate::new(gcid, &group.name, allow_role_mismatch);
     let alt_id: Option<i64> = match alternative {
         Some(a) => Some(
             find_alternative(conn, a)?
@@ -2159,18 +2158,29 @@ pub(crate) fn class_live_memberships(conn: &Connection, cid: i64) -> Result<i64,
     )?)
 }
 
+/// The number of current entities of class `cid`.
+pub(crate) fn class_live_entities(conn: &Connection, cid: i64) -> Result<i64, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM entity WHERE entity_class_id = ? AND valid_to_commit IS NULL",
+        params![cid],
+        |r| r.get(0),
+    )?)
+}
+
 /// The checks of a role change of class `cid` (named `class`) from `old`
 /// to `new`, on every path that sets a role of an existing class (the
 /// structural `SetClassRole`, the template's `UpdateClass`): the new role's
-/// dimension count, and, leaving `Group`, no current membership with a group
-/// of the class unless `allow_non_group_class`.
+/// dimension count; leaving `Group`, no current membership with a group of
+/// the class, and leaving `Refinement`, no current entity (link) of the
+/// class, unless `allow_role_mismatch` (the data then stays and no longer
+/// matches the role).
 pub(crate) fn check_role_change(
     conn: &Connection,
     cid: i64,
     class: &str,
     old: ClassRole,
     new: ClassRole,
-    allow_non_group_class: bool,
+    allow_role_mismatch: bool,
 ) -> Result<(), DbError> {
     if old == new {
         return Ok(());
@@ -2181,14 +2191,24 @@ pub(crate) fn check_role_change(
         |r| r.get(0),
     )?;
     check_role_dims(class, new, dims as usize)?;
-    if old == ClassRole::Group && !allow_non_group_class {
+    if old == ClassRole::Refinement && !allow_role_mismatch {
+        let n = class_live_entities(conn, cid)?;
+        if n > 0 {
+            return Err(DbError::Api(format!(
+                "set_class_role: class {class:?} is a refinement class with {n} current \
+                 entit(y/ies) (refinement links); delete them first, or set \
+                 allow_role_mismatch to keep them as plain 2-D entities"
+            )));
+        }
+    }
+    if old == ClassRole::Group && !allow_role_mismatch {
         let n = class_live_memberships(conn, cid)?;
         if n > 0 {
             return Err(DbError::Api(format!(
                 "set_class_role: class {class:?} has {n} current membership row(s) with a \
                  group of the class; close them first (set_membership with included = \
                  None earlier in the save, or a purge of memberships in an earlier save: \
-                 purges run after the structural changes), or set allow_non_group_class to \
+                 purges run after the structural changes), or set allow_role_mismatch to \
                  keep them as membership outside a group class"
             )));
         }
@@ -2203,7 +2223,7 @@ pub(crate) fn apply_set_class_role(
     c: i64,
     class: &str,
     role: ClassRole,
-    allow_non_group_class: bool,
+    allow_role_mismatch: bool,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
     let cid = find_entity_class(conn, class)?
@@ -2213,7 +2233,7 @@ pub(crate) fn apply_set_class_role(
     if row.role == role {
         return Ok((cid, StructuralEffect::NoOp));
     }
-    check_role_change(conn, cid, class, row.role, role, allow_non_group_class)?;
+    check_role_change(conn, cid, class, row.role, role, allow_role_mismatch)?;
     row.role = role;
     revise_ec_row(conn, c, &row)?;
     Ok((cid, StructuralEffect::Updated))
@@ -2226,14 +2246,14 @@ pub(crate) enum MembershipGate<'a> {
     /// Check that the group's class (`class_id`, resolved by the caller;
     /// `group` names the group entity for the message) has role `group`.
     Check { class_id: i64, group: &'a str },
-    /// The write set `allow_non_group_class`.
+    /// The write set `allow_role_mismatch`.
     Allowed,
 }
 
 impl<'a> MembershipGate<'a> {
-    /// The gate of a write with or without `allow_non_group_class`.
-    pub(crate) fn new(class_id: i64, group: &'a str, allow_non_group_class: bool) -> Self {
-        if allow_non_group_class {
+    /// The gate of a write with or without `allow_role_mismatch`.
+    pub(crate) fn new(class_id: i64, group: &'a str, allow_role_mismatch: bool) -> Self {
+        if allow_role_mismatch {
             MembershipGate::Allowed
         } else {
             MembershipGate::Check { class_id, group }
@@ -2261,7 +2281,7 @@ pub(crate) fn check_group_class(
     Err(DbError::Api(format!(
         "set_membership: group {group:?} is of class {:?}, which is not a group class \
          (role {}); set the class's role to group first (set_class_role, or role on \
-         create_class, earlier in the save), or set allow_non_group_class on the \
+         create_class, earlier in the save), or set allow_role_mismatch on the \
          membership write",
         row.name, row.role
     )))

@@ -791,7 +791,7 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
         "set_class_role" => StructuralChange::SetClassRole {
             class: req_str(obj, &op, "class")?,
             role: class_role_from_str(&req_str(obj, &op, "role")?)?,
-            allow_non_group_class: opt_bool(obj, "allow_non_group_class")?.unwrap_or(false),
+            allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,
@@ -833,7 +833,7 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 member,
                 alternative: opt_str(obj, "alternative")?,
                 included: opt_bool(obj, "included")?,
-                allow_non_group_class: opt_bool(obj, "allow_non_group_class")?.unwrap_or(false),
+                allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
             }
         }
         other => {

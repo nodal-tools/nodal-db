@@ -77,26 +77,46 @@ QUALIFY n_candidates > 1;
 -- binds at creation, and it reads the activation rule.)
 
 -- ---------------------------------------------------------------------------
+-- The membership rows that resolution reads: current rows whose group
+-- entity is a current entity of a class with role 'group'. The role is the
+-- switch, as for refinement links (`realizes_edge`): membership whose group
+-- is of another class (written with `allow_role_mismatch`, or left by a
+-- role change with it) is ignored by every resolution view and reported by
+-- `audit_membership_non_group_class`. The group-class entities are found
+-- first (a scan of the few group classes' entities), then the membership
+-- rows by a hash semi-join: no per-row lookup.
+-- @surface: internal
+CREATE VIEW membership_in_group_class AS
+SELECT m.group_entity_id, m.member_entity_id, m.alternative_id, m.included
+FROM membership m
+WHERE m.valid_to_commit IS NULL
+  AND m.group_entity_id IN (
+    SELECT _mg_e.id FROM entity _mg_e
+    JOIN entity_class _mg_ec
+      ON _mg_ec.id = _mg_e.entity_class_id AND _mg_ec.valid_to_commit IS NULL
+     AND _mg_ec.role = 'group'
+    WHERE _mg_e.valid_to_commit IS NULL);
+
 -- Membership resolution, pass 1: base membership
 -- (alternative_id NULL, rank 0) overridden by the highest-ranked
--- alternative-scoped row per (scenario, group, member).
+-- alternative-scoped row per (scenario, group, member). Groups of group
+-- classes only (`membership_in_group_class`).
 -- @surface: stable
 CREATE VIEW membership_resolved AS
 WITH cand AS (
   SELECT s.id AS scenario_id, m.group_entity_id, m.member_entity_id, m.included, 0::INTEGER AS rank
-  FROM membership m
+  FROM membership_in_group_class m
   CROSS JOIN scenario s
-  WHERE m.alternative_id IS NULL AND m.valid_to_commit IS NULL AND s.valid_to_commit IS NULL
+  WHERE m.alternative_id IS NULL AND s.valid_to_commit IS NULL
   UNION ALL
   -- alternative-scoped rows require a current alternative and scenario
   -- (critique F1, same currency rule as value candidacy):
   SELECT sa.scenario_id, m.group_entity_id, m.member_entity_id, m.included, sa.rank
-  FROM membership m
+  FROM membership_in_group_class m
   JOIN scenario_alternative sa
     ON sa.alternative_id = m.alternative_id AND sa.valid_to_commit IS NULL
   JOIN alternative al ON al.id = m.alternative_id AND al.valid_to_commit IS NULL
   JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL
-  WHERE m.valid_to_commit IS NULL
 )
 SELECT scenario_id, group_entity_id, member_entity_id, included, rank
 FROM cand
@@ -127,19 +147,22 @@ SELECT * FROM flat;
 -- Base-only membership flattening, NOT gated on scenarios (a model must
 -- be definable "with everything on Base", and with
 -- zero scenarios the scenario-scoped views above are empty — base
--- membership and its cycles would be invisible). Rank-0 rows only.
+-- membership and its cycles would be invisible). Rank-0 rows only; groups of
+-- group classes only.
 -- @surface: stable
 CREATE VIEW membership_base_flat AS
-WITH RECURSIVE flat(group_entity_id, member_entity_id) AS (
+WITH RECURSIVE
+_mb_base AS (
   SELECT group_entity_id, member_entity_id
-  FROM membership
-  WHERE alternative_id IS NULL AND included AND valid_to_commit IS NULL
+  FROM membership_in_group_class
+  WHERE alternative_id IS NULL AND included
+),
+flat(group_entity_id, member_entity_id) AS (
+  SELECT group_entity_id, member_entity_id FROM _mb_base
   UNION
   SELECT f.group_entity_id, m.member_entity_id
   FROM flat f
-  JOIN membership m
-    ON m.group_entity_id = f.member_entity_id
-   AND m.alternative_id IS NULL AND m.included AND m.valid_to_commit IS NULL
+  JOIN _mb_base m ON m.group_entity_id = f.member_entity_id
 )
 SELECT * FROM flat;
 

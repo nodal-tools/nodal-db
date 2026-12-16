@@ -103,7 +103,14 @@ fn a_refinement_class_propagates_deactivation_and_plain_stops_it() {
     set_class_role(&db, "refines", ClassRole::Refinement, false, U).unwrap();
     assert_eq!(refinement_classes(&db).len(), 2);
 
-    set_class_role(&db, "realizes_plant", ClassRole::Plain, false, U).unwrap();
+    // Leaving the role with links needs the override (the links stay as
+    // plain 2-D entities); an empty refinement class leaves it freely.
+    let err = set_class_role(&db, "realizes_plant", ClassRole::Plain, false, U).unwrap_err();
+    assert!(
+        matches!(&err, DbError::Api(m) if m.contains("allow_role_mismatch")),
+        "{err}"
+    );
+    set_class_role(&db, "realizes_plant", ClassRole::Plain, true, U).unwrap();
     set_class_role(&db, "refines", ClassRole::Plain, false, U).unwrap();
     assert!(refinement_classes(&db).is_empty());
     assert_eq!(g1_state(&db), ((true, "default".to_string()), 0));

@@ -73,7 +73,7 @@ fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
     assert!(!ok);
     assert!(err.contains("plain, group or refinement"), "{err}");
 
-    // With membership, leaving group needs --allow-non-group-class.
+    // With membership, leaving group needs --allow-role-mismatch.
     commit_structural(
         &db,
         vec![StructuralChange::SetMembership {
@@ -87,7 +87,7 @@ fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
             },
             alternative: None,
             included: Some(true),
-            allow_non_group_class: false,
+            allow_role_mismatch: false,
         }],
         "t",
         "m",
@@ -96,9 +96,9 @@ fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
     .unwrap();
     let (ok, _, err) = set_role(&db, &["region", "plain"]);
     assert!(!ok);
-    assert!(err.contains("allow_non_group_class"), "{err}");
+    assert!(err.contains("allow_role_mismatch"), "{err}");
     assert_eq!(role(&db, "region"), "group");
-    let (ok, out, err) = set_role(&db, &["region", "plain", "--allow-non-group-class"]);
+    let (ok, out, err) = set_role(&db, &["region", "plain", "--allow-role-mismatch"]);
     assert!(ok, "{err}");
     assert!(out.contains("has role plain"), "{out}");
     assert_eq!(role(&db, "region"), "plain");

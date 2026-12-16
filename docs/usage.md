@@ -640,7 +640,7 @@ Set the role when the class is created, or change it later:
 === "Rust"
 
     `StructuralChange::CreateClass { role: Some(ClassRole::Group), .. }`,
-    `StructuralChange::SetClassRole { class, role, allow_non_group_class }`,
+    `StructuralChange::SetClassRole { class, role, allow_role_mismatch }`,
     or the own-commit verb
     `verbs::set_class_role(db_path, "region", ClassRole::Group, false, "alice")`.
 
@@ -674,17 +674,21 @@ Rules:
 - A membership write that adds a row (a new row, or a change of
   `included`) with a group of a class whose role is not `group` is refused,
   so a `node` cannot become a group by a scripting slip. The write can set
-  `allow_non_group_class` (Python dict key, Rust field) to allow it; such
+  `allow_role_mismatch` (Python dict key, Rust field) to allow it; such
   rows are reported by the advisory view `audit_membership_non_group_class`.
 - Closing a membership row (`included: None`) is always allowed.
 - Changing the role of a class that still has membership (current rows
   with a group of the class) away from `group` is refused unless the call
-  sets `allow_non_group_class` (CLI `--allow-non-group-class`); the
+  sets `allow_role_mismatch` (CLI `--allow-role-mismatch`); the
   membership then stays, and the audit reports it. Close it first (or
   `purge` scope `memberships`) to change the role cleanly.
-- The role is a declaration and a write rule only: the resolution views
-  (`membership_resolved`, `membership_flat`, `scenario_contents`,
-  activation) read every membership row, whatever the class.
+- **The role is the switch.** The resolution views
+  (`membership_resolved`, `membership_flat`, `membership_base_flat`,
+  `scenario_contents`, `scenario_diff`, and the propagation of a group's
+  deactivation) read only membership whose group is of a class with role
+  `group`. Rows with any other group (written with the flag, or left by a
+  role change with it) are kept and reported, but they have no effect
+  until the class is a group class again.
 - **Templates own the roles of the classes they declare**, as they own
   `active_by_default`: a template declares `role: group` (or
   `refinement`), and a class it declares without `role:` is `plain`. A
@@ -692,9 +696,18 @@ Rules:
   declared one, so a role you set by hand on a template class is undone
   unless the template declares it too. An apply that would move a class
   with membership away from `group` is refused (the plan lists it as
-  blocked): declare `role: group`, or close the membership first. A
+  blocked): declare `role: group`, or close the membership first; the same
+  holds for moving a class with entities away from `refinement`. A
   template's seed memberships must use groups of classes it declares
   `role: group`. Classes the template does not declare are never touched.
+
+**`allow_role_mismatch`** is the one override for data that does not
+match its class's role: a membership row whose group is not of a group
+class, a group class that leaves `group` while it has membership, and a
+refinement class that leaves `refinement` while it has entities. It is a
+field of `SetMembership` and `SetClassRole` (Python dict key), a keyword of
+`set_class_role`, and `--allow-role-mismatch` on `nodal-db class set-role`.
+Templates have no override.
 
 #### Refinement links
 
@@ -713,7 +726,10 @@ entity with an inactive element; see
 
 A class is a refinement class only by its role; its name has no meaning.
 Set it as any role ([Class roles](#class-roles)); a template declares
-`role: refinement`.
+`role: refinement`. Moving a refinement class that has entities (links)
+away from `refinement` is refused unless the call sets
+`allow_role_mismatch`; the links then stay as plain 2-D entities and stop
+propagating.
 
 ### Renaming objects and editing descriptions
 

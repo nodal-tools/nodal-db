@@ -988,14 +988,17 @@ pub enum StructuralChange {
     /// Versioned change of an existing class's role ([`ClassRole`]):
     /// `Group` needs a 0-D class, `Refinement` a 2-D one. Moving a class
     /// that has current membership rows (groups of the class) away from
-    /// `Group` is refused unless `allow_non_group_class` (the rows then stay,
+    /// `Group`, or a class that has current entities (links) away from
+    /// `Refinement`, is refused unless `allow_role_mismatch`: the data then
+    /// stays and no longer counts (resolution reads membership of group
+    /// classes and links of refinement classes only; the membership is
     /// reported by `audit_membership_non_group_class`). An equal role is a
     /// NoOp.
     SetClassRole {
         class: String,
         role: ClassRole,
         #[serde(default)]
-        allow_non_group_class: bool,
+        allow_role_mismatch: bool,
     },
     /// Versioned rename and/or description revision of an entity class,
     /// with [`StructuralChange::RenameAlternative`]'s rules (effects,
@@ -1044,15 +1047,16 @@ pub enum StructuralChange {
     ///
     /// A write that adds a row (`included: Some`) needs `group` to be of a
     /// class with [`ClassRole::Group`], and is refused otherwise unless
-    /// `allow_non_group_class` is true (such membership is reported by
-    /// `audit_membership_non_group_class`). Closing a row is always allowed.
+    /// `allow_role_mismatch` is true; such membership is ignored by the
+    /// resolution views and reported by `audit_membership_non_group_class`.
+    /// Closing a row is always allowed.
     SetMembership {
         group: EntityAddr,
         member: EntityAddr,
         alternative: Option<String>,
         included: Option<bool>,
         #[serde(default)]
-        allow_non_group_class: bool,
+        allow_role_mismatch: bool,
     },
 }
 

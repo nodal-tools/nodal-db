@@ -132,7 +132,7 @@ fn membership(group: (&str, &str), member: (&str, &str), alt: Option<&str>) -> S
         },
         alternative: alt.map(Into::into),
         included: Some(true),
-        allow_non_group_class: false,
+        allow_role_mismatch: false,
     }
 }
 

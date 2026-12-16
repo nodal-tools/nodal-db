@@ -398,7 +398,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
         .collect();
     entities.sort_by_key(|e| (fold(&e.class), fold(&e.effective_name())));
     // A template seeds membership only into group classes: base rows whose
-    // group is of another class (written with `allow_non_group_class`) are
+    // group is of another class (written with `allow_role_mismatch`) are
     // not representable, so they are left out, loudly.
     let is_group = |class: &str| {
         v.classes
@@ -413,7 +413,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
     if non_group > 0 {
         warnings.push(format!(
             "{non_group} base membership row(s) with a group outside the group classes \
-             (written with allow_non_group_class) are not exported: a template seeds \
+             (written with allow_role_mismatch) are not exported: a template seeds \
              membership only into classes of role group"
         ));
     }

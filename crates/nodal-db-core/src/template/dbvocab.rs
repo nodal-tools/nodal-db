@@ -103,6 +103,9 @@ pub struct DbClass {
     /// reconcile's role-change blocker); `None` once a simulated migration
     /// span may have changed it (the apply re-diffs after the chain).
     pub live_memberships: Option<i64>,
+    /// Current entities of this class (the reconcile's blocker for leaving
+    /// the refinement role); `None` after a simulated `run:` program.
+    pub live_entities: Option<i64>,
     /// Position order (1..rank).
     pub dims: Vec<DbDimRef>,
     /// folded name -> parameter.
@@ -368,6 +371,19 @@ pub(crate) fn read_vocab(
                 v.membership_classes.push((g, m, n));
             }
         }
+        // Current entities per class.
+        let mut n_entities: BTreeMap<i64, i64> = BTreeMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT entity_class_id, count(*) FROM entity \
+                 WHERE valid_to_commit IS NULL GROUP BY entity_class_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (cid, n) = row?;
+                n_entities.insert(cid, n);
+            }
+        }
         let mut stmt = conn.prepare(
             "SELECT id, name, description, active_by_default, required, display_order, role \
              FROM entity_class WHERE valid_to_commit IS NULL ORDER BY id",
@@ -384,6 +400,7 @@ pub(crate) fn read_vocab(
                     display_order: r.get(5)?,
                     role: ClassRole::Plain,
                     live_memberships: Some(live.get(&id).copied().unwrap_or(0)),
+                    live_entities: Some(n_entities.get(&id).copied().unwrap_or(0)),
                     dims: Vec::new(),
                     params: BTreeMap::new(),
                 },

@@ -202,7 +202,7 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
                 },
                 alternative: None,
                 included: Some(true),
-                allow_non_group_class: false,
+                allow_role_mismatch: false,
             },
         ],
     );
@@ -586,7 +586,7 @@ fn the_old_name_is_refused_in_every_channel() {
         },
         alternative: None,
         included: Some(true),
-        allow_non_group_class: false,
+        allow_role_mismatch: false,
     });
     check(
         "membership",

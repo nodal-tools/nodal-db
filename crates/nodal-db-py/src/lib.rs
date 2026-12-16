@@ -626,8 +626,8 @@ impl Database {
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
-    ///   `allow_non_group_class`?) and `set_membership` (`group`, `member`,
-    ///   `alternative`?, `included`?, `allow_non_group_class`?: a row with a
+    ///   `allow_role_mismatch`?) and `set_membership` (`group`, `member`,
+    ///   `alternative`?, `included`?, `allow_role_mismatch`?: a row with a
     ///   group whose class's role is not `"group"` is refused without it).
     ///   `create_class` takes `role`? (`"plain"`, `"group"`,
     ///   `"refinement"`), so a class created as a group can get members in
@@ -1200,27 +1200,28 @@ impl Database {
 
     /// Set the role of `class_name`: `"group"` (a 0-D class whose entities
     /// are groups; a `set_membership` with a group of another class is
-    /// refused unless it sets `allow_non_group_class`), `"refinement"` (a 2-D
+    /// refused unless it sets `allow_role_mismatch`), `"refinement"` (a 2-D
     /// class whose entities link a coarse entity, element 1, to a fine one,
     /// element 2; an explicit deactivation of the coarse entity propagates
     /// to the fine one) or `"plain"`. Moving a class with current
-    /// membership away from `"group"` is refused unless
-    /// `allow_non_group_class=True` (the membership then stays and
-    /// `audit_membership_non_group_class` reports it). The role is the
+    /// membership away from `"group"`, or one with entities away from
+    /// `"refinement"`, is refused unless `allow_role_mismatch=True` (the data
+    /// then stays and no longer counts; `audit_membership_non_group_class`
+    /// reports the membership). The role is the
     /// `role` column of `entity_class_current`. Idempotent.
-    #[pyo3(signature = (class_name, role, *, user, allow_non_group_class = false))]
+    #[pyo3(signature = (class_name, role, *, user, allow_role_mismatch = false))]
     fn set_class_role(
         &self,
         py: Python<'_>,
         class_name: String,
         role: String,
         user: String,
-        allow_non_group_class: bool,
+        allow_role_mismatch: bool,
     ) -> PyResult<()> {
         let role = convert::class_role_from_str(&role)?;
         let path = self.path.clone();
         py.detach(move || {
-            verbs::set_class_role(&path, &class_name, role, allow_non_group_class, &user)
+            verbs::set_class_role(&path, &class_name, role, allow_role_mismatch, &user)
         })
         .map_err(db_err)
         .and_then(|v| with_notices(py, v))

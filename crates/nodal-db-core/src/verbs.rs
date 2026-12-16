@@ -330,14 +330,16 @@ pub fn set_class_active_by_default(
 
 /// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
 /// entities are groups; membership rows may name only a group of a `Group`
-/// class unless the write sets `allow_non_group_class`), `Refinement` (a 2-D
+/// class unless the write sets `allow_role_mismatch`), `Refinement` (a 2-D
 /// class whose entities are refinement links, `realizes_edge`) or `Plain`.
 /// The role is a versioned column of the class row
 /// (`entity_class.role`), so it follows renames and goes with the class.
 ///
 /// Moving a class that has current membership rows (groups of the class)
-/// away from `Group` is refused unless `allow_non_group_class`: the rows then
-/// stay, and `audit_membership_non_group_class` reports them. The own-commit
+/// away from `Group`, or one that has current entities (links) away from
+/// `Refinement`, is refused unless `allow_role_mismatch`: the data then
+/// stays and no longer counts in resolution (the membership is reported by
+/// `audit_membership_non_group_class`). The own-commit
 /// form of [`StructuralChange::SetClassRole`] (one applier,
 /// `structural::apply_set_class_role`). Idempotent: an equal role burns no
 /// commit.
@@ -347,7 +349,7 @@ pub fn set_class_role(
     db: &Path,
     class: &str,
     role: ClassRole,
-    allow_non_group_class: bool,
+    allow_role_mismatch: bool,
     user: &str,
 ) -> Result<(), DbError> {
     // Names in NFC (the text rule, `text.rs`).
@@ -364,15 +366,8 @@ pub fn set_class_role(
     }
     let msg = format!("set_class_role {class} = {role}");
     core_write_txn_retrying(db, user, &msg, |conn, c| {
-        apply_set_class_role(
-            conn,
-            c,
-            class,
-            role,
-            allow_non_group_class,
-            &mut no_report(),
-        )
-        .map(|_| ())
+        apply_set_class_role(conn, c, class, role, allow_role_mismatch, &mut no_report())
+            .map(|_| ())
     })
 }
 

@@ -1,7 +1,7 @@
 //! Group classes (editor request G1, `specs/group_classes_PLAN.md`, revision
 //! 2): a class's role is a versioned column of its row (`entity_class.role`:
 //! `plain`, `group`, `refinement`). A membership row whose group is not of a
-//! `group` class is refused unless the write sets `allow_non_group_class`;
+//! `group` class is refused unless the write sets `allow_role_mismatch`;
 //! such rows are reported by `audit_membership_non_group_class`.
 
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ fn membership(group: (&str, &str), member: (&str, &str), included: Option<bool>)
         member: addr(member.0, member.1),
         alternative: None,
         included,
-        allow_non_group_class: false,
+        allow_role_mismatch: false,
     }
 }
 
@@ -60,14 +60,14 @@ fn in_alt(change: SC, alt: &str) -> SC {
             group,
             member,
             included,
-            allow_non_group_class,
+            allow_role_mismatch,
             ..
         } => SC::SetMembership {
             group,
             member,
             alternative: Some(alt.into()),
             included,
-            allow_non_group_class,
+            allow_role_mismatch,
         },
         other => other,
     }
@@ -86,7 +86,7 @@ fn allowed(change: SC) -> SC {
             member,
             alternative,
             included,
-            allow_non_group_class: true,
+            allow_role_mismatch: true,
         },
         other => other,
     }
@@ -194,7 +194,7 @@ fn the_role_needs_its_dimension_count_on_every_path() {
         vec![SC::SetClassRole {
             class: "node__region".into(),
             role: G,
-            allow_non_group_class: false,
+            allow_role_mismatch: false,
         }],
     )
     .unwrap_err();
@@ -227,7 +227,7 @@ fn membership_with_a_group_outside_the_group_classes_is_refused() {
     )
     .unwrap_err();
     assert!(is_api(&err, "not a group class"), "{err}");
-    assert!(is_api(&err, "allow_non_group_class"), "{err}");
+    assert!(is_api(&err, "allow_role_mismatch"), "{err}");
     assert_eq!(head_commit(&db).unwrap(), head, "nothing committed");
 
     // A new alternative-scoped row and an exclusion are refused too.
@@ -374,7 +374,7 @@ fn a_class_created_as_a_group_gets_members_in_the_same_call() {
             SC::SetClassRole {
                 class: "region".into(),
                 role: G,
-                allow_non_group_class: false,
+                allow_role_mismatch: false,
             },
             membership(("region", "r1"), ("node", "n2"), Some(true)),
         ],
@@ -622,6 +622,9 @@ classes:
   - name: plant_node
     dimensions: [plant, node]
     role: refinement
+  - name: spare
+    dimensions: [plant, node]
+    role: refinement
 seed:
   entities:
     - {class: node, name: n1}
@@ -642,12 +645,15 @@ seed:
         groups(&db),
         vec!["portfolio".to_string(), "region".into(), "zone".into()]
     );
-    assert_eq!(with_role(&db, "refinement"), vec!["plant_node".to_string()]);
+    assert_eq!(
+        with_role(&db, "refinement"),
+        vec!["plant_node".to_string(), "spare".into()]
+    );
     assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
     assert_eq!(live_memberships(&db), 2);
 
     // v2: portfolio (empty) becomes plain, a new group class `area`, the
-    // refinement class becomes plain, a new refinement class.
+    // empty refinement class `spare` becomes plain, a new refinement class.
     let v2 = V1
         .replace(r#"version: "1""#, r#"version: "2""#)
         .replace(
@@ -655,8 +661,8 @@ seed:
             "  - name: portfolio\n  - name: area\n    role: group\n",
         )
         .replace(
-            "    dimensions: [plant, node]\n    role: refinement\n",
-            "    dimensions: [plant, node]\n  - name: node_plant\n    dimensions: [node, plant]\n    role: refinement\n",
+            "  - name: spare\n    dimensions: [plant, node]\n    role: refinement\n",
+            "  - name: spare\n    dimensions: [plant, node]\n  - name: node_plant\n    dimensions: [node, plant]\n    role: refinement\n",
         );
     let out = apply_text(&db, &v2).unwrap();
     assert!(out.converged);
@@ -664,8 +670,11 @@ seed:
         groups(&db),
         vec!["area".to_string(), "region".into(), "zone".into()]
     );
-    assert_eq!(with_role(&db, "refinement"), vec!["node_plant".to_string()]);
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
+    assert_eq!(
+        with_role(&db, "refinement"),
+        vec!["node_plant".to_string(), "plant_node".into()]
+    );
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
     let (t, _) = export(&db).unwrap();
     assert!(plan(&db, &t).unwrap().no_op, "export round-trips the roles");
 }
@@ -859,7 +868,130 @@ fn export_leaves_out_membership_outside_the_group_classes() {
     let (t, warnings) = export(&db).unwrap();
     assert!(t.seed.map(|s| s.memberships.is_empty()).unwrap_or(true));
     assert!(
-        warnings.iter().any(|w| w.contains("allow_non_group_class")),
+        warnings.iter().any(|w| w.contains("allow_role_mismatch")),
         "{warnings:?}"
     );
+}
+
+/// Leaving `refinement` with current links needs the flag; the links then
+/// stay as plain 2-D entities and stop propagating.
+#[test]
+fn leaving_the_refinement_role_with_links_needs_the_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    set_class_role(&db, "node__region", ClassRole::Refinement, false, U).unwrap();
+    ensure_entity(&db, "node__region", None, &["n1".into(), "r1".into()], U).unwrap();
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    let head = head_commit(&db).unwrap();
+    let err = set_class_role(&db, "node__region", P, false, U).unwrap_err();
+    assert!(is_api(&err, "1 current entit"), "{err}");
+    assert!(is_api(&err, "allow_role_mismatch"), "{err}");
+    assert_eq!(head_commit(&db).unwrap(), head);
+    set_class_role(&db, "node__region", P, true, U).unwrap();
+    assert!(with_role(&db, "refinement").is_empty());
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM entity_current WHERE name = 'n1__r1'"
+        ),
+        1,
+        "the link stays as a plain entity"
+    );
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
+    // An empty refinement class leaves the role without the flag.
+    ensure_class(&db, "pairs", &["node".into(), "node".into()], U).unwrap();
+    set_class_role(&db, "pairs", ClassRole::Refinement, false, U).unwrap();
+    set_class_role(&db, "pairs", P, false, U).unwrap();
+}
+
+/// A template that makes a refinement class with links plain is blocked.
+#[test]
+fn a_template_leaving_refinement_with_links_is_blocked() {
+    const V1: &str = r#"
+template: {name: refi, version: "1"}
+classes:
+  - name: plant
+  - name: node
+  - name: plant_node
+    dimensions: [plant, node]
+    role: refinement
+seed:
+  entities:
+    - {class: plant, name: p1}
+    - {class: node, name: n1}
+    - {class: plant_node, elements: [p1, n1]}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, V1).unwrap();
+    let v2 = V1
+        .replace(r#"version: "1""#, r#"version: "2""#)
+        .replace("    role: refinement\n", "");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(
+        p.blocked
+            .iter()
+            .any(|b| b.contains("plant_node") && b.contains("refinement class with 1")),
+        "{p}"
+    );
+    let head = head_commit(&db).unwrap();
+    assert!(apply_text(&db, &v2).is_err());
+    assert_eq!(head_commit(&db).unwrap(), head);
+    assert_eq!(with_role(&db, "refinement"), vec!["plant_node".to_string()]);
+}
+
+/// The role is the switch for resolution: membership whose group is not of
+/// a group class is ignored by the membership views and by the propagation
+/// of a group's deactivation; it counts again once the class is a group
+/// class.
+#[test]
+fn resolution_reads_only_membership_of_group_classes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    ensure_alternative(&db, "off", None, U).unwrap();
+    nodal_db_core::verbs::set_scenario_alternatives(&db, "s", &["alt".into(), "off".into()], U)
+        .unwrap();
+    // region r1 (plain) holds n1 (with the flag); r1 is switched off in s.
+    save(
+        &db,
+        vec![allowed(membership(
+            ("region", "r1"),
+            ("node", "n1"),
+            Some(true),
+        ))],
+    )
+    .unwrap();
+    nodal_db_core::verbs::set_entity_activation(&db, "region", "r1", "off", Some(false), U)
+        .unwrap();
+    let n1_state = |db: &Path| -> (bool, String) {
+        let conn = Connection::open(db).unwrap();
+        let v = conn
+            .query_row(
+                "SELECT r.active, r.active_source FROM entity_activation_in('s') r \
+                 JOIN entity_current e ON e.id = r.entity_id WHERE e.name = 'n1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        conn.close().unwrap();
+        v
+    };
+    let count = |db: &Path, view: &str| q_i64(db, &format!("SELECT count(*) FROM {view}"));
+    assert_eq!(n1_state(&db), (true, "default".to_string()));
+    for v in [
+        "membership_resolved",
+        "membership_flat",
+        "membership_base_flat",
+        "scenario_contents('s', include_inactive := TRUE) WHERE in_group IS NOT NULL",
+    ] {
+        assert_eq!(count(&db, v), 0, "{v}");
+    }
+    assert_eq!(audit_count(&db), 1);
+
+    set_class_role(&db, "region", G, false, U).unwrap();
+    assert_eq!(n1_state(&db), (false, "propagated".to_string()));
+    assert_eq!(count(&db, "membership_resolved"), 1);
+    assert_eq!(count(&db, "membership_base_flat"), 1);
+    assert_eq!(audit_count(&db), 0);
 }

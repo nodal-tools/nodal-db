@@ -323,10 +323,10 @@ enum ClassCommand {
     /// group: a 0-D class whose entities are groups; membership can be
     /// written only with a group of a group class. refinement: a 2-D class
     /// whose entities link a coarse entity (element 1) to a fine one
-    /// (element 2). Moving a class that has membership away from group
-    /// needs --allow-non-group-class (the membership stays, reported by
-    /// audit_membership_non_group_class). Makes no commit when nothing
-    /// changes.
+    /// (element 2). Moving a class that has membership away from group, or
+    /// one that has entities away from refinement, needs
+    /// --allow-role-mismatch (the data stays and no longer counts). Makes
+    /// no commit when nothing changes.
     SetRole {
         /// Target DuckDB file.
         db: PathBuf,
@@ -334,9 +334,10 @@ enum ClassCommand {
         class: String,
         /// The role: plain, group or refinement.
         role: String,
-        /// Allow moving a class with membership away from group.
+        /// Allow moving a class with membership away from group, or with
+        /// entities away from refinement.
         #[arg(long)]
-        allow_non_group_class: bool,
+        allow_role_mismatch: bool,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
         user: Option<String>,
@@ -974,7 +975,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     db,
                     class,
                     role,
-                    allow_non_group_class,
+                    allow_role_mismatch,
                     user,
                 },
         } => {
@@ -983,7 +984,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             })?;
             import::require_db(&db)?;
             let user = import::resolve_user_from(user.as_deref())?;
-            nodal_db_core::verbs::set_class_role(&db, &class, role, allow_non_group_class, &user)?;
+            nodal_db_core::verbs::set_class_role(&db, &class, role, allow_role_mismatch, &user)?;
             say!("class '{class}' has role {role}");
             Ok(())
         }

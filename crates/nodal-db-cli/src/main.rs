@@ -318,23 +318,24 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ClassCommand {
-    /// Mark a class as a group class (its entities are groups).
+    /// Set a class's role: plain, group or refinement.
     ///
-    /// Membership can be written only with a group of a group class. Only
-    /// a 0-D class can be one. With --unset the mark is removed; a class
-    /// that still has membership then needs --allow-non-group-class (the
-    /// membership stays, reported by audit_membership_non_group_class).
-    /// Makes no commit when nothing changes.
-    SetGroup {
+    /// group: a 0-D class whose entities are groups; membership can be
+    /// written only with a group of a group class. refinement: a 2-D class
+    /// whose entities link a coarse entity (element 1) to a fine one
+    /// (element 2). Moving a class that has membership away from group
+    /// needs --allow-non-group-class (the membership stays, reported by
+    /// audit_membership_non_group_class). Makes no commit when nothing
+    /// changes.
+    SetRole {
         /// Target DuckDB file.
         db: PathBuf,
         /// The class (name; case-insensitive).
         class: String,
-        /// Remove the mark instead of setting it.
+        /// The role: plain, group or refinement.
+        role: String,
+        /// Allow moving a class with membership away from group.
         #[arg(long)]
-        unset: bool,
-        /// With --unset: allow it although the class has membership.
-        #[arg(long, requires = "unset")]
         allow_non_group_class: bool,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
@@ -969,28 +970,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Class {
             command:
-                ClassCommand::SetGroup {
+                ClassCommand::SetRole {
                     db,
                     class,
-                    unset,
+                    role,
                     allow_non_group_class,
                     user,
                 },
         } => {
+            let role = nodal_db_core::types::ClassRole::parse(&role).ok_or_else(|| {
+                anyhow::anyhow!("role must be plain, group or refinement, got {role:?}")
+            })?;
             import::require_db(&db)?;
             let user = import::resolve_user_from(user.as_deref())?;
-            nodal_db_core::verbs::set_class_group(
-                &db,
-                &class,
-                !unset,
-                allow_non_group_class,
-                &user,
-            )?;
-            if unset {
-                say!("class '{class}' is not a group class");
-            } else {
-                say!("class '{class}' is a group class");
-            }
+            nodal_db_core::verbs::set_class_role(&db, &class, role, allow_non_group_class, &user)?;
+            say!("class '{class}' has role {role}");
             Ok(())
         }
         Command::Template { command } => template::run(command),

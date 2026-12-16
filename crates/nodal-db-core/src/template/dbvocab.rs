@@ -14,7 +14,7 @@ use duckdb::Connection;
 use crate::api::{index_kind_tag, read_all_declared_types};
 use crate::error::DbError;
 use crate::property;
-use crate::types::{fold, ScalarValue};
+use crate::types::{fold, ClassRole, ScalarValue};
 
 /// One declared type member as stored (`parameter_type` +
 /// `parameter_type_dimension` current rows).
@@ -97,11 +97,12 @@ pub struct DbClass {
     pub active_by_default: bool,
     pub required: bool,
     pub display_order: Option<i64>,
-    /// Listed in the core's group-class registry (`nodal:group_classes`).
-    pub group_class: bool,
+    /// The class's role (`entity_class.role`).
+    pub role: ClassRole,
     /// Current membership rows whose group entity is of this class (the
-    /// reconcile's unregister blocker).
-    pub live_memberships: i64,
+    /// reconcile's role-change blocker); `None` once a simulated migration
+    /// span may have changed it (the apply re-diffs after the chain).
+    pub live_memberships: Option<i64>,
     /// Position order (1..rank).
     pub dims: Vec<DbDimRef>,
     /// folded name -> parameter.
@@ -339,7 +340,6 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
-        let groups = crate::verbs::group_class_ids(conn)?;
         // Current membership rows per class of their (current) group entity.
         let mut live: BTreeMap<i64, i64> = BTreeMap::new();
         {
@@ -355,26 +355,30 @@ pub(crate) fn read_vocab(
             }
         }
         let mut stmt = conn.prepare(
-            "SELECT id, name, description, active_by_default, required, display_order \
+            "SELECT id, name, description, active_by_default, required, display_order, role \
              FROM entity_class WHERE valid_to_commit IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
             let id: i64 = r.get(0)?;
-            Ok(DbClass {
-                id,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                active_by_default: r.get(3)?,
-                required: r.get(4)?,
-                display_order: r.get(5)?,
-                group_class: groups.contains(&id),
-                live_memberships: live.get(&id).copied().unwrap_or(0),
-                dims: Vec::new(),
-                params: BTreeMap::new(),
-            })
+            Ok((
+                DbClass {
+                    id,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    active_by_default: r.get(3)?,
+                    required: r.get(4)?,
+                    display_order: r.get(5)?,
+                    role: ClassRole::Plain,
+                    live_memberships: Some(live.get(&id).copied().unwrap_or(0)),
+                    dims: Vec::new(),
+                    params: BTreeMap::new(),
+                },
+                r.get::<_, String>(6)?,
+            ))
         })?;
         for c in rows {
-            let c = c?;
+            let (mut c, role) = c?;
+            c.role = super::reconcile::stored_role(&role)?;
             v.classes.insert(fold(&c.name), c);
         }
     }

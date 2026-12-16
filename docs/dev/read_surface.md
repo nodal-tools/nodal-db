@@ -104,7 +104,7 @@ other names, for example a prefix of your tool's.
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
-| Which classes hold groups (where to offer membership editing, empty groups included) | `group_classes` | Membership rows show only groups that have members; see [Groups and group classes](../usage.md#groups-and-group-classes). |
+| Which classes hold groups (where to offer membership editing, empty groups included) | `entity_class_current WHERE role = 'group'` | Membership rows show only groups that have members; see [Class roles](../usage.md#class-roles). |
 | Past state | `<table>_asof(c)`, `value_array_asof_for(c, …)` | They fail loudly instead of answering when an erasure removed content of that commit. |
 | Every position of every axis | `axis_position` | For audits and exports only: it expands every axis of the file, so never join it in a read path. |
 

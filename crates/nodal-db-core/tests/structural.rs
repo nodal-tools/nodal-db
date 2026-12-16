@@ -577,6 +577,7 @@ fn class(name: &str) -> SC {
         name: name.into(),
         dims: vec![],
         description: None,
+        role: None,
     }
 }
 
@@ -690,7 +691,14 @@ fn same_commit_membership_create_then_close() {
         &db,
         vec![class("node"), entity("node", "g"), entity("node", "m")],
     );
-    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "node",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -751,7 +759,14 @@ fn set_membership_base_and_scoped() {
             create_alt("Base"),
         ],
     );
-    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "node",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -1147,6 +1162,7 @@ fn link_class() -> SC {
         name: "link".into(),
         dims: vec!["node".into(), "unit".into()],
         description: None,
+        role: None,
     }
 }
 

@@ -25,7 +25,7 @@ fn cli_help_has_no_private_spec_refs() {
         &["extract", "--help"],
         &["purge", "--help"],
         &["class", "--help"],
-        &["class", "set-group", "--help"],
+        &["class", "set-role", "--help"],
         &["maintain", "--help"],
         &["maintain", "compact", "--help"],
         &["maintain", "refresh-views", "--help"],

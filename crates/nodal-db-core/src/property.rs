@@ -5,12 +5,12 @@
 //! (`schema/001_meta.sql`), so the DDL is the one classifier and
 //! [`owner_of`] mirrors it:
 //!   - **core** keys ([`CORE_KEYS`]): the schema version, the DB identity,
-//!     `created_by`, the template stamp, the `presentation` document,
-//!     `audit_rules` and `refinement_classes`, and every key of the reserved
+//!     `created_by`, the template stamp, the `presentation` document and
+//!     `audit_rules`, and every key of the reserved
 //!     namespace [`CORE_NAMESPACE`] (`nodal:`). Only the core writes them
 //!     (`set_core`, `clear_core`, `insert_core`); the metadata channel
 //!     refuses them. A new core key goes into `nodal:`, which needs no DDL
-//!     change (the bare names are the closed list of 0.1.0);
+//!     change (the bare names are a closed list);
 //!   - **tool** keys: `<tool>:<name>`, both parts non-empty, any tool name
 //!     but `nodal`;
 //!   - **user** keys: everything else ([`WELL_KNOWN_USER_KEYS`] are
@@ -36,7 +36,6 @@ pub const CORE_KEYS: &[&str] = &[
     "template_applied_commit",
     "presentation",
     "audit_rules",
-    "refinement_classes",
 ];
 
 /// The namespace reserved for future core keys: any key starting with

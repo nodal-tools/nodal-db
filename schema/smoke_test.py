@@ -381,8 +381,7 @@ def activation_checks(workdir):
     # refinement: class u__u is NOT a refinement class; add one
     ref = cls("u_refines_u", True, (u[0], u[0]))
     ent("uP__uF", ref, ("uP_coarse", "uF_fine"))
-    con.execute("INSERT INTO database_property (key, value, owner, valid_from_commit) VALUES"
-                " ('refinement_classes', ?, 'core', ?)", [f"[{ref[0]}]", c])
+    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [ref[0]])
 
     want = {  # entity -> (active, active_source) in S
         "uA_inact_hi": (False, "own"), "uB_act_hi_inact_lo": (True, "own"),
@@ -960,20 +959,21 @@ def main():
                 [west, node_b, high, c2])
     insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
            [west, high, False, c2])
-    # group classes: before node_group is registered, its three membership
-    # rows (two base, one alternative-scoped) are outside the group classes
+    # group classes: while node_group is plain, its three membership rows
+    # (two base, one alternative-scoped) are outside the group classes
     n = con.execute("SELECT count(*) FROM audit_membership_non_group_class"
                     " WHERE group_entity_id = ? AND group_class_id = ?",
                     [west, node_group]).fetchone()[0]
-    check("group classes: audit_membership_non_group_class reports membership of an"
-          " unregistered class (base + alternative rows)", n == 3, f"n={n}")
-    insert("database_property", "key, value, owner, valid_from_commit",
-           ["nodal:group_classes", f"[{node_group}]", "core", c2])
-    gc = con.execute("SELECT class_id, class_name FROM group_classes").fetchall()
-    check("group classes: group_classes lists the registered class",
-          gc == [(node_group, "node_group")], str(gc))
+    check("group classes: audit_membership_non_group_class reports membership of a"
+          " plain class (base + alternative rows)", n == 3, f"n={n}")
+    con.execute("UPDATE entity_class SET role = 'group' WHERE id = ?", [node_group])
+    roles = con.execute("SELECT role, count(*) FROM entity_class_current"
+                        " GROUP BY role ORDER BY role").fetchall()
+    check("class roles: the column defaults to 'plain'; node_group is the group class",
+          dict(roles).get("group") == 1 and dict(roles).get("plain", 0) > 0, str(roles))
     n = con.execute("SELECT count(*) FROM audit_membership_non_group_class").fetchone()[0]
-    check("group classes: audit clean once the class is registered", n == 0, f"n={n}")
+    check("group classes: audit clean once the class is a group class", n == 0, f"n={n}")
+
 
     # scalars
     write_scalar(con, c2, node_a, demand, base, "float", "v_float", 10.0)
@@ -1052,10 +1052,8 @@ def main():
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
                 " dimension_class_id, valid_from_commit) VALUES (?, 1, ?, ?), (?, 2, ?, ?)",
                 [realizes_cls, plant_cls, c2, realizes_cls, comp_cls, c2])
-    # a refinement class is one the core lists (never a name rule); the
-    # core writes the list in exactly this form
-    insert("database_property", "key, value, owner, valid_from_commit",
-           ["refinement_classes", f"[{realizes_cls}]", "core", c2])
+    # a refinement class is one whose role says so (never a name rule)
+    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [realizes_cls])
     # a class merely NAMED like the old marker prefix is not one
     decoy_cls = new_class("realizes_decoy")
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
@@ -2166,6 +2164,14 @@ def main():
     check("#2373 relaxed: hyphenated/spaced class + entity names insert and round-trip",
           one("SELECT name FROM entity_class WHERE id = ?", hcls) == ("5week-invest",)
           and one("SELECT name FROM entity WHERE id = ?", hent) == ("gen-1 (wind)",))
+
+    # ---- class roles: the CHECK (autocommit: a refused statement is alone)
+    try:
+        con.execute("UPDATE entity_class SET role = 'grouping' WHERE id = ?", [node_group])
+        bad = False
+    except duckdb.ConstraintException:
+        bad = True
+    check("class roles: the CHECK refuses a role outside plain/group/refinement", bad)
 
     # ---- F10/M2: membership cycle surfaces, incl. the scenario-free base branch
     con.execute("BEGIN")

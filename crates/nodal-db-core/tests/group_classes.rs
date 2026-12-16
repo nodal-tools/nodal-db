@@ -1,9 +1,8 @@
-//! Group classes (editor request G1, `specs/group_classes_PLAN.md`): the
-//! core lists the classes whose entities are groups (`verbs::set_class_group`,
-//! the core property `nodal:group_classes`, the stable `group_classes` view).
-//! A membership row whose group is not of a group class is refused unless
-//! the write sets `allow_non_group_class`; such rows are reported by
-//! `audit_membership_non_group_class`.
+//! Group classes (editor request G1, `specs/group_classes_PLAN.md`, revision
+//! 2): a class's role is a versioned column of its row (`entity_class.role`:
+//! `plain`, `group`, `refinement`). A membership row whose group is not of a
+//! `group` class is refused unless the write sets `allow_non_group_class`;
+//! such rows are reported by `audit_membership_non_group_class`.
 
 use std::path::{Path, PathBuf};
 
@@ -14,18 +13,17 @@ use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::init_schema;
 use nodal_db_core::template::{apply, export, parse_str, plan, ApplyOptions, MigrationRegistry};
 use nodal_db_core::types::{
-    EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, PurgeRequest, PurgeScope,
-    StructuralChange as SC, WriteOptions,
+    ClassRole, EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, PurgeRequest,
+    PurgeScope, StructuralChange as SC, StructuralEffect, WriteOptions,
 };
-use nodal_db_core::verbs::{
-    ensure_alternative, ensure_class, ensure_entity, set_class_group, set_class_refinement,
-    GROUP_CLASSES_KEY,
-};
+use nodal_db_core::verbs::{ensure_alternative, ensure_class, ensure_entity, set_class_role};
 
 const U: &str = "tester";
+const G: ClassRole = ClassRole::Group;
+const P: ClassRole = ClassRole::Plain;
 
 /// node n1, n2 and region r1 (classes `node`, `region`), a 2-D `node__region`,
-/// and alternative `alt`. Nothing is a group class yet.
+/// and alternative `alt`. Every class is plain.
 fn fixture(dir: &Path) -> PathBuf {
     let db = dir.join("g.duckdb");
     init_schema(&db).unwrap();
@@ -56,6 +54,25 @@ fn membership(group: (&str, &str), member: (&str, &str), included: Option<bool>)
     }
 }
 
+fn in_alt(change: SC, alt: &str) -> SC {
+    match change {
+        SC::SetMembership {
+            group,
+            member,
+            included,
+            allow_non_group_class,
+            ..
+        } => SC::SetMembership {
+            group,
+            member,
+            alternative: Some(alt.into()),
+            included,
+            allow_non_group_class,
+        },
+        other => other,
+    }
+}
+
 fn allowed(change: SC) -> SC {
     match change {
         SC::SetMembership {
@@ -75,8 +92,8 @@ fn allowed(change: SC) -> SC {
     }
 }
 
-fn save(db: &Path, changes: Vec<SC>) -> Result<(), DbError> {
-    commit_structural(db, changes, U, "membership", WriteOptions::default()).map(|_| ())
+fn save(db: &Path, changes: Vec<SC>) -> Result<nodal_db_core::types::WriteReport, DbError> {
+    commit_structural(db, changes, U, "membership", WriteOptions::default())
 }
 
 fn q_i64(db: &Path, sql: &str) -> i64 {
@@ -86,13 +103,14 @@ fn q_i64(db: &Path, sql: &str) -> i64 {
     v
 }
 
-fn group_classes(db: &Path) -> Vec<String> {
+/// The classes of `role`, by name.
+fn with_role(db: &Path, role: &str) -> Vec<String> {
     let conn = Connection::open(db).unwrap();
     let mut stmt = conn
-        .prepare("SELECT class_name FROM group_classes ORDER BY class_name")
+        .prepare("SELECT name FROM entity_class_current WHERE role = ? ORDER BY name")
         .unwrap();
     let v = stmt
-        .query_map([], |r| r.get::<_, String>(0))
+        .query_map([role], |r| r.get::<_, String>(0))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
@@ -101,25 +119,16 @@ fn group_classes(db: &Path) -> Vec<String> {
     v
 }
 
-fn stored(db: &Path) -> Option<String> {
-    nodal_db_core::api::database_property(db, GROUP_CLASSES_KEY).unwrap()
-}
-
-fn class_id(db: &Path, name: &str) -> i64 {
-    let conn = Connection::open(db).unwrap();
-    let id = conn
-        .query_row(
-            "SELECT id FROM entity_class_current WHERE name = ?",
-            [name],
-            |r| r.get(0),
-        )
-        .unwrap();
-    conn.close().unwrap();
-    id
+fn groups(db: &Path) -> Vec<String> {
+    with_role(db, "group")
 }
 
 fn audit_count(db: &Path) -> i64 {
     q_i64(db, "SELECT count(*) FROM audit_membership_non_group_class")
+}
+
+fn live_memberships(db: &Path) -> i64 {
+    q_i64(db, "SELECT count(*) FROM membership_current")
 }
 
 fn is_api(err: &DbError, needle: &str) -> bool {
@@ -127,60 +136,84 @@ fn is_api(err: &DbError, needle: &str) -> bool {
 }
 
 #[test]
-fn register_lists_the_class_idempotently_and_unregister_clears_the_key() {
+fn the_role_is_a_versioned_column_set_idempotently() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    assert!(group_classes(&db).is_empty());
-    assert_eq!(stored(&db), None);
+    assert!(groups(&db).is_empty());
+    assert_eq!(
+        with_role(&db, "plain").len(),
+        3,
+        "the default role is plain"
+    );
 
-    set_class_group(&db, "REGION", true, false, U).unwrap();
-    let rid = class_id(&db, "region");
-    assert_eq!(stored(&db), Some(format!("[{rid}]")));
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
+    set_class_role(&db, "REGION", G, false, U).unwrap();
+    assert_eq!(groups(&db), vec!["region".to_string()]);
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM entity_class WHERE name = 'region'"
+        ),
+        2,
+        "a role change closes the class row and inserts its successor"
+    );
 
     let head = head_commit(&db).unwrap();
-    set_class_group(&db, "region", true, false, U).unwrap();
+    set_class_role(&db, "region", G, false, U).unwrap();
     assert_eq!(head_commit(&db).unwrap(), head, "no change, no commit");
 
-    ensure_class(&db, "zone", &[], U).unwrap();
-    set_class_group(&db, "zone", true, false, U).unwrap();
-    assert_eq!(
-        group_classes(&db),
-        vec!["region".to_string(), "zone".into()]
-    );
-
-    set_class_group(&db, "region", false, false, U).unwrap();
-    set_class_group(&db, "zone", false, false, U).unwrap();
-    assert_eq!(stored(&db), None, "an empty list clears the key");
-    let head = head_commit(&db).unwrap();
-    set_class_group(&db, "zone", false, false, U).unwrap();
-    assert_eq!(head_commit(&db).unwrap(), head);
+    set_class_role(&db, "region", P, false, U).unwrap();
+    assert!(groups(&db).is_empty());
 }
 
 #[test]
-fn only_a_zero_dimensional_existing_class_can_be_registered() {
+fn the_role_needs_its_dimension_count_on_every_path() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    let err = set_class_group(&db, "node__region", true, false, U).unwrap_err();
-    assert!(is_api(&err, "only a 0-D class"), "{err}");
-    let err = set_class_group(&db, "nope", true, false, U).unwrap_err();
+    let err = set_class_role(&db, "node__region", G, false, U).unwrap_err();
+    assert!(is_api(&err, "role group needs 0"), "{err}");
+    let err = set_class_role(&db, "region", ClassRole::Refinement, false, U).unwrap_err();
+    assert!(is_api(&err, "role refinement needs 2"), "{err}");
+    let err = set_class_role(&db, "nope", G, false, U).unwrap_err();
     assert!(is_api(&err, "not found"), "{err}");
-    let err = set_class_group(&db, "region", true, false, "").unwrap_err();
+    let err = set_class_role(&db, "region", G, false, "").unwrap_err();
     assert!(is_api(&err, "user"), "{err}");
-}
 
-#[test]
-fn group_and_refinement_registries_are_independent() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fixture(dir.path());
-    set_class_group(&db, "region", true, false, U).unwrap();
-    set_class_refinement(&db, "node__region", true, U).unwrap();
-    set_class_refinement(&db, "node__region", false, U).unwrap();
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
-    assert_eq!(
-        nodal_db_core::api::database_property(&db, "refinement_classes").unwrap(),
-        None
-    );
+    // The structural paths: CreateClass with a role, SetClassRole.
+    let create = |name: &str, dims: &[&str], role| SC::CreateClass {
+        name: name.into(),
+        dims: dims.iter().map(|d| d.to_string()).collect(),
+        description: None,
+        role: Some(role),
+    };
+    let err = save(&db, vec![create("pairs", &["node", "node"], G)]).unwrap_err();
+    assert!(is_api(&err, "role group needs 0"), "{err}");
+    let err = save(&db, vec![create("lone", &[], ClassRole::Refinement)]).unwrap_err();
+    assert!(is_api(&err, "role refinement needs 2"), "{err}");
+    let err = save(
+        &db,
+        vec![SC::SetClassRole {
+            class: "node__region".into(),
+            role: G,
+            allow_non_group_class: false,
+        }],
+    )
+    .unwrap_err();
+    assert!(is_api(&err, "role group needs 0"), "{err}");
+
+    // An existing class re-stated with another role is refused, not changed.
+    let err = save(&db, vec![create("region", &[], G)]).unwrap_err();
+    assert!(is_api(&err, "set_class_role"), "{err}");
+    let r = save(
+        &db,
+        vec![SC::CreateClass {
+            name: "region".into(),
+            dims: vec![],
+            description: None,
+            role: None,
+        }],
+    )
+    .unwrap();
+    assert_eq!(r.structural[0].effect, StructuralEffect::NoOp);
 }
 
 #[test]
@@ -197,29 +230,25 @@ fn membership_with_a_group_outside_the_group_classes_is_refused() {
     assert!(is_api(&err, "allow_non_group_class"), "{err}");
     assert_eq!(head_commit(&db).unwrap(), head, "nothing committed");
 
-    // An alternative-scoped row and an exclusion are refused too.
-    let mut alt = membership(("region", "r1"), ("node", "n1"), Some(false));
-    if let SC::SetMembership { alternative, .. } = &mut alt {
-        *alternative = Some("alt".into());
-    }
+    // A new alternative-scoped row and an exclusion are refused too.
+    let alt = in_alt(
+        membership(("region", "r1"), ("node", "n1"), Some(false)),
+        "alt",
+    );
     assert!(save(&db, vec![alt]).is_err());
 
-    set_class_group(&db, "region", true, false, U).unwrap();
+    set_class_role(&db, "region", G, false, U).unwrap();
     save(
         &db,
         vec![membership(("region", "r1"), ("node", "n1"), Some(true))],
     )
     .unwrap();
-    assert_eq!(
-        q_i64(&db, "SELECT count(*) FROM membership_current"),
-        1,
-        "allowed once the class is a group class"
-    );
+    assert_eq!(live_memberships(&db), 1);
     assert_eq!(audit_count(&db), 0);
 }
 
 #[test]
-fn the_flag_allows_it_and_the_audit_reports_it_and_closing_needs_no_flag() {
+fn the_flag_allows_it_the_audit_reports_it_and_closing_needs_no_flag() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     save(
@@ -232,13 +261,15 @@ fn the_flag_allows_it_and_the_audit_reports_it_and_closing_needs_no_flag() {
     )
     .unwrap();
     assert_eq!(audit_count(&db), 1);
-    let nid = class_id(&db, "node");
     assert_eq!(
         q_i64(
             &db,
             "SELECT group_class_id FROM audit_membership_non_group_class"
         ),
-        nid
+        q_i64(
+            &db,
+            "SELECT id FROM entity_class_current WHERE name = 'node'"
+        )
     );
     // Flipping `included` inserts a successor row: refused without the flag.
     let err = save(
@@ -250,60 +281,133 @@ fn the_flag_allows_it_and_the_audit_reports_it_and_closing_needs_no_flag() {
     // Closing is always allowed.
     save(&db, vec![membership(("node", "n1"), ("node", "n2"), None)]).unwrap();
     assert_eq!(audit_count(&db), 0);
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM membership_current"), 0);
+    assert_eq!(live_memberships(&db), 0);
 }
 
+/// An alternative-scoped row's `included` flip goes through the same gate
+/// as a base row's.
 #[test]
-fn a_class_created_in_the_same_call_cannot_hold_membership_without_the_flag() {
+fn an_alternative_scoped_flip_is_gated_like_a_base_flip() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    let create = |name: &str| SC::CreateClass {
-        name: name.into(),
-        dims: vec![],
-        description: None,
-    };
+    let row = |inc| in_alt(membership(("node", "n1"), ("node", "n2"), Some(inc)), "alt");
+    save(&db, vec![allowed(row(true))]).unwrap();
+    let err = save(&db, vec![row(false)]).unwrap_err();
+    assert!(is_api(&err, "not a group class"), "{err}");
+    save(&db, vec![allowed(row(false))]).unwrap();
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM membership_current WHERE NOT included \
+             AND alternative_id IS NOT NULL"
+        ),
+        1
+    );
+}
+
+/// A row this call inserted (with the flag) is edited in place by a later
+/// item of the same call: that edit inserts nothing, so it needs no flag.
+#[test]
+fn a_same_call_edit_of_a_row_the_call_inserted_needs_no_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    save(
+        &db,
+        vec![
+            allowed(membership(("node", "n1"), ("node", "n2"), Some(true))),
+            membership(("node", "n1"), ("node", "n2"), Some(false)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        q_i64(&db, "SELECT count(*) FROM membership WHERE NOT included"),
+        1
+    );
+}
+
+/// A class created as a group (or given the role) can get members later in
+/// the same call: the items apply in order in one transaction.
+#[test]
+fn a_class_created_as_a_group_gets_members_in_the_same_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
     let entity = |class: &str, name: &str| SC::CreateEntity {
         class: class.into(),
         name: Some(name.into()),
         elements: vec![],
         description: None,
     };
+    let zone = |role| SC::CreateClass {
+        name: "zone".into(),
+        dims: vec![],
+        description: None,
+        role,
+    };
+    // Plain (no role): refused.
     let err = save(
         &db,
         vec![
-            create("zone"),
+            zone(None),
             entity("zone", "z1"),
             membership(("zone", "z1"), ("node", "n1"), Some(true)),
         ],
     )
     .unwrap_err();
     assert!(is_api(&err, "not a group class"), "{err}");
+    // Created as a group: one commit.
+    let head = head_commit(&db).unwrap();
+    save(
+        &db,
+        vec![
+            zone(Some(G)),
+            entity("zone", "z1"),
+            membership(("zone", "z1"), ("node", "n1"), Some(true)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(head_commit(&db).unwrap(), head + 1);
+    assert_eq!(groups(&db), vec!["zone".to_string()]);
+    // An existing class: SetClassRole earlier in the same call.
+    save(
+        &db,
+        vec![
+            SC::SetClassRole {
+                class: "region".into(),
+                role: G,
+                allow_non_group_class: false,
+            },
+            membership(("region", "r1"), ("node", "n2"), Some(true)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(live_memberships(&db), 2);
+    assert_eq!(audit_count(&db), 0);
 }
 
 #[test]
-fn unregistering_a_class_with_live_membership_needs_the_flag() {
+fn leaving_the_group_role_with_live_membership_needs_the_flag() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    set_class_group(&db, "region", true, false, U).unwrap();
+    set_class_role(&db, "region", G, false, U).unwrap();
     save(
         &db,
         vec![membership(("region", "r1"), ("node", "n1"), Some(true))],
     )
     .unwrap();
     let head = head_commit(&db).unwrap();
-    let err = set_class_group(&db, "region", false, false, U).unwrap_err();
+    let err = set_class_role(&db, "region", P, false, U).unwrap_err();
     assert!(is_api(&err, "1 current membership row"), "{err}");
     assert_eq!(head_commit(&db).unwrap(), head);
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
+    assert_eq!(groups(&db), vec!["region".to_string()]);
 
-    // With the flag: unregistered, the membership stays and is reported.
-    set_class_group(&db, "region", false, true, U).unwrap();
-    assert!(group_classes(&db).is_empty());
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM membership_current"), 1);
+    // With the flag: the role changes, the membership stays and is reported.
+    set_class_role(&db, "region", P, true, U).unwrap();
+    assert!(groups(&db).is_empty());
+    assert_eq!(live_memberships(&db), 1);
     assert_eq!(audit_count(&db), 1);
 
     // Purging the class's membership empties it; then no flag is needed.
-    set_class_group(&db, "region", true, false, U).unwrap();
+    set_class_role(&db, "region", G, false, U).unwrap();
     purge(
         &db,
         vec![PurgeRequest::new(PurgeScope::Memberships {
@@ -315,22 +419,19 @@ fn unregistering_a_class_with_live_membership_needs_the_flag() {
     )
     .unwrap();
     assert_eq!(
-        group_classes(&db),
+        groups(&db),
         vec!["region".to_string()],
-        "purge keeps the mark"
+        "purge keeps the role"
     );
-    set_class_group(&db, "region", false, false, U).unwrap();
-    assert!(group_classes(&db).is_empty());
+    set_class_role(&db, "region", P, false, U).unwrap();
+    assert!(groups(&db).is_empty());
 }
 
 #[test]
-fn the_mark_follows_a_rename_and_goes_with_a_deleted_class() {
+fn the_role_follows_a_rename_and_goes_with_a_deleted_class() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    ensure_class(&db, "zone", &[], U).unwrap();
-    set_class_group(&db, "region", true, false, U).unwrap();
-    set_class_group(&db, "zone", true, false, U).unwrap();
-    let zid = class_id(&db, "zone");
+    set_class_role(&db, "region", G, false, U).unwrap();
     save(
         &db,
         vec![SC::RenameClass {
@@ -341,14 +442,13 @@ fn the_mark_follows_a_rename_and_goes_with_a_deleted_class() {
         }],
     )
     .unwrap();
-    assert_eq!(group_classes(&db), vec!["area".to_string(), "zone".into()]);
+    assert_eq!(groups(&db), vec!["area".to_string()]);
     save(
         &db,
         vec![membership(("area", "r1"), ("node", "n1"), Some(true))],
     )
     .unwrap();
-
-    let c = delete_objects(
+    delete_objects(
         &db,
         vec![(
             ObjectDeleteKey {
@@ -362,76 +462,60 @@ fn the_mark_follows_a_rename_and_goes_with_a_deleted_class() {
         "drop a class",
         WriteOptions::default(),
     )
-    .unwrap()
-    .commit_id;
-    assert_eq!(stored(&db), Some(format!("[{zid}]")));
-    let from = q_i64(
-        &db,
-        "SELECT valid_from_commit FROM database_property_current \
-         WHERE key = 'nodal:group_classes'",
-    );
-    assert_eq!(from, c, "pruned in the delete's own commit");
-
-    // A purge of classes prunes too; the last one clears the key.
-    purge(
-        &db,
-        vec![PurgeRequest {
-            allow_outside_scope: true,
-            ..PurgeRequest::new(PurgeScope::Classes { except: vec![] })
-        }],
-        U,
-        "purge classes",
-        WriteOptions::default(),
-    )
     .unwrap();
-    assert_eq!(stored(&db), None);
+    assert!(groups(&db).is_empty());
+    assert_eq!(live_memberships(&db), 0);
 }
 
 #[test]
-fn the_metadata_channel_cannot_write_the_list() {
+fn extract_and_compaction_keep_the_role_and_an_as_of_extract_sees_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    let conn = Connection::open(&db).unwrap();
-    conn.execute(
-        "INSERT INTO database_property (key, value, owner, valid_from_commit) \
-         VALUES ('nodal:group_classes', '[1]', 'user', 1)",
-        [],
-    )
-    .expect_err("nodal:group_classes is a core key");
-    conn.close().unwrap();
-}
-
-#[test]
-fn extract_and_compaction_keep_the_registry() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fixture(dir.path());
-    set_class_group(&db, "region", true, false, U).unwrap();
+    // Membership written with the flag while `region` is plain, then the
+    // class becomes a group.
     save(
         &db,
-        vec![membership(("region", "r1"), ("node", "n1"), Some(true))],
+        vec![allowed(membership(
+            ("region", "r1"),
+            ("node", "n1"),
+            Some(true),
+        ))],
     )
     .unwrap();
-    let dest = dir.path().join("x.duckdb");
-    nodal_db_core::extract::extract(
-        &db,
-        &dest,
-        &nodal_db_core::extract::ExtractOpts {
-            as_of: None,
-            user: U,
-            note: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(group_classes(&dest), vec!["region".to_string()]);
-    assert_eq!(audit_count(&dest), 0);
-    nodal_db_core::compaction::compact(&db).unwrap();
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
+    let before = head_commit(&db).unwrap();
+    set_class_role(&db, "region", G, false, U).unwrap();
+    assert_eq!(audit_count(&db), 0);
+
+    let opts = |as_of| nodal_db_core::extract::ExtractOpts {
+        as_of,
+        user: U,
+        note: None,
+    };
+    let now = dir.path().join("now.duckdb");
+    nodal_db_core::extract::extract(&db, &now, &opts(None)).unwrap();
+    assert_eq!(groups(&now), vec!["region".to_string()]);
+    assert_eq!(audit_count(&now), 0);
     // The copy accepts membership on the group class.
     save(
-        &dest,
+        &now,
         vec![membership(("region", "r1"), ("node", "n2"), Some(true))],
     )
     .unwrap();
+
+    let past = dir.path().join("past.duckdb");
+    nodal_db_core::extract::extract(&db, &past, &opts(Some(before))).unwrap();
+    assert!(
+        groups(&past).is_empty(),
+        "the role as of that commit: plain"
+    );
+    assert_eq!(
+        audit_count(&past),
+        1,
+        "its membership is outside the group classes"
+    );
+
+    nodal_db_core::compaction::compact(&db).unwrap();
+    assert_eq!(groups(&db), vec!["region".to_string()]);
 }
 
 const TEMPLATE_V1: &str = r#"
@@ -439,7 +523,7 @@ template: {name: grp, version: "1"}
 classes:
   - name: node
   - name: region
-    group_class: true
+    role: group
 seed:
   entities:
     - {class: node, name: n1}
@@ -462,81 +546,205 @@ fn apply_text(db: &Path, text: &str) -> Result<nodal_db_core::template::ApplyOut
 }
 
 #[test]
-fn a_template_declares_group_classes_and_seeds_their_membership() {
+fn a_template_declares_roles_and_seeds_group_membership() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
     apply_text(&db, TEMPLATE_V1).unwrap();
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM membership_current"), 1);
+    assert_eq!(groups(&db), vec!["region".to_string()]);
+    assert_eq!(live_memberships(&db), 1);
 
-    // Export round-trips the declaration; a re-apply is a no-op.
+    // Export round-trips the role; a re-apply is a no-op.
     let (t, _) = export(&db).unwrap();
-    let region = t.classes.iter().find(|c| c.name == "region").unwrap();
-    assert!(region.group_class);
-    assert!(
-        !t.classes
-            .iter()
-            .find(|c| c.name == "node")
-            .unwrap()
-            .group_class
-    );
+    let role_of = |n: &str| t.classes.iter().find(|c| c.name == n).unwrap().role;
+    assert_eq!(role_of("region"), G);
+    assert_eq!(role_of("node"), P);
     assert!(plan(&db, &parse_str(TEMPLATE_V1).unwrap()).unwrap().no_op);
 
-    // A user unregistering it (with the flag) is re-asserted by a changed
-    // template.
-    set_class_group(&db, "region", false, true, U).unwrap();
+    // The template owns the role of the classes it declares: a user's change
+    // (here with the flag) is re-asserted by a changed template.
+    set_class_role(&db, "region", P, true, U).unwrap();
     let v2 = TEMPLATE_V1.replace(r#"version: "1""#, r#"version: "2""#);
     let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
     assert!(
         p.actions
             .iter()
-            .any(|a| a.to_string() == "register group class region"),
+            .any(|a| a.to_string() == "update class region"),
         "{p}"
     );
     apply_text(&db, &v2).unwrap();
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
+    assert_eq!(groups(&db), vec!["region".to_string()]);
 
-    // A template that drops the declaration while membership is live blocks.
+    // A template that makes the class plain while it has membership blocks,
+    // and the plan says so.
     let v3 = v2
         .replace(r#"version: "2""#, r#"version: "3""#)
-        .replace("    group_class: true\n", "");
+        .replace("    role: group\n", "");
     let v3 = v3.split("seed:").next().unwrap().to_string()
         + "seed:\n  entities:\n    - {class: node, name: n1}\n    - {class: region, name: r1}\n";
     let p = plan(&db, &parse_str(&v3).unwrap()).unwrap();
-    assert!(p.blocked.iter().any(|b| b.contains("group_class")), "{p}");
+    assert!(
+        p.blocked
+            .iter()
+            .any(|b| b.contains("region") && b.contains("1 current membership row")),
+        "{p}"
+    );
+    assert!(p.to_string().contains("current membership row"), "{p}");
     assert!(apply_text(&db, &v3).is_err());
+    assert_eq!(groups(&db), vec!["region".to_string()]);
 
-    // Without membership the same template unregisters it.
+    // Without membership the same template makes it plain.
     save(
         &db,
         vec![membership(("region", "r1"), ("node", "n1"), None)],
     )
     .unwrap();
     apply_text(&db, &v3).unwrap();
-    assert!(group_classes(&db).is_empty());
+    assert!(groups(&db).is_empty());
+}
+
+/// Several group classes and a refinement class in one template: a load and
+/// an upgrade that changes several roles in one commit (the class rows are
+/// revised one by one; no shared list is rewritten).
+#[test]
+fn a_template_with_several_group_and_refinement_classes_loads_and_upgrades() {
+    const V1: &str = r#"
+template: {name: many, version: "1"}
+classes:
+  - name: node
+  - name: region
+    role: group
+  - name: zone
+    role: group
+  - name: portfolio
+    role: group
+  - name: plant
+  - name: plant_node
+    dimensions: [plant, node]
+    role: refinement
+seed:
+  entities:
+    - {class: node, name: n1}
+    - {class: plant, name: p1}
+    - {class: region, name: r1}
+    - {class: zone, name: z1}
+    - {class: plant_node, elements: [p1, n1]}
+  memberships:
+    - {group: {class: region, entity: r1}, member: {class: node, entity: n1}}
+    - {group: {class: zone, entity: z1}, member: {class: region, entity: r1}}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("m.duckdb");
+    init_schema(&db).unwrap();
+    let out = apply_text(&db, V1).unwrap();
+    assert!(out.converged);
+    assert_eq!(
+        groups(&db),
+        vec!["portfolio".to_string(), "region".into(), "zone".into()]
+    );
+    assert_eq!(with_role(&db, "refinement"), vec!["plant_node".to_string()]);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    assert_eq!(live_memberships(&db), 2);
+
+    // v2: portfolio (empty) becomes plain, a new group class `area`, the
+    // refinement class becomes plain, a new refinement class.
+    let v2 = V1
+        .replace(r#"version: "1""#, r#"version: "2""#)
+        .replace(
+            "  - name: portfolio\n    role: group\n",
+            "  - name: portfolio\n  - name: area\n    role: group\n",
+        )
+        .replace(
+            "    dimensions: [plant, node]\n    role: refinement\n",
+            "    dimensions: [plant, node]\n  - name: node_plant\n    dimensions: [node, plant]\n    role: refinement\n",
+        );
+    let out = apply_text(&db, &v2).unwrap();
+    assert!(out.converged);
+    assert_eq!(
+        groups(&db),
+        vec!["area".to_string(), "region".into(), "zone".into()]
+    );
+    assert_eq!(with_role(&db, "refinement"), vec!["node_plant".to_string()]);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
+    let (t, _) = export(&db).unwrap();
+    assert!(plan(&db, &t).unwrap().no_op, "export round-trips the roles");
+}
+
+/// A migration step that closes a group class's membership runs before the
+/// role change: the pre-chain plan must not refuse on the pre-chain count.
+#[test]
+fn a_migration_chain_that_closes_the_membership_lets_the_role_change_through() {
+    const V1: &str = r#"
+template: {name: chain, version: "1"}
+classes:
+  - name: legacy
+  - name: region
+    role: group
+seed:
+  entities:
+    - {class: legacy, name: x1}
+    - {class: region, name: r1}
+  memberships:
+    - {group: {class: region, entity: r1}, member: {class: legacy, entity: x1}}
+"#;
+    const V2: &str = r#"
+template: {name: chain, version: "2"}
+classes:
+  - name: region
+seed:
+  entities:
+    - {class: region, name: r1}
+migrations:
+  - from: "1"
+    to: "2"
+    steps:
+      - drop_class: {class: legacy}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("c.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, V1).unwrap();
+    assert_eq!(live_memberships(&db), 1);
+    let p = plan(&db, &parse_str(V2).unwrap()).unwrap();
+    assert!(p.blocked.is_empty(), "{p}");
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.contains("after the migration steps")),
+        "{p}"
+    );
+    apply_text(&db, V2).unwrap();
+    assert!(groups(&db).is_empty());
+    assert_eq!(live_memberships(&db), 0);
 }
 
 #[test]
-fn template_checks_group_class_shape_and_seed_membership() {
+fn template_checks_role_shape_and_seed_membership() {
     let nd = r#"
 template: {name: grp, version: "1"}
 classes:
   - name: node
   - name: pair
     dimensions: [node, node]
-    group_class: true
+    role: group
+  - name: lone
+    role: refinement
 "#;
     let err = nodal_db_core::template::ir::validate(&parse_str(nd).unwrap())
         .err()
-        .expect("an N-D group class is refused");
-    assert!(err.to_string().contains("0-D"), "{err}");
+        .expect("role shapes are checked");
+    let e = err.to_string();
+    assert!(e.contains("\"pair\": role group needs"), "{e}");
+    assert!(e.contains("\"lone\": role refinement needs"), "{e}");
 
-    let undeclared = TEMPLATE_V1.replace("    group_class: true\n", "");
+    let undeclared = TEMPLATE_V1.replace("    role: group\n", "");
     let err = nodal_db_core::template::ir::validate(&parse_str(&undeclared).unwrap())
         .err()
         .expect("a seed membership needs a declared group class");
-    assert!(err.to_string().contains("group_class: true"), "{err}");
+    assert!(err.to_string().contains("role: group"), "{err}");
+
+    let bad = TEMPLATE_V1.replace("role: group", "role: grouping");
+    assert!(parse_str(&bad).is_err(), "an unknown role is refused");
 }
 
 #[test]

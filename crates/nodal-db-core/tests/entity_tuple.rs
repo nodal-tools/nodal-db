@@ -45,6 +45,7 @@ fn class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 

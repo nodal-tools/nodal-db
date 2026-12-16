@@ -54,6 +54,7 @@ fn declare(db: &Path, types: Vec<TypeDecl>) {
                 name: "node".into(),
                 dims: vec![],
                 description: None,
+                role: None,
             },
             StructuralChange::CreateParameter {
                 class: "node".into(),

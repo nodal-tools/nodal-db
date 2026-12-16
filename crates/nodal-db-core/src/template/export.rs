@@ -342,7 +342,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
             description: c.description.clone(),
             active_by_default: c.active_by_default,
             required: c.required,
-            group_class: c.group_class,
+            role: c.role,
             display_order: c.display_order,
             dimensions: c
                 .dims
@@ -400,7 +400,11 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
     // A template seeds membership only into group classes: base rows whose
     // group is of another class (written with `allow_non_group_class`) are
     // not representable, so they are left out, loudly.
-    let is_group = |class: &str| v.classes.get(&fold(class)).is_some_and(|c| c.group_class);
+    let is_group = |class: &str| {
+        v.classes
+            .get(&fold(class))
+            .is_some_and(|c| c.role == crate::types::ClassRole::Group)
+    };
     let non_group = v
         .memberships
         .iter()
@@ -410,7 +414,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
         warnings.push(format!(
             "{non_group} base membership row(s) with a group outside the group classes \
              (written with allow_non_group_class) are not exported: a template seeds \
-             membership only into group classes"
+             membership only into classes of role group"
         ));
     }
     let mut memberships: Vec<SeedMembership> = v

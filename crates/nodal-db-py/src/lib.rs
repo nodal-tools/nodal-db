@@ -625,10 +625,13 @@ impl Database {
     ///   `description`?), `rename_class` (`current`, `new_name`,
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
-    ///   `allow_on_template`?) and `set_membership` (`group`, `member`,
+    ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
+    ///   `allow_non_group_class`?) and `set_membership` (`group`, `member`,
     ///   `alternative`?, `included`?, `allow_non_group_class`?: a row with a
-    ///   group whose class is not a group class, see `set_class_group`, is
-    ///   refused without it). A rename keeps the id;
+    ///   group whose class's role is not `"group"` is refused without it).
+    ///   `create_class` takes `role`? (`"plain"`, `"group"`,
+    ///   `"refinement"`), so a class created as a group can get members in
+    ///   the same call. A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
     ///   Within one call a rename may not take a name an earlier rename
@@ -1195,45 +1198,29 @@ impl Database {
         .and_then(|v| with_notices(py, v))
     }
 
-    /// Mark (or with `refinement=False`, unmark) `class_name` as a
-    /// refinement class: each of its entities links a coarse entity
-    /// (element 1) to a fine one (element 2), and an explicit deactivation
-    /// of the coarse entity propagates to the fine one in every scenario.
-    /// The class must have exactly two dimensions. Idempotent.
-    #[pyo3(signature = (class_name, refinement, *, user))]
-    fn set_class_refinement(
-        &self,
-        py: Python<'_>,
-        class_name: String,
-        refinement: bool,
-        user: String,
-    ) -> PyResult<()> {
-        let path = self.path.clone();
-        py.detach(move || verbs::set_class_refinement(&path, &class_name, refinement, &user))
-            .map_err(db_err)
-            .and_then(|v| with_notices(py, v))
-    }
-
-    /// Mark (or with `group=False`, unmark) `class_name` as a group class:
-    /// its entities are groups, and membership can be written only with a
-    /// group of a group class (a `set_membership` with another group is
-    /// refused unless it sets `allow_non_group_class`). The class must be
-    /// 0-D. Unmarking a class with current membership is refused unless
+    /// Set the role of `class_name`: `"group"` (a 0-D class whose entities
+    /// are groups; a `set_membership` with a group of another class is
+    /// refused unless it sets `allow_non_group_class`), `"refinement"` (a 2-D
+    /// class whose entities link a coarse entity, element 1, to a fine one,
+    /// element 2; an explicit deactivation of the coarse entity propagates
+    /// to the fine one) or `"plain"`. Moving a class with current
+    /// membership away from `"group"` is refused unless
     /// `allow_non_group_class=True` (the membership then stays and
-    /// `audit_membership_non_group_class` reports it). The `group_classes`
-    /// view lists the group classes. Idempotent.
-    #[pyo3(signature = (class_name, group, *, user, allow_non_group_class = false))]
-    fn set_class_group(
+    /// `audit_membership_non_group_class` reports it). The role is the
+    /// `role` column of `entity_class_current`. Idempotent.
+    #[pyo3(signature = (class_name, role, *, user, allow_non_group_class = false))]
+    fn set_class_role(
         &self,
         py: Python<'_>,
         class_name: String,
-        group: bool,
+        role: String,
         user: String,
         allow_non_group_class: bool,
     ) -> PyResult<()> {
+        let role = convert::class_role_from_str(&role)?;
         let path = self.path.clone();
         py.detach(move || {
-            verbs::set_class_group(&path, &class_name, group, allow_non_group_class, &user)
+            verbs::set_class_role(&path, &class_name, role, allow_non_group_class, &user)
         })
         .map_err(db_err)
         .and_then(|v| with_notices(py, v))

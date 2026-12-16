@@ -18,6 +18,13 @@ CREATE TABLE entity_class (
   active_by_default BOOLEAN NOT NULL DEFAULT TRUE,   -- resolution semantics (SDP Part 1)
   required          BOOLEAN NOT NULL DEFAULT FALSE,  -- completeness marker (#3133)
   display_order     INTEGER,                         -- authored template order (#691)
+  -- The class's role (the core checks the shape on every write that sets it):
+  -- 'plain'; 'group' (0-D; its entities are groups: membership rows may
+  -- name only a group of a 'group' class unless the write allows otherwise);
+  -- 'refinement' (2-D; each entity links a coarse entity, element 1, to a
+  -- fine one, element 2: `realizes_edge`).
+  role              VARCHAR NOT NULL DEFAULT 'plain'
+                    CHECK (role IN ('plain', 'group', 'refinement')),
   valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
   valid_to_commit   BIGINT REFERENCES commit(id),
   version           INTEGER  NOT NULL DEFAULT 1,

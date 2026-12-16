@@ -1419,7 +1419,7 @@ template: {name: seeded, version: "1"}
 classes:
   - name: unit
   - name: node
-    group_class: true
+    role: group
   - name: unit__node
     dimensions: [unit, node]
   - name: flow

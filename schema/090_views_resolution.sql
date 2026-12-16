@@ -147,17 +147,14 @@ SELECT * FROM flat;
 -- at two resolutions, from the links of the refinement classes. (Decision
 -- 13, multifidelity_entity_linking §7: an ESM plant -> its power-system
 -- components.) A refinement link is an ordinary 2-D relationship entity (position 1 =
--- coarse, position 2 = fine) of a REFINEMENT CLASS: a class listed in the
--- core property `refinement_classes` (a JSON array of entity_class ids,
--- ascending, e.g. `[12,40]`), which only the core writes
--- (`verbs::set_class_refinement`; Python `db.set_class_refinement`). A
--- class name means nothing here (0.x before the format freeze used the name
--- prefix `realizes`). Structural and scenario-independent (current rows
--- only): it does NOT read entity_activation_resolved, so there is no view
--- cycle. This is a structural resolution, never a value transform:
--- capacity->P_max stays tool-side (invariant 2).
--- The list is parsed without the json extension: the core writes it in
--- exactly this canonical form (digits and commas inside brackets).
+-- coarse, position 2 = fine) of a REFINEMENT CLASS: a class whose
+-- `entity_class.role` is 'refinement' (set by the core: `CreateClass` /
+-- `SetClassRole`, `verbs::set_class_role`, Python `db.set_class_role`, a
+-- template's `role:`). A class name means nothing here. Structural and
+-- scenario-independent (current rows only): it does NOT read
+-- entity_activation_resolved, so there is no view cycle. This is a
+-- structural resolution, never a value transform: capacity->P_max stays
+-- tool-side (invariant 2).
 -- @surface: stable
 CREATE VIEW realizes_edge AS
 SELECT ee1.element_entity_id AS coarse_id,
@@ -167,29 +164,7 @@ JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL
 JOIN entity_element ee1 ON ee1.entity_id = r.id AND ee1.position = 1 AND ee1.valid_to_commit IS NULL
 JOIN entity_element ee2 ON ee2.entity_id = r.id AND ee2.position = 2 AND ee2.valid_to_commit IS NULL
 WHERE r.valid_to_commit IS NULL
-  AND ec.id IN (SELECT TRY_CAST(unnest(string_split(trim(value, '[]'), ',')) AS BIGINT)
-                FROM database_property
-                WHERE lower(key) = 'refinement_classes' AND valid_to_commit IS NULL);
-
--- Group classes: the classes whose entities are groups (they have members,
--- through `membership`). A class is a group class when it is listed in the
--- core property `nodal:group_classes` (a JSON array of entity_class ids, in
--- the canonical form of `refinement_classes`), which only the core writes
--- (`verbs::set_class_group`; Python `db.set_class_group`). Only 0-D classes
--- can be listed. The core refuses a membership row whose group is not of a
--- group class unless the write sets `allow_non_group_class`
--- (`audit_membership_non_group_class` reports such rows). A client offers
--- membership editing on these classes, and shows each of their entities as
--- a group, also an empty one. Current classes only. The resolution views do
--- not read this list: it never changes what membership resolves to.
--- @surface: stable
-CREATE VIEW group_classes AS
-SELECT ec.id AS class_id, ec.name AS class_name
-FROM entity_class ec
-WHERE ec.valid_to_commit IS NULL
-  AND ec.id IN (SELECT TRY_CAST(unnest(string_split(trim(value, '[]'), ',')) AS BIGINT)
-                FROM database_property
-                WHERE lower(key) = 'nodal:group_classes' AND valid_to_commit IS NULL);
+  AND ec.role = 'refinement';
 
 -- Own activation rows: per (scenario, entity), the entity_alternative row of
 -- the highest-ranked current alternative of the scenario. `sid` NULL = every

@@ -16,9 +16,9 @@ such as "unit feeds node" are modelled.
 
 Entities can also be grouped (membership), and each entity can be
 switched on or off per alternative (activation). Groups are the entities
-of **group classes**, 0-D classes marked as holding groups (the
-`group_classes` view lists them); membership with a group of another class
-is refused unless the write explicitly allows it. Both are resolved per
+of **group classes**, 0-D classes whose `role` is `group` (a class's role
+is `plain`, `group` or `refinement`); membership with a group of another
+class is refused unless the write explicitly allows it. Both are resolved per
 scenario in SQL. An entity without an activation row in the scenario
 follows its class's `active_by_default`; explicitly switching off a group
 switches off its members (unless a member has its own activation row);

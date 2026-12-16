@@ -5,32 +5,49 @@ All notable changes to nodal-db are recorded here. The format follows
 version follows [Semantic Versioning](https://semver.org/). Each GitHub
 release copies its section of this file as its release notes.
 
-## [Unreleased]
+## [Unreleased] (0.2.0)
 
-Read-surface contract 1.10 (`revision` 10); schema version stays 8 (no
-stored-format change: files made by 0.1.0 get the new views on their next
-write, or with `nodal-db maintain refresh-views`).
+**Breaking: schema version 9.** Files made by 0.1.0 (schema 8) cannot be
+written, compacted or extracted by this release: re-create them
+(`nodal-db init`, then import the data again). There is no migration
+before 1.0.0. Read-surface contract 1.10 (`contract_major` 1, `revision`
+10): the `entity_class` mirrors gain a column, which goes with the schema
+version.
 
 ### Added
 
-- **Group classes.** A 0-D class can be marked as holding groups:
-  `set_class_group` (Rust `verbs::set_class_group`, Python
-  `db.set_class_group`, CLI `nodal-db class set-group`), stored in the core
-  property `nodal:group_classes` by class id (it follows renames and is
-  pruned when the class is deleted). The stable view `group_classes`
-  lists them; templates declare them with `group_class: true` (reconciled
-  and exported). The advisory view `audit_membership_non_group_class`
-  reports membership whose group is of another class.
+- **Class roles.** `entity_class` has a `role` column: `plain` (the
+  default), `group` (a 0-D class whose entities are groups) or
+  `refinement` (a 2-D class whose entities are refinement links). It is
+  versioned with the class row, follows renames and is checked against the
+  class's shape on every path that sets it. Set it with
+  `CreateClass { role }` / `SetClassRole` structural changes (Python ops
+  `create_class` with `role`, `set_class_role`), so a class created as a
+  group can get members in the same save; with the verb
+  `verbs::set_class_role` / Python `db.set_class_role(class_name, role)`;
+  with the CLI `nodal-db class set-role DB CLASS ROLE`; and in templates
+  with a class's `role:` (templates own the roles of the classes they
+  declare; export writes them).
+- The advisory view `audit_membership_non_group_class` reports current
+  membership whose group is not of a group class.
 
 ### Changed
 
-- **A membership write needs a group of a group class.** `SetMembership`
-  (Python op `set_membership`) that adds a membership row whose group is
-  not of a group class is refused unless it sets `allow_non_group_class`;
-  closing a row is always allowed. Unmarking a class that has membership
-  needs the same flag. A template's seed memberships must use groups of
-  classes it declares `group_class: true`. Mark the group classes of
-  existing files before writing membership.
+- **A membership write needs a group of a group class.** A `SetMembership`
+  (Python op `set_membership`) that adds a membership row whose group's
+  class role is not `group` is refused unless it sets
+  `allow_non_group_class`; closing a row is always allowed. Moving a class
+  that has membership away from `group` needs the same flag (a template
+  apply that would do it is blocked). A template's seed memberships must
+  use groups of classes it declares `role: group`.
+
+### Removed
+
+- The `refinement_classes` core database property (replaced by the
+  `refinement` role); `realizes_edge` reads the role. `refinement_classes`
+  is no longer a reserved key.
+- `verbs::set_class_refinement` / Python `db.set_class_refinement`
+  (replaced by `set_class_role`).
 
 ## [0.1.0] - 2026-12-09
 

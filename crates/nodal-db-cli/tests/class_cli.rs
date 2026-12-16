@@ -1,6 +1,7 @@
-//! End-to-end CLI test for `nodal-db class set-group` (the core behaviour is
-//! covered by the core's `tests/group_classes.rs`; this pins the CLI
-//! surface: arguments, the refusal and the report).
+//! End-to-end CLI test for `nodal-db class set-role` (the core behaviour is
+//! covered by the core's `tests/group_classes.rs` and
+//! `tests/refinement_classes.rs`; this pins the CLI surface: arguments, the
+//! refusals and the report).
 
 use std::path::Path;
 use std::process::Command;
@@ -25,21 +26,22 @@ fn run(c: &mut Command) -> (bool, String, String) {
     )
 }
 
-fn group_classes(db: &Path) -> Vec<String> {
+fn role(db: &Path, class: &str) -> String {
     let conn = Connection::open(db).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT class_name FROM group_classes ORDER BY 1")
-        .unwrap();
-    let v = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    v
+    conn.query_row(
+        "SELECT role FROM entity_class_current WHERE name = ?",
+        [class],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn set_role(db: &Path, args: &[&str]) -> (bool, String, String) {
+    run(bin().args(["class", "set-role"]).arg(db).args(args))
 }
 
 #[test]
-fn set_group_marks_unmarks_and_refuses_with_membership() {
+fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("c.duckdb");
     let (ok, _, err) = run(bin().arg("init").arg(&db));
@@ -50,17 +52,28 @@ fn set_group_marks_unmarks_and_refuses_with_membership() {
     ensure_entity(&db, "region", Some("r1"), &[], "t").unwrap();
     ensure_entity(&db, "node", Some("n1"), &[], "t").unwrap();
 
-    let (ok, out, err) = run(bin().args(["class", "set-group"]).arg(&db).arg("region"));
+    let (ok, out, err) = set_role(&db, &["region", "group"]);
     assert!(ok, "{err}");
-    assert!(out.contains("class 'region' is a group class"), "{out}");
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
+    assert!(out.contains("class 'region' has role group"), "{out}");
+    assert_eq!(role(&db, "region"), "group");
 
-    // An N-D class is refused.
-    let (ok, _, err) = run(bin().args(["class", "set-group"]).arg(&db).arg("pair"));
+    let (ok, out, err) = set_role(&db, &["pair", "refinement"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("has role refinement"), "{out}");
+    assert_eq!(role(&db, "pair"), "refinement");
+
+    // Shapes: a 2-D group, a 0-D refinement class; an unknown role.
+    let (ok, _, err) = set_role(&db, &["pair", "group"]);
     assert!(!ok);
-    assert!(err.contains("only a 0-D class"), "{err}");
+    assert!(err.contains("role group needs 0"), "{err}");
+    let (ok, _, err) = set_role(&db, &["node", "refinement"]);
+    assert!(!ok);
+    assert!(err.contains("role refinement needs 2"), "{err}");
+    let (ok, _, err) = set_role(&db, &["node", "grouping"]);
+    assert!(!ok);
+    assert!(err.contains("plain, group or refinement"), "{err}");
 
-    // With membership, --unset needs --allow-non-group-class.
+    // With membership, leaving group needs --allow-non-group-class.
     commit_structural(
         &db,
         vec![StructuralChange::SetMembership {
@@ -81,28 +94,12 @@ fn set_group_marks_unmarks_and_refuses_with_membership() {
         WriteOptions::default(),
     )
     .unwrap();
-    let (ok, _, err) = run(bin()
-        .args(["class", "set-group"])
-        .arg(&db)
-        .args(["region", "--unset"]));
+    let (ok, _, err) = set_role(&db, &["region", "plain"]);
     assert!(!ok);
     assert!(err.contains("allow_non_group_class"), "{err}");
-    assert_eq!(group_classes(&db), vec!["region".to_string()]);
-    let (ok, out, err) = run(bin().args(["class", "set-group"]).arg(&db).args([
-        "region",
-        "--unset",
-        "--allow-non-group-class",
-    ]));
+    assert_eq!(role(&db, "region"), "group");
+    let (ok, out, err) = set_role(&db, &["region", "plain", "--allow-non-group-class"]);
     assert!(ok, "{err}");
-    assert!(out.contains("is not a group class"), "{out}");
-    assert!(group_classes(&db).is_empty());
-
-    // --allow-non-group-class only goes with --unset (a usage error).
-    let out = bin()
-        .args(["class", "set-group"])
-        .arg(&db)
-        .args(["region", "--allow-non-group-class"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert!(out.contains("has role plain"), "{out}");
+    assert_eq!(role(&db, "region"), "plain");
 }

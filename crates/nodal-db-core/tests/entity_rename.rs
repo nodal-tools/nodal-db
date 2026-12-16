@@ -68,6 +68,7 @@ fn class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 
@@ -163,13 +164,16 @@ fn by_name(class: &str, name: &str) -> (ObjectDeleteKey, ObjectDeleteOpts) {
 fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
-    // n2 is a group: `node` is a group class, registered in its own commit.
-    nodal_db_core::verbs::ensure_class(&db, "node", &[], "t").unwrap();
-    nodal_db_core::verbs::set_class_group(&db, "node", true, false, "t").unwrap();
     ok(
         &db,
         vec![
-            class("node", &[]),
+            // n2 is a group: `node` is created as a group class.
+            SC::CreateClass {
+                name: "node".into(),
+                dims: vec![],
+                description: None,
+                role: Some(nodal_db_core::types::ClassRole::Group),
+            },
             class("unit", &[]),
             class("unit__node", &["unit", "node"]),
             float_param("node", "demand"),

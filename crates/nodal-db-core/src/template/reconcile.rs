@@ -100,8 +100,8 @@ use crate::object_delete::{
 };
 use crate::text::stored_description;
 use crate::types::{
-    fold, IndexKind, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
-    ScalarValue, ValueKind, WriteReport,
+    fold, ClassRole, IndexKind, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind,
+    ObjectRef, ScalarValue, ValueKind, WriteReport,
 };
 
 use super::dbvocab::{read_vocab, DbParam, DbVocab};
@@ -244,13 +244,18 @@ pub enum Action {
         active_by_default: bool,
         required: bool,
         display_order: Option<i64>,
+        role: ClassRole,
     },
+    /// Revise a declared class's fields. A `role` change away from `Group`
+    /// over current membership is a plan blocker, and is re-checked (and
+    /// refused) when it runs.
     UpdateClass {
         name: String,
         description: Option<String>,
         active_by_default: bool,
         required: bool,
         display_order: Option<i64>,
+        role: ClassRole,
     },
     /// Dimension rows of a NEW class, emitted after every `CreateClass` so
     /// forward references between new classes resolve.
@@ -319,14 +324,6 @@ pub enum Action {
         name: String,
         description: Option<String>,
         elements: Vec<String>,
-    },
-    /// Register (`group = true`) or unregister a declared class as a group
-    /// class (`group_class:`), through the core's one registry writer
-    /// (`verbs::apply_set_class_group`). Runs before the seed memberships,
-    /// which need it.
-    SetClassGroup {
-        class: String,
-        group: bool,
     },
     /// Insert a base membership row — unless one already exists: an
     /// `included = TRUE` row is a benign no-op, an `included = FALSE` row is
@@ -462,13 +459,6 @@ impl fmt::Display for Action {
                     write!(f, "seed entity {class}: {name}")
                 } else {
                     write!(f, "seed entity {class}: {name} = ({})", elements.join(", "))
-                }
-            }
-            Action::SetClassGroup { class, group } => {
-                if *group {
-                    write!(f, "register group class {class}")
-                } else {
-                    write!(f, "unregister group class {class}")
                 }
             }
             Action::CreateSeedMembership {
@@ -1388,6 +1378,15 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     });
 }
 
+/// After a simulated migration span the membership counts are unknown: a
+/// drop or a `run:` program may close membership. The diff then defers the
+/// role-change membership check to the apply's re-diff after the chain.
+fn forget_membership_counts(vocab: &mut DbVocab) {
+    for c in vocab.classes.values_mut() {
+        c.live_memberships = None;
+    }
+}
+
 /// Apply one span's renames/moves/merges/drops to the in-memory snapshot so
 /// the plan's diff reflects post-migration names. `run:` steps are opaque
 /// (noted). Conditions apply would REFUSE on (a `drop_value_list` whose list
@@ -1401,6 +1400,9 @@ fn simulate_span(
     warnings: &mut Vec<String>,
     blocked: &mut Vec<String>,
 ) {
+    if !m.steps.is_empty() {
+        forget_membership_counts(vocab);
+    }
     for step in &m.steps {
         match step {
             MigrationStep::RenameClass { from, to, .. } => {
@@ -1788,13 +1790,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                     active_by_default: c.active_by_default,
                     required: c.required,
                     display_order: c.display_order,
+                    role: c.role,
                 });
-                if c.group_class {
-                    p.actions.push(Action::SetClassGroup {
-                        class: c.name.clone(),
-                        group: true,
-                    });
-                }
                 if !c.dimensions.is_empty() {
                     p.actions.push(Action::CreateClassDims {
                         class: c.name.clone(),
@@ -1831,10 +1828,34 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                     ));
                     continue;
                 }
+                // The template owns the declared classes' fields, the role
+                // included (as `active_by_default`). Moving a class with
+                // membership away from `group` blocks; with an unknown count
+                // (a migration chain runs first) the apply re-diffs after it.
+                if db.role == ClassRole::Group && c.role != ClassRole::Group {
+                    match db.live_memberships {
+                        Some(n) if n > 0 => {
+                            p.blocked.push(format!(
+                                "class {:?}: the template declares role {}, but it is a group \
+                                 class with {n} current membership row(s) — declare role: group, \
+                                 or close its membership first (a migration step or the API)",
+                                c.name, c.role
+                            ));
+                            continue;
+                        }
+                        Some(_) => {}
+                        None => p.notes.push(format!(
+                            "class {:?}: leaves role group; its membership is checked after \
+                             the migration steps",
+                            c.name
+                        )),
+                    }
+                }
                 if db.description != c.description
                     || db.active_by_default != c.active_by_default
                     || db.required != c.required
                     || db.display_order != c.display_order
+                    || db.role != c.role
                 {
                     p.actions.push(Action::UpdateClass {
                         name: c.name.clone(),
@@ -1842,24 +1863,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         active_by_default: c.active_by_default,
                         required: c.required,
                         display_order: c.display_order,
+                        role: c.role,
                     });
-                }
-                // The template is authoritative for the group-class marker of
-                // the classes it declares (as for `active_by_default`).
-                if db.group_class != c.group_class {
-                    if !c.group_class && db.live_memberships > 0 {
-                        p.blocked.push(format!(
-                            "class {:?}: the template does not declare it group_class, but it \
-                             is a group class with {} current membership row(s) — declare \
-                             group_class: true, or close its membership first",
-                            c.name, db.live_memberships
-                        ));
-                    } else {
-                        p.actions.push(Action::SetClassGroup {
-                            class: c.name.clone(),
-                            group: c.group_class,
-                        });
-                    }
                 }
             }
         }
@@ -2408,10 +2413,9 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
-        Action::SetClassGroup { .. } => 8,
-        Action::CreateSeedMembership { .. } => 9,
-        Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 10,
-        Action::StampIdentity { .. } => 11,
+        Action::CreateSeedMembership { .. } => 8,
+        Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
+        Action::StampIdentity { .. } => 10,
     }
 }
 
@@ -2886,30 +2890,45 @@ pub(crate) struct EcRow {
     pub(crate) active_by_default: bool,
     pub(crate) required: bool,
     pub(crate) display_order: Option<i64>,
+    pub(crate) role: ClassRole,
     pub(crate) version: i64,
     /// The current row's `valid_from_commit`.
     pub(crate) valid_from: i64,
 }
 
+/// A stored `entity_class.role` tag (the DDL CHECKs the three values).
+pub(crate) fn stored_role(tag: &str) -> Result<ClassRole, DbError> {
+    ClassRole::parse(tag)
+        .ok_or_else(|| DbError::Internal(format!("entity_class.role {tag:?} is not a role")))
+}
+
 pub(crate) fn read_ec_row(conn: &Connection, id: i64) -> Result<EcRow, DbError> {
-    Ok(conn.query_row(
+    let (row, role) = conn.query_row(
         "SELECT id, name, description, active_by_default, required, display_order, version, \
-                valid_from_commit \
+                valid_from_commit, role \
          FROM entity_class WHERE cur_id = ?",
         params![id],
         |r| {
-            Ok(EcRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                active_by_default: r.get(3)?,
-                required: r.get(4)?,
-                display_order: r.get(5)?,
-                version: r.get(6)?,
-                valid_from: r.get(7)?,
-            })
+            Ok((
+                EcRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    active_by_default: r.get(3)?,
+                    required: r.get(4)?,
+                    display_order: r.get(5)?,
+                    role: ClassRole::Plain,
+                    version: r.get(6)?,
+                    valid_from: r.get(7)?,
+                },
+                r.get::<_, String>(8)?,
+            ))
         },
-    )?)
+    )?;
+    Ok(EcRow {
+        role: stored_role(&role)?,
+        ..row
+    })
 }
 
 /// The one `entity_class` revision site: close the current row, insert the
@@ -2920,7 +2939,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
     if row.valid_from == c {
         conn.execute(
             "UPDATE entity_class SET name = ?, description = ?, active_by_default = ?, \
-                    required = ?, display_order = ? \
+                    required = ?, display_order = ?, role = ? \
              WHERE id = ? AND valid_to_commit IS NULL",
             params![
                 row.name,
@@ -2928,6 +2947,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
                 row.active_by_default,
                 row.required,
                 row.display_order,
+                row.role.tag(),
                 row.id
             ],
         )?;
@@ -2936,9 +2956,9 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
     close_row(conn, c, "entity_class", row.id)?;
     conn.execute(
         "INSERT INTO entity_class \
-           (id, name, description, active_by_default, required, display_order, \
+           (id, name, description, active_by_default, required, display_order, role, \
             valid_from_commit, version) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             row.id,
             row.name,
@@ -2946,6 +2966,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
             row.active_by_default,
             row.required,
             row.display_order,
+            row.role.tag(),
             c,
             row.version + 1
         ],
@@ -3060,7 +3081,7 @@ fn revise_identity_row(
 ///
 /// The group-class gate lives here, so it covers every membership writer:
 /// a row whose group entity is not of a group class is refused unless
-/// `allow_non_group_class` (`verbs::check_group_class`).
+/// `allow_non_group_class` (`structural::check_group_class`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_membership_row(
     conn: &Connection,
@@ -3072,7 +3093,7 @@ pub(crate) fn insert_membership_row(
     version: i64,
     allow_non_group_class: bool,
 ) -> Result<(), DbError> {
-    crate::verbs::check_group_class(conn, group_entity_id, allow_non_group_class)?;
+    crate::structural::check_group_class(conn, group_entity_id, allow_non_group_class)?;
     conn.execute(
         "INSERT INTO membership \
            (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
@@ -3251,6 +3272,7 @@ fn rank0_member_id(conn: &Connection, pd_id: i64, kind: &str) -> Result<Option<i
 
 /// The one `entity_class` create site (loader `CreateClass` + G8
 /// `ensure_class`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_class_row(
     conn: &Connection,
     c: i64,
@@ -3259,18 +3281,20 @@ pub(crate) fn insert_class_row(
     active_by_default: bool,
     required: bool,
     display_order: Option<i64>,
+    role: ClassRole,
 ) -> Result<i64, DbError> {
     Ok(conn.query_row(
         "INSERT INTO entity_class \
-           (name, description, active_by_default, required, display_order, \
+           (name, description, active_by_default, required, display_order, role, \
             valid_from_commit) \
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
         params![
             name,
             stored_description(description),
             active_by_default,
             required,
             display_order,
+            role.tag(),
             c
         ],
         |r| r.get(0),
@@ -3523,7 +3547,10 @@ fn execute_action(
             active_by_default,
             required,
             display_order,
+            role,
         } => {
+            // The template check ties the role to the declared dimensions,
+            // which are written by `CreateClassDims` later in this commit.
             let id = insert_class_row(
                 conn,
                 c,
@@ -3532,6 +3559,7 @@ fn execute_action(
                 *active_by_default,
                 *required,
                 *display_order,
+                *role,
             )?;
             ctx.ids.class.insert(fold(name), id);
         }
@@ -3541,13 +3569,18 @@ fn execute_action(
             active_by_default,
             required,
             display_order,
+            role,
         } => {
             let id = ctx.ids.class(conn, name)?;
             let mut row = read_ec_row(conn, id)?;
+            // The membership check runs on the state after the migration
+            // steps (this commit), with no allowance on the template path.
+            crate::structural::check_role_change(conn, id, name, row.role, *role, false)?;
             row.description = description.clone();
             row.active_by_default = *active_by_default;
             row.required = *required;
             row.display_order = *display_order;
+            row.role = *role;
             revise_ec_row(conn, c, &row)?;
         }
         Action::CreateClassDims { class, dims } => {
@@ -3821,12 +3854,6 @@ fn execute_action(
                     insert_base_membership_row(conn, c, gid, mid)?;
                 }
             }
-        }
-        Action::SetClassGroup { class, group } => {
-            let cid = ctx.ids.class(conn, class)?;
-            // The diff blocks an unregister over live membership, and the
-            // apply re-diffs inside this transaction: no allowance.
-            crate::verbs::apply_set_class_group(conn, c, cid, class, *group, false)?;
         }
         Action::SetPresentation { doc } => {
             property::set_core(conn, c, "presentation", doc)?;
@@ -4743,7 +4770,6 @@ fn execute_step(
                 },
                 fx,
             )?;
-            crate::verbs::prune_class_registries(conn, c)?;
         }
         MigrationStep::DropValueList { list } => {
             let step_name = format!("drop_value_list {list}");

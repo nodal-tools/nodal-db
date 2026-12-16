@@ -193,7 +193,14 @@ fn seed_two_runs(dir: &Path, array_cells: usize) -> (PathBuf, i64, i64) {
     // Raw-plant the narrow alternative-keyed legs + a run row (a test fixture
     // writes structure the public API does not yet cover, like the smoke
     // suite does). n1 is a group: `Node` is a group class.
-    nodal_db_core::verbs::set_class_group(&db, "Node", true, false, "tester").unwrap();
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "Node",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "tester",
+    )
+    .unwrap();
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch(
         "INSERT INTO commit (user, message) VALUES ('tester', 'fixture structure');
@@ -1386,7 +1393,14 @@ fn erased_db_matches_control_across_the_view_catalog() {
             indexed_int_batch("n1", &[0, 2], &[1, 2]),
         );
         // n1 is a group: `Node` is a group class.
-        nodal_db_core::verbs::set_class_group(db, "Node", true, false, "tester").unwrap();
+        nodal_db_core::verbs::set_class_role(
+            db,
+            "Node",
+            nodal_db_core::types::ClassRole::Group,
+            false,
+            "tester",
+        )
+        .unwrap();
         let conn = Connection::open(db).unwrap();
         conn.execute_batch(
             "INSERT INTO \"commit\" (user, message) VALUES ('tester', 'common structure');

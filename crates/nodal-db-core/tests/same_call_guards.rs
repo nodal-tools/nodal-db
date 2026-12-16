@@ -165,11 +165,13 @@ fn base_db(dir: &Path, file: &str) -> PathBuf {
                     name: "node".into(),
                     dims: vec![],
                     description: None,
+                    role: None,
                 },
                 SC::CreateClass {
                     name: "link".into(),
                     dims: vec!["node".into(), "node".into()],
                     description: None,
+                    role: None,
                 },
                 entity("node", "a", &[]),
                 entity("node", "b", &[]),
@@ -178,6 +180,7 @@ fn base_db(dir: &Path, file: &str) -> PathBuf {
                     name: "group".into(),
                     dims: vec![],
                     description: None,
+                    role: Some(nodal_db_core::types::ClassRole::Group),
                 },
                 entity("group", "g", &[]),
                 SC::CreateAlternative {
@@ -205,7 +208,6 @@ fn base_db(dir: &Path, file: &str) -> PathBuf {
         WriteOptions::default(),
     )
     .unwrap();
-    nodal_db_core::verbs::set_class_group(&db, "group", true, false, "tester").unwrap();
     db
 }
 

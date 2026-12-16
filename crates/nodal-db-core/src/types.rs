@@ -973,11 +973,29 @@ pub enum StructuralChange {
     },
     /// Idempotent entity-class create (0-D or N-D). `description` applies on
     /// create only (an existing class is a NoOp that checks the dims and
-    /// ignores it); `Some("")` stores no description.
+    /// ignores it); `Some("")` stores no description. `role` (default
+    /// [`ClassRole::Plain`]) is the new class's role, checked against `dims`;
+    /// on an existing class a stated role must equal its role (change it
+    /// with [`StructuralChange::SetClassRole`]). A class created with
+    /// [`ClassRole::Group`] can get members later in the same call.
     CreateClass {
         name: String,
         dims: Vec<String>,
         description: Option<String>,
+        #[serde(default)]
+        role: Option<ClassRole>,
+    },
+    /// Versioned change of an existing class's role ([`ClassRole`]):
+    /// `Group` needs a 0-D class, `Refinement` a 2-D one. Moving a class
+    /// that has current membership rows (groups of the class) away from
+    /// `Group` is refused unless `allow_non_group_class` (the rows then stay,
+    /// reported by `audit_membership_non_group_class`). An equal role is a
+    /// NoOp.
+    SetClassRole {
+        class: String,
+        role: ClassRole,
+        #[serde(default)]
+        allow_non_group_class: bool,
     },
     /// Versioned rename and/or description revision of an entity class,
     /// with [`StructuralChange::RenameAlternative`]'s rules (effects,
@@ -1025,10 +1043,9 @@ pub enum StructuralChange {
     /// `included: None` closes the current row; Some(b) sets `included = b`.
     ///
     /// A write that adds a row (`included: Some`) needs `group` to be of a
-    /// group class (`verbs::set_class_group`, the `group_classes` view), and
-    /// is refused otherwise unless `allow_non_group_class` is true (such
-    /// membership is reported by `audit_membership_non_group_class`).
-    /// Closing a row is always allowed.
+    /// class with [`ClassRole::Group`], and is refused otherwise unless
+    /// `allow_non_group_class` is true (such membership is reported by
+    /// `audit_membership_non_group_class`). Closing a row is always allowed.
     SetMembership {
         group: EntityAddr,
         member: EntityAddr,
@@ -1037,6 +1054,59 @@ pub enum StructuralChange {
         #[serde(default)]
         allow_non_group_class: bool,
     },
+}
+
+/// The role of an entity class (`entity_class.role`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassRole {
+    /// No special role.
+    #[default]
+    Plain,
+    /// A 0-D class whose entities are groups: membership rows may name only
+    /// a group of a `Group` class (unless the write allows otherwise).
+    Group,
+    /// A 2-D class whose entities are refinement links: element 1 is the
+    /// coarse entity, element 2 the fine one (`realizes_edge`); an explicit
+    /// deactivation of the coarse entity propagates to the fine one.
+    Refinement,
+}
+
+impl ClassRole {
+    /// The stored tag (`'plain'`, `'group'`, `'refinement'`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            ClassRole::Plain => "plain",
+            ClassRole::Group => "group",
+            ClassRole::Refinement => "refinement",
+        }
+    }
+
+    /// Parse a stored or user-given tag (case-insensitive).
+    pub fn parse(s: &str) -> Option<ClassRole> {
+        match fold(s.trim()).as_str() {
+            "plain" => Some(ClassRole::Plain),
+            "group" => Some(ClassRole::Group),
+            "refinement" => Some(ClassRole::Refinement),
+            _ => None,
+        }
+    }
+
+    /// The number of dimensions a class of this role must have, if fixed:
+    /// 0 for `Group`, 2 for `Refinement`.
+    pub fn required_dims(self) -> Option<usize> {
+        match self {
+            ClassRole::Plain => None,
+            ClassRole::Group => Some(0),
+            ClassRole::Refinement => Some(2),
+        }
+    }
+}
+
+impl std::fmt::Display for ClassRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.tag())
+    }
 }
 
 /// Which structural object an outcome concerns.

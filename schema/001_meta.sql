@@ -117,11 +117,10 @@ CREATE TABLE erasure_marker (
 --            alembic_version), db_identity (the stable DB-identity UUID
 --            minted by 900_bootstrap.sql and never changed), created_by (the
 --            nodal-db build that created the file), the template stamp keys,
---            the shared `presentation` document, `audit_rules`,
---            `refinement_classes` (the classes whose entities are refinement
---            links, read by `realizes_edge`), and every key in the reserved
---            `nodal:` namespace. A new core key goes into `nodal:` (no DDL
---            change); the bare names below are the closed list of 0.1.0;
+--            the shared `presentation` document, `audit_rules`, and every
+--            key in the reserved `nodal:` namespace. A new core key goes
+--            into `nodal:` (no DDL change); the bare names below are a
+--            closed list;
 --   'tool' — `<tool>:<name>` keys a tool owns (e.g. `flextool:frozen`),
 --            any tool name except `nodal`;
 --   'user' — every other key (documented well-known keys: identifier,
@@ -145,7 +144,7 @@ CREATE TABLE database_property (
   CHECK ((owner = 'core') = (lower(key) IN ('schema_version', 'db_identity', 'created_by',
      'template_name', 'template_version', 'template_content_hash',
      'template_migration_step', 'template_applied_commit',
-     'presentation', 'audit_rules', 'refinement_classes')
+     'presentation', 'audit_rules')
      OR starts_with(lower(key), 'nodal:'))),
   cur_key VARCHAR GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN lower(key) END) VIRTUAL
 );

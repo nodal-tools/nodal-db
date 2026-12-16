@@ -82,6 +82,7 @@ fn class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 
@@ -163,7 +164,14 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     init_schema(&db).unwrap();
     // `unit` holds the groups: a group class, registered in its own commit.
     nodal_db_core::verbs::ensure_class(&db, "unit", &[], "t").unwrap();
-    nodal_db_core::verbs::set_class_group(&db, "unit", true, false, "t").unwrap();
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "unit",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     call(
         &db,
         ChangeSet {

@@ -146,21 +146,63 @@ def role(db, cls):
     return one(db, f"SELECT role FROM entity_class_current WHERE name = '{cls}'")["role"]
 
 
-def test_created_by_and_refinement_role(db):
+def test_created_by_and_link_roles(db):
     created_by = db.database_property("created_by")
     assert created_by.startswith("nodal-db-core " + nodal_db.__version__), created_by
     db.ensure_class("plant", user="t")
     db.ensure_class("gen", user="t")
-    db.ensure_class("plant_gen", ["plant", "gen"], user="t")
-    db.set_class_role("plant_gen", "refinement", user="t")
-    assert role(db, "plant_gen") == "refinement"
-    with pytest.raises(nodal_db.ApiError, match="role refinement needs 2"):
-        db.set_class_role("plant", "refinement", user="t")
+    db.ensure_class("gen_plant", ["gen", "plant"], user="t")
+    db.set_class_role("gen_plant", "requires", user="t")
+    assert role(db, "gen_plant") == "requires"
+    with pytest.raises(nodal_db.ApiError, match="role requires needs 2"):
+        db.set_class_role("plant", "requires", user="t")
+    with pytest.raises(nodal_db.ApiError, match="role excludes needs 2"):
+        db.set_class_role("plant", "excludes", user="t")
     with pytest.raises(ValueError, match="plain"):
-        db.set_class_role("plant", "grouping", user="t")
-    db.set_class_role("plant_gen", "plain", user="t")
-    assert role(db, "plant_gen") == "plain"
+        db.set_class_role("plant", "refinement", user="t")
+    db.set_class_role("gen_plant", "plain", user="t")
+    assert role(db, "gen_plant") == "plain"
     assert db.database_property("refinement_classes") is None
+
+
+def test_requires_and_excludes_links(db):
+    # g1 requires p1 (requires link); g1 excludes p2 (excludes link)
+    db.ensure_class("plant", user="t")
+    db.ensure_class("gen", user="t")
+    db.ensure_class("gen_plant", ["gen", "plant"], user="t")
+    db.ensure_class("gen_not_plant", ["gen", "plant"], user="t")
+    db.set_class_role("gen_plant", "requires", user="t")
+    db.set_class_role("gen_not_plant", "excludes", user="t")
+    for p in ["p1", "p2"]:
+        db.ensure_entity("plant", p, user="t")
+    db.ensure_entity("gen", "g1", user="t")
+    db.ensure_entity("gen_plant", None, ["g1", "p1"], user="t")
+    db.ensure_entity("gen_not_plant", None, ["g1", "p2"], user="t")
+    db.ensure_alternative("off", user="t")
+    db.set_scenario_alternatives("on", ["Base"], user="t")
+    db.set_scenario_alternatives("off", ["Base", "off"], user="t")
+    db.set_entity_activation("plant", "p1", "off", False, user="t")
+    assert one(db, "SELECT count(*) AS n FROM requires_edge")["n"] == 1
+
+    def act(scenario, entity):
+        return one(
+            db,
+            "SELECT a.active, a.active_source FROM entity_activation_in('%s') a "
+            "JOIN entity e ON e.id = a.entity_id WHERE e.name = '%s'" % (scenario, entity),
+        )
+
+    # p1 off => g1 off; the link stays active (exempt from the element rule)
+    assert act("off", "g1") == {"active": False, "active_source": "propagated"}
+    assert act("off", "g1__p1") == {"active": True, "active_source": "default"}
+    # g1 and p2 are both active in `on` only
+    v = db.query(
+        "SELECT s.name AS scenario FROM audit_excludes_violation x "
+        "JOIN scenario s ON s.id = x.scenario_id"
+    ).read_all().to_pylist()
+    assert v == [{"scenario": "on"}]
+    # a scenario can switch the requires link off by its own row
+    db.set_entity_activation("gen_plant", "g1__p1", "off", False, user="t")
+    assert act("off", "g1") == {"active": True, "active_source": "default"}
 
 
 def test_group_role_gates_membership(db):

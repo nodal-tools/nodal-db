@@ -986,14 +986,14 @@ pub enum StructuralChange {
         role: Option<ClassRole>,
     },
     /// Versioned change of an existing class's role ([`ClassRole`]):
-    /// `Group` needs a 0-D class, `Refinement` a 2-D one. Moving a class
-    /// that has current membership rows (groups of the class) away from
-    /// `Group`, or a class that has current entities (links) away from
-    /// `Refinement`, is refused unless `allow_role_mismatch`: the data then
+    /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one.
+    /// Moving a class that has current membership rows (groups of the
+    /// class) away from `Group`, or a class that has current entities
+    /// (links) away from its link role (to any other role, the other link
+    /// role included), is refused unless `allow_role_mismatch`: the data then
     /// stays and no longer counts (resolution reads membership of group
-    /// classes and links of refinement classes only; the membership is
-    /// reported by `audit_membership_non_group_class`). An equal role is a
-    /// NoOp.
+    /// classes and links of link classes only; the membership is reported
+    /// by `audit_membership_non_group_class`). An equal role is a NoOp.
     SetClassRole {
         class: String,
         role: ClassRole,
@@ -1070,19 +1070,26 @@ pub enum ClassRole {
     /// A 0-D class whose entities are groups: membership rows may name only
     /// a group of a `Group` class (unless the write allows otherwise).
     Group,
-    /// A 2-D class whose entities are refinement links: element 1 is the
-    /// coarse entity, element 2 the fine one (`realizes_edge`); an explicit
-    /// deactivation of the coarse entity propagates to the fine one.
-    Refinement,
+    /// A 2-D link class: a link (a, b) reads "a requires b"
+    /// (`requires_edge`). In a scenario where the link applies, an explicit
+    /// deactivation of b (own, or propagated to b) makes a inactive unless
+    /// a has its own activation row.
+    Requires,
+    /// A 2-D link class: a link (a, b) reads "a excludes b": they should
+    /// not both be active in a scenario where the link applies
+    /// (`excludes_edge`). No effect on resolution; reported by the advisory
+    /// `audit_excludes_violation`.
+    Excludes,
 }
 
 impl ClassRole {
-    /// The stored tag (`'plain'`, `'group'`, `'refinement'`).
+    /// The stored tag (`'plain'`, `'group'`, `'requires'`, `'excludes'`).
     pub fn tag(self) -> &'static str {
         match self {
             ClassRole::Plain => "plain",
             ClassRole::Group => "group",
-            ClassRole::Refinement => "refinement",
+            ClassRole::Requires => "requires",
+            ClassRole::Excludes => "excludes",
         }
     }
 
@@ -1091,18 +1098,26 @@ impl ClassRole {
         match fold(s.trim()).as_str() {
             "plain" => Some(ClassRole::Plain),
             "group" => Some(ClassRole::Group),
-            "refinement" => Some(ClassRole::Refinement),
+            "requires" => Some(ClassRole::Requires),
+            "excludes" => Some(ClassRole::Excludes),
             _ => None,
         }
     }
 
+    /// Whether this is a link role (`Requires` or `Excludes`): the class's
+    /// entities are 2-D links whose activation is their own rows only
+    /// (exempt from propagation and from the element rule).
+    pub fn is_link(self) -> bool {
+        matches!(self, ClassRole::Requires | ClassRole::Excludes)
+    }
+
     /// The number of dimensions a class of this role must have, if fixed:
-    /// 0 for `Group`, 2 for `Refinement`.
+    /// 0 for `Group`, 2 for the link roles.
     pub fn required_dims(self) -> Option<usize> {
         match self {
             ClassRole::Plain => None,
             ClassRole::Group => Some(0),
-            ClassRole::Refinement => Some(2),
+            ClassRole::Requires | ClassRole::Excludes => Some(2),
         }
     }
 }

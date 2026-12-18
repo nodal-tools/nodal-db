@@ -711,11 +711,11 @@ fn entity_addr_from_py(obj: &Bound<'_, PyAny>) -> PyResult<EntityAddr> {
     })
 }
 
-/// A class role tag: `"plain"`, `"group"` or `"refinement"`.
+/// A class role tag: `"plain"`, `"group"`, `"requires"` or `"excludes"`.
 pub(crate) fn class_role_from_str(s: &str) -> PyResult<ClassRole> {
     ClassRole::parse(s).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!(
-            "role must be \"plain\", \"group\" or \"refinement\", got {s:?}"
+            "role must be \"plain\", \"group\", \"requires\" or \"excludes\", got {s:?}"
         ))
     })
 }

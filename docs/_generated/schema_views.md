@@ -88,15 +88,18 @@ From `schema/090_views_resolution.sql`.
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
 | `entity_activation_resolved` | view | Activation per (current scenario, current entity), from the one rule (entity_inactive_in) |
 | `entity_activation_resolved_in(sid)` | macro | Activation per (current scenario, current entity), in entity_activation_resolved's columns, from the one rule (entity_inactive_in) |
-| `entity_element_closure` | view | Every (N-D entity, element) pair, transitively through nested N-D elements (an element may itself be an N-D entity) |
+| `entity_element_closure` | view | The element rule's closure |
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
+| `excludes_edge` | view | The links of the 'excludes' classes |
+| `link_edge` | view | Links |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only), per current scenario |
 | `membership_flat_in(sid)` | macro | The flattened membership of membership_flat for `sid` (NULL = every current scenario) |
 | `membership_in_group_class` | view | The membership rows that resolution reads |
 | `membership_resolved` | view | Membership resolution, pass 1 |
 | `membership_resolved_in(sid)` | macro | The resolved membership of membership_resolved for `sid` |
-| `realizes_edge` | view | Refinement edges |
+| `requires_edge` | view | The links of the 'requires' classes |
+| `requires_edge_in(sid)` | macro | The requires links that APPLY in each selected scenario (`sid` NULL = every current scenario; a scenario id = that one, filtered before the own-row window, … |
 | `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
 | `scenario_contents(scenario_name, include_inactive)` | macro | Resolved-scenario-contents |
 | `scenario_diff(scenario_a, scenario_b)` | macro | Scenario-diff |
@@ -183,6 +186,7 @@ From `schema/120_views_audit.sql`.
 | `audit_entity_alternative_redundant` | view | Redundant activation rows (#3010) |
 | `audit_entity_tuple_dup` | view | Live entities of one class that hold the same element tuple |
 | `audit_erasure` | view | Erasure inventory (reporting, NOT blocking — unlike the audit_* views above, a non-empty result is not damage: it is the truthful record that hard erasure … |
+| `audit_excludes_violation` | view | Excludes violations |
 | `audit_health` | view | Maintenance-health audit |
 | `audit_history_tiling` | view | Version-tiling + span coherence |
 | `audit_index_accelerator` | view | Index-accelerator audit |
@@ -191,12 +195,13 @@ From `schema/120_views_audit.sql`.
 | `audit_membership_cycle` | view | Membership cycles (an accepted residual risk, surfaced) |
 | `audit_membership_non_group_class` | view | Membership outside the group classes |
 | `audit_position_range` | view | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
-| `audit_realizes_cycle` | view | Refinement (realizes) cycles (sibling of the membership-cycle audit) |
+| `audit_requires_cycle` | view | Requires cycles (sibling of the membership-cycle audit) |
 | `audit_tier_intent` | view | Tier-intent audit |
 | `audit_type_conformance` | view | Type-conformance |
 | `audit_value_class_mismatch` | view | Values whose definition belongs to a different class than the entity |
 | `audit_value_link_version` | view | A live value link older than its value's current version |
 | `audit_value_list_membership` | view | Value-list membership (writer-checked at entry, audited here) |
+| `excludes_violation_in(sid)` | macro | The excludes violations of audit_excludes_violation for `sid` (NULL = every current scenario, a scenario id = that one) |
 
 ### The version of the read surface this file carries
 

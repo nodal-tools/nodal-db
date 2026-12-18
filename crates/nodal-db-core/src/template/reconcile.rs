@@ -1468,8 +1468,8 @@ fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
 /// After a simulated span with a step the simulation cannot follow
 /// ([`step_is_opaque_to_counts`]: a `run:` program) the counts the
 /// role-change blockers read are unknown: current membership per group
-/// class (leaving `group`) and current entities per class (leaving
-/// `refinement`). The diff then defers those checks to the apply's re-diff
+/// class (leaving `group`) and current entities per class (leaving a link
+/// role, `requires` or `excludes`). The diff then defers those checks to the apply's re-diff
 /// after the chain; every other span keeps exact counts, so a blocker
 /// refuses the apply before anything is written.
 fn forget_live_counts(vocab: &mut DbVocab) {
@@ -1943,23 +1943,23 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         )),
                     }
                 }
-                if db.role == ClassRole::Refinement && c.role != ClassRole::Refinement {
+                if db.role.is_link() && c.role != db.role {
                     match db.live_entities {
                         Some(n) if n > 0 => {
                             p.blocked.push(format!(
                                 "class {:?}: the template declares role {}, but it is a \
-                                 refinement class with {n} current entit(y/ies) (links) — \
-                                 declare role: refinement, or delete its entities first (a \
-                                 migration step or the API)",
-                                c.name, c.role
+                                 {} class with {n} current entit(y/ies) (links) — declare \
+                                 role: {}, or delete its entities first (a migration step or \
+                                 the API)",
+                                c.name, c.role, db.role, db.role
                             ));
                             continue;
                         }
                         Some(_) => {}
                         None => p.notes.push(format!(
-                            "class {:?}: leaves role refinement; its entities are checked \
-                             after the migration steps",
-                            c.name
+                            "class {:?}: leaves role {}; its entities are checked after the \
+                             migration steps",
+                            c.name, db.role
                         )),
                     }
                 }

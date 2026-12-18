@@ -747,7 +747,8 @@ by-name macro such as `entity_activation_in`, `resolved_value_rows`,
 the scenario from a macro that filters by that scenario **before** any
 window or recursion: `scenario_value_candidate_in`,
 `scenario_value_resolved_in`, `membership_resolved_in`,
-`membership_flat_in`, `deact_edge_in`, `entity_activation_own_in`. Never
+`membership_flat_in`, `deact_edge_in`, `requires_edge_in` (the requires
+links that apply, by their own rows), `entity_activation_own_in`. Never
 join the selected scenario to the output of an all-scenario view
 (`membership_resolved`, `deact_edge`, `scenario_value_resolved`,
 `membership_flat`) inside such a reader. The all-scenario views are
@@ -810,7 +811,7 @@ contract, so the work bound is guarded.
 
 **Guards.** `resolution_scaling.rs`
 `recursive_reads_do_not_grow_with_nesting_depth`: every recursive read,
-of one scenario and of all of them, on files whose group and refinement
+of one scenario and of all of them, on files whose group and requires
 chains are 10 and 120 deep (20 000 other memberships equal), stays within
 2x the shallow work plus 10 rows per pair of the deep chain's own
 closure (reintroducing either bug makes it several-fold: ~5x for a
@@ -823,8 +824,8 @@ equality test above, and the perf gate's `rd_mb_act_chain`,
 **Rule.** A view that flattens or propagates over scenarios and that
 readers filter by `scenario_id` is a `LATERAL` over the current scenarios
 calling its scoped macro (`entity_activation_resolved`,
-`membership_flat`), so a constant `scenario_id` filter reaches the
-recursion.
+`membership_flat`, `audit_excludes_violation`), so a constant
+`scenario_id` filter reaches the recursion.
 
 **Why.** A filter on a recursive CTE's output is not pushed into the
 recursion: `membership_flat WHERE scenario_id = 7` flattened every
@@ -832,9 +833,16 @@ scenario (20 s on the model of §13) before the filter dropped all but
 one. Through the `LATERAL`, DuckDB filters the scenario scan first and
 computes that one scenario (0.15 s). Unfiltered, the `LATERAL` is
 decorrelated into one computation over all scenarios, at the cost of the
-plain view.
+plain view. Whether the filter reaches through also depends on the
+macro's shape, and nothing fails when it does not: the first two forms of
+`excludes_violation_in` (a correlated `NOT EXISTS` over
+`entity_inactive_in`, then MATERIALIZED CTEs holding the scenario
+selection and the inactive set) both computed every scenario under the
+`LATERAL` (10x the work with 30 more scenarios); the plain join form
+(unpivot the links' ids, one join to the inactive set, `GROUP BY`) does
+not. Put every new per-scenario view in the guard.
 
-**Guards.** `resolution_scaling.rs` (`membership_flat` and
-`entity_activation_resolved` filtered by a constant `scenario_id` are
-among the scoped reads of §13's guard), `resolution_equality.rs`, and the
-perf gate's `rd_mb_flat_one`.
+**Guards.** `resolution_scaling.rs` (`membership_flat`,
+`entity_activation_resolved` and `audit_excludes_violation` filtered by a
+constant `scenario_id` are among the scoped reads of §13's guard),
+`resolution_equality.rs`, and the perf gate's `rd_mb_flat_one`.

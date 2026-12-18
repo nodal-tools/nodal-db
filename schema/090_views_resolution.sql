@@ -104,7 +104,7 @@ QUALIFY n_candidates > 1;
 -- ---------------------------------------------------------------------------
 -- The membership rows that resolution reads: current rows whose group
 -- entity is a current entity of a class with role 'group'. The role is the
--- switch, as for refinement links (`realizes_edge`): membership whose group
+-- switch, as for links (`link_edge`): membership whose group
 -- is of another class (written with `allow_role_mismatch`, or left by a
 -- role change with it) is ignored by every resolution view and reported by
 -- `audit_membership_non_group_class`. The group-class entities are found
@@ -259,28 +259,50 @@ SELECT g.group_entity_id, m.member_entity_id
 FROM _mb_gg g
 JOIN _mb_base m ON m.group_entity_id = g.member_entity_id;
 
--- Refinement edges: (coarse, fine) entity pairs that are the same real thing
--- at two resolutions, from the links of the refinement classes. (Decision
--- 13, multifidelity_entity_linking §7: an ESM plant -> its power-system
--- components.) A refinement link is an ordinary 2-D relationship entity (position 1 =
--- coarse, position 2 = fine) of a REFINEMENT CLASS: a class whose
--- `entity_class.role` is 'refinement' (set by the core: `CreateClass` /
--- `SetClassRole`, `verbs::set_class_role`, Python `db.set_class_role`, a
--- template's `role:`). A class name means nothing here. Structural and
--- scenario-independent (current rows only): it does NOT read
--- entity_activation_resolved, so there is no view cycle. This is a
--- structural resolution, never a value transform: capacity->P_max stays
--- tool-side (invariant 2).
--- @surface: stable
-CREATE VIEW realizes_edge AS
-SELECT ee1.element_entity_id AS coarse_id,
-       ee2.element_entity_id AS fine_id
+-- Links: the current entities of the link classes, the classes whose
+-- `entity_class.role` is 'requires' or 'excludes' (set by the core:
+-- `CreateClass` / `SetClassRole`, `verbs::set_class_role`, Python
+-- `db.set_class_role`, a template's `role:`; a class name means nothing
+-- here). A link is a 2-D entity: element 1 is `a_id`, element 2 `b_id`.
+-- Structural and scenario-independent (current rows only). Whether a link
+-- APPLIES in a scenario is the link entity's own activation: its own
+-- entity_alternative row, else its class's active_by_default (link
+-- entities are exempt from propagation and from the element rule; see
+-- entity_inactive_in), so `active_by_default` is carried for
+-- requires_edge_in. What a link means beyond the activation logic
+-- (representation, shares, which tool reads which side) is the tools'
+-- convention.
+-- @surface: internal
+CREATE VIEW link_edge AS
+SELECT ec.role, r.id AS link_id,
+       ee1.element_entity_id AS a_id, ee2.element_entity_id AS b_id,
+       ec.active_by_default
 FROM entity r
 JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL
 JOIN entity_element ee1 ON ee1.entity_id = r.id AND ee1.position = 1 AND ee1.valid_to_commit IS NULL
 JOIN entity_element ee2 ON ee2.entity_id = r.id AND ee2.position = 2 AND ee2.valid_to_commit IS NULL
 WHERE r.valid_to_commit IS NULL
-  AND ec.role = 'refinement';
+  AND ec.role IN ('requires', 'excludes');
+
+-- The links of the 'requires' classes: `entity_id` requires `required_id`
+-- (element 1 requires element 2). In a scenario where the link applies, an
+-- explicit deactivation of `required_id` (its own inactive row, or one
+-- propagated to it) makes `entity_id` inactive unless `entity_id` has its
+-- own row (own row wins). Every current link, whether it applies or not:
+-- join `link_id` to entity_activation_resolved for that.
+-- @surface: stable
+CREATE VIEW requires_edge AS
+SELECT link_id, a_id AS entity_id, b_id AS required_id
+FROM link_edge WHERE role = 'requires';
+
+-- The links of the 'excludes' classes: `entity_id` and `excluded_id`
+-- should not both be active in a scenario where the link applies. No
+-- effect on resolution; `audit_excludes_violation` reports the scenarios
+-- where both are. Every current link, whether it applies or not.
+-- @surface: stable
+CREATE VIEW excludes_edge AS
+SELECT link_id, a_id AS entity_id, b_id AS excluded_id
+FROM link_edge WHERE role = 'excludes';
 
 -- Own activation rows: per (scenario, entity), the entity_alternative row of
 -- the highest-ranked current alternative of the scenario. `sid` NULL = every
@@ -311,46 +333,78 @@ QUALIFY row_number() OVER (
 CREATE VIEW entity_activation_own AS
 SELECT scenario_id, entity_id, active, rank FROM entity_activation_own_in(NULL);
 
--- Deactivation edges for the pass-2 fixpoint: the
--- ONE directed "deactivates" graph, unifying two edge kinds so the recursive
--- CTE needs a single recursive term (DuckDB allows only one). Membership
--- edges are scenario-scoped; realizes edges are scenario-independent
--- (structural), so they apply in every current scenario — inactive coarse
--- deactivates fine identically in each. Both are the same edge type in the
--- same graph (multifidelity_entity_linking §7.2). `sid` NULL = every
--- current scenario; a scenario id = that one, both legs filtered before the
--- membership window (engine_rules §13). Aliases prefixed `_dei_`.
+-- The requires links that APPLY in each selected scenario (`sid` NULL =
+-- every current scenario; a scenario id = that one, filtered before the
+-- own-row window, engine_rules §13): a link applies when its own resolved
+-- entity_alternative row is active, or it has none and its class is
+-- active_by_default. Own rows only: a link is never switched off by
+-- propagation or by the element rule (that would make the edge set depend
+-- on the fixpoint that reads it). Aliases prefixed `_rei_`.
+-- @surface: internal
+CREATE MACRO requires_edge_in(sid) AS TABLE
+SELECT _rei_s.id AS scenario_id, _rei_l.link_id, _rei_l.a_id AS entity_id,
+       _rei_l.b_id AS required_id
+FROM link_edge _rei_l
+CROSS JOIN (SELECT _rei_s0.id FROM scenario _rei_s0
+            WHERE _rei_s0.valid_to_commit IS NULL AND (sid IS NULL OR _rei_s0.id = sid)) _rei_s
+LEFT JOIN entity_activation_own_in(sid) _rei_o
+       ON _rei_o.scenario_id = _rei_s.id AND _rei_o.entity_id = _rei_l.link_id
+WHERE _rei_l.role = 'requires'
+  AND coalesce(_rei_o.active, _rei_l.active_by_default);
+
+-- Deactivation edges for the pass-2 fixpoint: the ONE directed
+-- "deactivates" graph, unifying two edge kinds so the recursive CTE needs a
+-- single recursive term (DuckDB allows only one): membership (group ->
+-- member) and requires (required -> requiring entity, through the links
+-- that apply in the scenario). Both are the same edge type in the same
+-- graph (multifidelity_entity_linking §7.2), so chains mixing group and
+-- requires steps propagate through each other. Edges into link entities
+-- are left out: a link's activation is its own rows only. `sid` NULL =
+-- every current scenario; a scenario id = that one, both legs filtered
+-- before their windows (engine_rules §13). Aliases prefixed `_dei_`.
 -- @surface: internal
 CREATE MACRO deact_edge_in(sid) AS TABLE
-SELECT _dei_m.scenario_id, _dei_m.group_entity_id AS from_id, _dei_m.member_entity_id AS to_id
-FROM membership_resolved_in(sid) _dei_m WHERE _dei_m.included
-UNION ALL
-SELECT _dei_s.id, _dei_re.coarse_id, _dei_re.fine_id
-FROM realizes_edge _dei_re
-CROSS JOIN (SELECT _dei_s0.id FROM scenario _dei_s0
-            WHERE _dei_s0.valid_to_commit IS NULL AND (sid IS NULL OR _dei_s0.id = sid)) _dei_s;
+SELECT _dei_e.scenario_id, _dei_e.from_id, _dei_e.to_id
+FROM (
+  SELECT _dei_m.scenario_id, _dei_m.group_entity_id AS from_id, _dei_m.member_entity_id AS to_id
+  FROM membership_resolved_in(sid) _dei_m WHERE _dei_m.included
+  UNION ALL
+  SELECT _dei_r.scenario_id, _dei_r.required_id, _dei_r.entity_id
+  FROM requires_edge_in(sid) _dei_r
+) _dei_e
+WHERE _dei_e.to_id NOT IN (SELECT _dei_l.link_id FROM link_edge _dei_l);
 
 -- Every current scenario's deactivation edges (deact_edge_in).
 -- @surface: internal
 CREATE VIEW deact_edge AS
 SELECT scenario_id, from_id, to_id FROM deact_edge_in(NULL);
 
--- Every (N-D entity, element) pair, transitively through nested N-D
--- elements (an element may itself be an N-D entity). Structural: current
--- rows, no scenario. The recursive UNION (distinct) is the cycle guard.
--- The current element rows are MATERIALIZED once (engine_rules §14).
+-- The element rule's closure: every (N-D entity, element) pair,
+-- transitively through nested N-D elements (an element may itself be an
+-- N-D entity), for the entities the element rule applies to. Link
+-- entities (classes with role 'requires' or 'excludes') are exempt: they
+-- are not subjects, and a path stops at a link element (an entity with a
+-- link as an element looks at the link's own activation, not at the
+-- link's endpoints). Structural: current rows, no scenario. The recursive
+-- UNION (distinct) is the cycle guard. The current element rows are
+-- MATERIALIZED once (engine_rules §14).
 -- @surface: internal
 CREATE VIEW entity_element_closure AS
 WITH RECURSIVE
 _eec_cur AS MATERIALIZED (
   SELECT entity_id, element_entity_id FROM entity_element WHERE valid_to_commit IS NULL
 ),
+_eec_link AS MATERIALIZED (
+  SELECT link_id FROM link_edge
+),
 elem(entity_id, element_id) AS (
   SELECT entity_id, element_entity_id FROM _eec_cur
+  WHERE entity_id NOT IN (SELECT link_id FROM _eec_link)
   UNION
   SELECT el.entity_id, ee.element_entity_id
   FROM elem el
   JOIN _eec_cur ee ON ee.entity_id = el.element_id
+  WHERE el.element_id NOT IN (SELECT link_id FROM _eec_link)
 )
 SELECT entity_id, element_id FROM elem;
 
@@ -361,26 +415,29 @@ SELECT entity_id, element_id FROM elem;
 -- recursion, so one scenario costs one scenario's work). An entity is
 -- inactive in a scenario when:
 --   'own'        its own resolved entity_alternative row says inactive;
---   'propagated' (no own row) an own-inactive entity reaches it over
---                resolved membership (group -> member) or refinement
---                (coarse -> fine) edges through entities without an own
---                row. Only an explicit deactivation propagates: a
---                default-inactive entity is NOT a seed (#3010), and an own
---                row is a barrier (own wins);
+--   'propagated' (no own row, not a link) an own-inactive entity reaches
+--                it over resolved membership (group -> member) or requires
+--                (required -> requiring, links that apply in the scenario)
+--                edges through entities without an own row. Only an
+--                explicit deactivation propagates: a default-inactive
+--                entity is NOT a seed (#3010), and an own row is a barrier
+--                (own wins);
 --   'default'    (no own row, not propagated) its class is not
 --                active_by_default;
---   'element'    it is an N-D entity and any of its elements, transitively,
---                is inactive by one of the three rules above (own,
---                propagated or default). This overrides the N-D entity's own
---                active row, and it is not a seed for propagation (spinedb_api
---                scenario filter, filter_by_active_elements; owner decision
---                2026-12-04).
+--   'element'    it is an N-D entity, not a link, and any of its elements,
+--                transitively (not through a link element), is inactive by
+--                one of the three rules above (own, propagated or default).
+--                This overrides the N-D entity's own active row, and it is
+--                not a seed for propagation (spinedb_api scenario filter,
+--                filter_by_active_elements; owner decision 2026-12-04).
+-- A link entity (class role 'requires' or 'excludes') is inactive only by
+-- 'own' or 'default': its activation says whether the link applies.
 -- Pairs of closed-out entities may appear; readers join current entities.
 -- Cost (engine_rules §13, §14): the own rows and edges are those of the
 -- selected scenarios only (`deact_edge_in(sid)`), MATERIALIZED once, and
 -- the propagation runs in two stages: the fixpoint (`_ia_reach`, one
 -- iteration per level of nesting) follows only the edges into entities
--- that have outgoing edges themselves (`_ia_mid`: groups, coarse
+-- that have outgoing edges themselves (`_ia_mid`: groups, required
 -- entities; the only ones propagation can pass through), then one last
 -- step over all edges reaches the leaves. The same set as one fixpoint
 -- over all edges. Aliases and CTE names are prefixed `_ia_` (hygiene: see
@@ -412,7 +469,7 @@ _ia_mid AS MATERIALIZED (
 ),
 _ia_reach(scenario_id, entity_id) AS (
   SELECT _ia_o1.scenario_id, _ia_o1.entity_id FROM _ia_own _ia_o1 WHERE NOT _ia_o1.active
-  UNION   -- distinct fixpoint = cycle guard (terminates membership AND realizes cycles)
+  UNION   -- distinct fixpoint = cycle guard (terminates membership AND requires cycles)
   SELECT _ia_de.scenario_id, _ia_de.to_id
   FROM _ia_reach _ia_d
   JOIN _ia_mid _ia_de
@@ -489,7 +546,8 @@ WHERE _iar_e.valid_to_commit IS NULL;
 -- rows restating the default, #3010); an N-D entity with an inactive element
 -- is inactive whatever its own row says. Differences from spinedb_api's
 -- scenario filter: a group's explicit deactivation also switches off its
--- members, and refinement links propagate (nodal-db concepts).
+-- members, requires links propagate, and links are exempt from the
+-- element rule (nodal-db concepts).
 -- Computed per scenario (LATERAL over the current scenarios), with
 -- scenario_id taken from the outer scenario row, so a filter on scenario_id
 -- reaches the per-scenario computation.

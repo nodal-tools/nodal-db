@@ -1,6 +1,6 @@
 //! End-to-end CLI test for `nodal-db class set-role` (the core behaviour is
 //! covered by the core's `tests/group_classes.rs` and
-//! `tests/refinement_classes.rs`; this pins the CLI surface: arguments, the
+//! `tests/link_roles.rs`; this pins the CLI surface: arguments, the
 //! refusals and the report).
 
 use std::path::Path;
@@ -41,7 +41,7 @@ fn set_role(db: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
+fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("c.duckdb");
     let (ok, _, err) = run(bin().arg("init").arg(&db));
@@ -57,21 +57,29 @@ fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
     assert!(out.contains("class 'region' has role group"), "{out}");
     assert_eq!(role(&db, "region"), "group");
 
-    let (ok, out, err) = set_role(&db, &["pair", "refinement"]);
+    let (ok, out, err) = set_role(&db, &["pair", "requires"]);
     assert!(ok, "{err}");
-    assert!(out.contains("has role refinement"), "{out}");
-    assert_eq!(role(&db, "pair"), "refinement");
+    assert!(out.contains("has role requires"), "{out}");
+    assert_eq!(role(&db, "pair"), "requires");
+    // An empty link class changes link role freely.
+    let (ok, out, err) = set_role(&db, &["pair", "EXCLUDES"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("has role excludes"), "{out}");
+    assert_eq!(role(&db, "pair"), "excludes");
 
-    // Shapes: a 2-D group, a 0-D refinement class; an unknown role.
+    // Shapes: a 2-D group, a 0-D link class; an unknown role.
     let (ok, _, err) = set_role(&db, &["pair", "group"]);
     assert!(!ok);
     assert!(err.contains("role group needs 0"), "{err}");
+    let (ok, _, err) = set_role(&db, &["node", "requires"]);
+    assert!(!ok);
+    assert!(err.contains("role requires needs 2"), "{err}");
     let (ok, _, err) = set_role(&db, &["node", "refinement"]);
     assert!(!ok);
-    assert!(err.contains("role refinement needs 2"), "{err}");
+    assert!(err.contains("plain, group, requires or excludes"), "{err}");
     let (ok, _, err) = set_role(&db, &["node", "grouping"]);
     assert!(!ok);
-    assert!(err.contains("plain, group or refinement"), "{err}");
+    assert!(err.contains("plain, group, requires or excludes"), "{err}");
 
     // With membership, leaving group needs --allow-role-mismatch.
     commit_structural(
@@ -102,4 +110,19 @@ fn set_role_sets_group_and_refinement_and_refuses_bad_shapes_and_membership() {
     assert!(ok, "{err}");
     assert!(out.contains("has role plain"), "{out}");
     assert_eq!(role(&db, "region"), "plain");
+
+    // With a link, leaving the link role (also for the other link role)
+    // needs --allow-role-mismatch.
+    ensure_entity(&db, "node", Some("n2"), &[], "t").unwrap();
+    ensure_entity(&db, "pair", None, &["n1".into(), "n2".into()], "t").unwrap();
+    let (ok, _, err) = set_role(&db, &["pair", "requires"]);
+    assert!(!ok);
+    assert!(
+        err.contains("excludes class with 1") && err.contains("allow_role_mismatch"),
+        "{err}"
+    );
+    assert_eq!(role(&db, "pair"), "excludes");
+    let (ok, _, err) = set_role(&db, &["pair", "requires", "--allow-role-mismatch"]);
+    assert!(ok, "{err}");
+    assert_eq!(role(&db, "pair"), "requires");
 }

@@ -1,6 +1,6 @@
 //! Group classes (editor request G1, `specs/group_classes_PLAN.md`, revision
 //! 2): a class's role is a versioned column of its row (`entity_class.role`:
-//! `plain`, `group`, `refinement`). A membership row whose group is not of a
+//! `plain`, `group`, `requires`, `excludes`). A membership row whose group is not of a
 //! `group` class is refused unless the write sets `allow_role_mismatch`;
 //! such rows are reported by `audit_membership_non_group_class`.
 
@@ -171,8 +171,8 @@ fn the_role_needs_its_dimension_count_on_every_path() {
     let db = fixture(dir.path());
     let err = set_class_role(&db, "node__region", G, false, U).unwrap_err();
     assert!(is_api(&err, "role group needs 0"), "{err}");
-    let err = set_class_role(&db, "region", ClassRole::Refinement, false, U).unwrap_err();
-    assert!(is_api(&err, "role refinement needs 2"), "{err}");
+    let err = set_class_role(&db, "region", ClassRole::Requires, false, U).unwrap_err();
+    assert!(is_api(&err, "role requires needs 2"), "{err}");
     let err = set_class_role(&db, "nope", G, false, U).unwrap_err();
     assert!(is_api(&err, "not found"), "{err}");
     let err = set_class_role(&db, "region", G, false, "").unwrap_err();
@@ -187,8 +187,8 @@ fn the_role_needs_its_dimension_count_on_every_path() {
     };
     let err = save(&db, vec![create("pairs", &["node", "node"], G)]).unwrap_err();
     assert!(is_api(&err, "role group needs 0"), "{err}");
-    let err = save(&db, vec![create("lone", &[], ClassRole::Refinement)]).unwrap_err();
-    assert!(is_api(&err, "role refinement needs 2"), "{err}");
+    let err = save(&db, vec![create("lone", &[], ClassRole::Requires)]).unwrap_err();
+    assert!(is_api(&err, "role requires needs 2"), "{err}");
     let err = save(
         &db,
         vec![SC::SetClassRole {
@@ -603,11 +603,11 @@ fn a_template_declares_roles_and_seeds_group_membership() {
     assert!(groups(&db).is_empty());
 }
 
-/// Several group classes and a refinement class in one template: a load and
+/// Several group classes and a requires class in one template: a load and
 /// an upgrade that changes several roles in one commit (the class rows are
 /// revised one by one; no shared list is rewritten).
 #[test]
-fn a_template_with_several_group_and_refinement_classes_loads_and_upgrades() {
+fn a_template_with_several_group_and_requires_classes_loads_and_upgrades() {
     const V1: &str = r#"
 template: {name: many, version: "1"}
 classes:
@@ -621,10 +621,10 @@ classes:
   - name: plant
   - name: plant_node
     dimensions: [plant, node]
-    role: refinement
+    role: requires
   - name: spare
     dimensions: [plant, node]
-    role: refinement
+    role: requires
 seed:
   entities:
     - {class: node, name: n1}
@@ -646,14 +646,14 @@ seed:
         vec!["portfolio".to_string(), "region".into(), "zone".into()]
     );
     assert_eq!(
-        with_role(&db, "refinement"),
+        with_role(&db, "requires"),
         vec!["plant_node".to_string(), "spare".into()]
     );
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 1);
     assert_eq!(live_memberships(&db), 2);
 
     // v2: portfolio (empty) becomes plain, a new group class `area`, the
-    // empty refinement class `spare` becomes plain, a new refinement class.
+    // empty requires class `spare` becomes plain, a new requires class.
     let v2 = V1
         .replace(r#"version: "1""#, r#"version: "2""#)
         .replace(
@@ -661,8 +661,8 @@ seed:
             "  - name: portfolio\n  - name: area\n    role: group\n",
         )
         .replace(
-            "  - name: spare\n    dimensions: [plant, node]\n    role: refinement\n",
-            "  - name: spare\n    dimensions: [plant, node]\n  - name: node_plant\n    dimensions: [node, plant]\n    role: refinement\n",
+            "  - name: spare\n    dimensions: [plant, node]\n    role: requires\n",
+            "  - name: spare\n    dimensions: [plant, node]\n  - name: node_plant\n    dimensions: [node, plant]\n    role: requires\n",
         );
     let out = apply_text(&db, &v2).unwrap();
     assert!(out.converged);
@@ -671,10 +671,10 @@ seed:
         vec!["area".to_string(), "region".into(), "zone".into()]
     );
     assert_eq!(
-        with_role(&db, "refinement"),
+        with_role(&db, "requires"),
         vec!["node_plant".to_string(), "plant_node".into()]
     );
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 1);
     let (t, _) = export(&db).unwrap();
     assert!(plan(&db, &t).unwrap().no_op, "export round-trips the roles");
 }
@@ -833,14 +833,14 @@ classes:
     dimensions: [node, node]
     role: group
   - name: lone
-    role: refinement
+    role: requires
 "#;
     let err = nodal_db_core::template::ir::validate(&parse_str(nd).unwrap())
         .err()
         .expect("role shapes are checked");
     let e = err.to_string();
     assert!(e.contains("\"pair\": role group needs"), "{e}");
-    assert!(e.contains("\"lone\": role refinement needs"), "{e}");
+    assert!(e.contains("\"lone\": role requires needs"), "{e}");
 
     let undeclared = TEMPLATE_V1.replace("    role: group\n", "");
     let err = nodal_db_core::template::ir::validate(&parse_str(&undeclared).unwrap())
@@ -873,22 +873,22 @@ fn export_leaves_out_membership_outside_the_group_classes() {
     );
 }
 
-/// Leaving `refinement` with current links needs the flag; the links then
+/// Leaving `requires` with current links needs the flag; the links then
 /// stay as plain 2-D entities and stop propagating.
 #[test]
-fn leaving_the_refinement_role_with_links_needs_the_flag() {
+fn leaving_the_requires_role_with_links_needs_the_flag() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    set_class_role(&db, "node__region", ClassRole::Refinement, false, U).unwrap();
+    set_class_role(&db, "node__region", ClassRole::Requires, false, U).unwrap();
     ensure_entity(&db, "node__region", None, &["n1".into(), "r1".into()], U).unwrap();
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 1);
     let head = head_commit(&db).unwrap();
     let err = set_class_role(&db, "node__region", P, false, U).unwrap_err();
     assert!(is_api(&err, "1 current entit"), "{err}");
     assert!(is_api(&err, "allow_role_mismatch"), "{err}");
     assert_eq!(head_commit(&db).unwrap(), head);
     set_class_role(&db, "node__region", P, true, U).unwrap();
-    assert!(with_role(&db, "refinement").is_empty());
+    assert!(with_role(&db, "requires").is_empty());
     assert_eq!(
         q_i64(
             &db,
@@ -897,16 +897,16 @@ fn leaving_the_refinement_role_with_links_needs_the_flag() {
         1,
         "the link stays as a plain entity"
     );
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
-    // An empty refinement class leaves the role without the flag.
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 0);
+    // An empty requires class leaves the role without the flag.
     ensure_class(&db, "pairs", &["node".into(), "node".into()], U).unwrap();
-    set_class_role(&db, "pairs", ClassRole::Refinement, false, U).unwrap();
+    set_class_role(&db, "pairs", ClassRole::Requires, false, U).unwrap();
     set_class_role(&db, "pairs", P, false, U).unwrap();
 }
 
-/// A template that makes a refinement class with links plain is blocked.
+/// A template that makes a requires class with links plain is blocked.
 #[test]
-fn a_template_leaving_refinement_with_links_is_blocked() {
+fn a_template_leaving_requires_with_links_is_blocked() {
     const V1: &str = r#"
 template: {name: refi, version: "1"}
 classes:
@@ -914,7 +914,7 @@ classes:
   - name: node
   - name: plant_node
     dimensions: [plant, node]
-    role: refinement
+    role: requires
 seed:
   entities:
     - {class: plant, name: p1}
@@ -927,18 +927,18 @@ seed:
     apply_text(&db, V1).unwrap();
     let v2 = V1
         .replace(r#"version: "1""#, r#"version: "2""#)
-        .replace("    role: refinement\n", "");
+        .replace("    role: requires\n", "");
     let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
     assert!(
         p.blocked
             .iter()
-            .any(|b| b.contains("plant_node") && b.contains("refinement class with 1")),
+            .any(|b| b.contains("plant_node") && b.contains("requires class with 1")),
         "{p}"
     );
     let head = head_commit(&db).unwrap();
     assert!(apply_text(&db, &v2).is_err());
     assert_eq!(head_commit(&db).unwrap(), head);
-    assert_eq!(with_role(&db, "refinement"), vec!["plant_node".to_string()]);
+    assert_eq!(with_role(&db, "requires"), vec!["plant_node".to_string()]);
 }
 
 /// The role is the switch for resolution: membership whose group is not of
@@ -998,7 +998,7 @@ fn resolution_reads_only_membership_of_group_classes() {
 
 /// v1 for the class-set cascade cases: class set `anything = [legacy,
 /// other]`; `wrap: [{class_set: anything}, other]` holds `x1__o1` over
-/// (legacy:x1, other:o1); `region` (group) holds it; `link` (refinement,
+/// (legacy:x1, other:o1); `region` (group) holds it; `link` (requires,
 /// same dimensions) holds a link over (x1, o1).
 const SET_V1: &str = r#"
 template: {name: sets, version: "1"}
@@ -1012,7 +1012,7 @@ classes:
     dimensions: [{class_set: anything}, other]
   - name: link
     dimensions: [{class_set: anything}, other]
-    role: refinement
+    role: requires
   - name: region
     role: group
 seed:
@@ -1044,7 +1044,7 @@ fn set_db(dir: &Path) -> PathBuf {
     init_schema(&db).unwrap();
     apply_text(&db, SET_V1).unwrap();
     assert_eq!(live_memberships(&db), 1);
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 1);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 1);
     db
 }
 
@@ -1056,7 +1056,7 @@ fn set_db(dir: &Path) -> PathBuf {
 fn a_drop_through_a_class_set_dimension_closes_the_membership_in_the_plan() {
     let dir = tempfile::tempdir().unwrap();
     let db = set_db(dir.path());
-    let v2 = set_v2("", "    role: refinement\n");
+    let v2 = set_v2("", "    role: requires\n");
     let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
     assert!(p.blocked.is_empty(), "{p}");
     apply_text(&db, &v2).unwrap();
@@ -1064,8 +1064,8 @@ fn a_drop_through_a_class_set_dimension_closes_the_membership_in_the_plan() {
     assert_eq!(live_memberships(&db), 0);
 }
 
-/// The same cascade closes the links of a refinement class with a class-set
-/// dimension: it can leave `refinement` in the same upgrade.
+/// The same cascade closes the links of a requires class with a class-set
+/// dimension: it can leave `requires` in the same upgrade.
 #[test]
 fn a_drop_through_a_class_set_dimension_closes_the_links_in_the_plan() {
     let dir = tempfile::tempdir().unwrap();
@@ -1074,6 +1074,6 @@ fn a_drop_through_a_class_set_dimension_closes_the_links_in_the_plan() {
     let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
     assert!(p.blocked.is_empty(), "{p}");
     apply_text(&db, &v2).unwrap();
-    assert!(with_role(&db, "refinement").is_empty());
-    assert_eq!(q_i64(&db, "SELECT count(*) FROM realizes_edge"), 0);
+    assert!(with_role(&db, "requires").is_empty());
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 0);
 }

@@ -2135,7 +2135,7 @@ pub(crate) fn apply_create_entity_class(
 // ---------------------------------------------------------------------------
 
 /// A class of `role` must have the role's number of dimensions: 0 for a
-/// group class, 2 for a refinement class.
+/// group class, 2 for a link class (`requires`, `excludes`).
 fn check_role_dims(class: &str, role: ClassRole, dims: usize) -> Result<(), DbError> {
     match role.required_dims() {
         Some(n) if n != dims => Err(DbError::Api(format!(
@@ -2171,7 +2171,8 @@ pub(crate) fn class_live_entities(conn: &Connection, cid: i64) -> Result<i64, Db
 /// to `new`, on every path that sets a role of an existing class (the
 /// structural `SetClassRole`, the template's `UpdateClass`): the new role's
 /// dimension count; leaving `Group`, no current membership with a group of
-/// the class, and leaving `Refinement`, no current entity (link) of the
+/// the class, and leaving a link role (`Requires`, `Excludes`: to any other
+/// role, the other link role included), no current entity (link) of the
 /// class, unless `allow_role_mismatch` (the data then stays and no longer
 /// matches the role).
 pub(crate) fn check_role_change(
@@ -2191,13 +2192,13 @@ pub(crate) fn check_role_change(
         |r| r.get(0),
     )?;
     check_role_dims(class, new, dims as usize)?;
-    if old == ClassRole::Refinement && !allow_role_mismatch {
+    if old.is_link() && !allow_role_mismatch {
         let n = class_live_entities(conn, cid)?;
         if n > 0 {
             return Err(DbError::Api(format!(
-                "set_class_role: class {class:?} is a refinement class with {n} current \
-                 entit(y/ies) (refinement links); delete them first, or set \
-                 allow_role_mismatch to keep them as plain 2-D entities"
+                "set_class_role: class {class:?} is a {old} class with {n} current \
+                 entit(y/ies) (links); delete them first, or set allow_role_mismatch \
+                 to keep them as {new} entities"
             )));
         }
     }

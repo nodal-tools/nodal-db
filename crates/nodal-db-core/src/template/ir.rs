@@ -268,7 +268,7 @@ pub struct Class {
     pub required: bool,
     /// The class's role (`plain` when absent): `group` (0-D; its entities
     /// are groups, the only groups membership may name; a seed membership's
-    /// group class must be one) or `refinement` (2-D; refinement links).
+    /// group class must be one), `requires` or `excludes` (2-D; links).
     /// The template owns it for the classes it declares.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub role: crate::types::ClassRole,

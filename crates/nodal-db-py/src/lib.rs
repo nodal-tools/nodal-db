@@ -629,8 +629,8 @@ impl Database {
     ///   `allow_role_mismatch`?) and `set_membership` (`group`, `member`,
     ///   `alternative`?, `included`?, `allow_role_mismatch`?: a row with a
     ///   group whose class's role is not `"group"` is refused without it).
-    ///   `create_class` takes `role`? (`"plain"`, `"group"`,
-    ///   `"refinement"`), so a class created as a group can get members in
+    ///   `create_class` takes `role`? (`"plain"`, `"group"`, `"requires"`,
+    ///   `"excludes"`), so a class created as a group can get members in
     ///   the same call. A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
@@ -1200,12 +1200,14 @@ impl Database {
 
     /// Set the role of `class_name`: `"group"` (a 0-D class whose entities
     /// are groups; a `set_membership` with a group of another class is
-    /// refused unless it sets `allow_role_mismatch`), `"refinement"` (a 2-D
-    /// class whose entities link a coarse entity, element 1, to a fine one,
-    /// element 2; an explicit deactivation of the coarse entity propagates
-    /// to the fine one) or `"plain"`. Moving a class with current
-    /// membership away from `"group"`, or one with entities away from
-    /// `"refinement"`, is refused unless `allow_role_mismatch=True` (the data
+    /// refused unless it sets `allow_role_mismatch`), `"requires"` or
+    /// `"excludes"` (a 2-D link class: a link (a, b) reads "a requires b",
+    /// an explicit deactivation of b making a inactive, or "a excludes b",
+    /// reported by `audit_excludes_violation` when both are active; a link
+    /// applies per its own activation rows only) or `"plain"`. Moving a
+    /// class with current membership away from `"group"`, or one with
+    /// entities away from its link role, is refused unless
+    /// `allow_role_mismatch=True` (the data
     /// then stays and no longer counts; `audit_membership_non_group_class`
     /// reports the membership). The role is the
     /// `role` column of `entity_class_current`. Idempotent.

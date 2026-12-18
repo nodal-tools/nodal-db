@@ -104,7 +104,7 @@ pub struct DbClass {
     /// span may have changed it (the apply re-diffs after the chain).
     pub live_memberships: Option<i64>,
     /// Current entities of this class (the reconcile's blocker for leaving
-    /// the refinement role); `None` after a simulated `run:` program.
+    /// a link role); `None` after a simulated `run:` program.
     pub live_entities: Option<i64>,
     /// Position order (1..rank).
     pub dims: Vec<DbDimRef>,

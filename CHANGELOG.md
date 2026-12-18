@@ -10,15 +10,16 @@ release copies its section of this file as its release notes.
 **Breaking: schema version 9.** Files made by 0.1.0 (schema 8) cannot be
 written, compacted or extracted by this release: re-create them
 (`nodal-db init`, then import the data again). There is no migration
-before 1.0.0. Read-surface contract 1.10 (`contract_major` 1, `revision`
+before 1.0.0. Read-surface contract 2.10 (`contract_major` 2, `revision`
 10): the `entity_class` mirrors gain a column, which goes with the schema
-version.
+version; `realizes_edge` is replaced by `requires_edge` (breaking, hence
+contract 2).
 
 ### Added
 
 - **Class roles.** `entity_class` has a `role` column: `plain` (the
-  default), `group` (a 0-D class whose entities are groups) or
-  `refinement` (a 2-D class whose entities are refinement links). It is
+  default), `group` (a 0-D class whose entities are groups), `requires`
+  or `excludes` (2-D link classes, below). It is
   versioned with the class row, follows renames and is checked against the
   class's shape on every path that sets it. Set it with
   `CreateClass { role }` / `SetClassRole` structural changes (Python ops
@@ -30,6 +31,23 @@ version.
   declare; export writes them).
 - The advisory view `audit_membership_non_group_class` reports current
   membership whose group is not of a group class.
+- **Links: `requires` and `excludes` (replacing `refinement`).** A link is
+  an entity (a, b) of a 2-D class with role `requires` ("a requires b": in
+  a scenario where the link applies, an explicit deactivation of b, own
+  or propagated, switches a off unless a has its own row) or `excludes`
+  ("a excludes b": no effect on resolution; the advisory view
+  `audit_excludes_violation (scenario_id, link_id, entity_id,
+  excluded_id)` lists the scenarios where the link applies and both are
+  active). A link applies per its own activation rows only (else its
+  class's `active_by_default`): a scenario can switch a link off, links
+  are exempt from the element rule (their parameters stay in
+  `resolved_value_rows` while an endpoint is inactive; an entity with a
+  link as an element looks at the link, not through it), and links are
+  never switched off by propagation. Stable views `requires_edge
+  (link_id, entity_id, required_id)` and `excludes_edge (link_id,
+  entity_id, excluded_id)`; advisory `audit_requires_cycle (entity_id)`.
+  What links mean (representations, network reduction, cross-tool
+  mappings) is the tools' convention: see the usage guide's examples.
 
 ### Changed
 
@@ -38,7 +56,8 @@ version.
   class role is not `group` is refused unless it sets
   `allow_role_mismatch`; closing a row is always allowed. Moving a class
   that has membership away from `group`, or a class that has entities
-  (links) away from `refinement`, needs the same flag (a template apply
+  (links) away from `requires` or `excludes` (also to the other link
+  role), needs the same flag (a template apply
   that would do it is blocked). A template's seed memberships must use
   groups of classes it declares `role: group`. `allow_role_mismatch` is the
   one override for data that does not match its class's role.
@@ -50,8 +69,8 @@ version.
   activation) and `audit_membership_cycle` (a cycle among membership of
   non-group classes is no longer reported there; such rows show only in
   `audit_membership_non_group_class`) read only membership whose group is a
-  current entity of a class with role `group`, as `realizes_edge` reads
-  only refinement classes. Other membership rows are kept, reported by
+  current entity of a class with role `group`, as `requires_edge` reads
+  only `requires` classes. Other membership rows are kept, reported by
   `audit_membership_non_group_class`, and ignored. A membership row whose
   group entity is closed is no longer listed by `scenario_contents(…,
   include_inactive := TRUE)`.
@@ -66,9 +85,14 @@ version.
 
 ### Removed
 
-- The `refinement_classes` core database property (replaced by the
-  `refinement` role); `realizes_edge` reads the role. `refinement_classes`
-  is no longer a reserved key.
+- The `refinement_classes` core database property and the 0.1.0
+  refinement links: `realizes_edge (coarse_id, fine_id)` and
+  `audit_realizes_cycle` are replaced by the `requires` role with the
+  reverse orientation (a 0.1.0 refinement link (coarse, fine) is a
+  requires link (fine, coarse)), `requires_edge` and
+  `audit_requires_cycle`; a link now applies per its own activation rows,
+  and links are exempt from the element rule. `refinement_classes` is no
+  longer a reserved key.
 - `verbs::set_class_refinement` / Python `db.set_class_refinement`
   (replaced by `set_class_role`) and the constant
   `verbs::REFINEMENT_CLASSES_KEY`.
@@ -77,7 +101,7 @@ version.
 
 - **Scenario resolution no longer computes every scenario to answer for
   one, nor re-reads every edge per nesting level** (same results; read
-  surface 1.10 with a new hash). `entity_activation_in`,
+  surface revision 10 with a new hash). `entity_activation_in`,
   `resolved_value_rows`, `scenario_contents` and `scenario_diff` resolved
   membership (and `resolved_value_rows` the values) of all scenarios
   before keeping one; they now filter by the scenario first.
@@ -93,7 +117,8 @@ version.
   `audit_membership_cycle` 24 s → 4 s. New internal
   macros `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`,
   `scenario_value_candidate_in` and `scenario_value_resolved_in` define
-  the corresponding views (engine rules 13-15).
+  the corresponding views (engine rules 13-15); `requires_edge_in` and
+  `excludes_violation_in` follow the same rules.
 
 ## [0.1.0] - 2026-12-09
 

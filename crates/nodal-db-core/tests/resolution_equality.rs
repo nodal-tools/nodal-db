@@ -20,9 +20,13 @@
 //!   re-includes, alternative-only memberships, closed-out rows and a
 //!   closed-out alternative and scenario;
 //! - own activation rows active and inactive (seeds and barriers), classes
-//!   inactive by default, refinement chains and cycles (unit, node,
-//!   group -> group and node -> group refinements, so propagation mixes
-//!   membership and refinement edges, also between two membership steps),
+//!   inactive by default, requires chains and cycles (unit, node,
+//!   group -> group and node -> group requires links, so propagation mixes
+//!   membership and requires edges, also between two membership steps),
+//!   requires links switched off and on by their own rows, a
+//!   default-inactive requires class, links as group members, a requires
+//!   link whose `a` is a link, a plain class over a link class, and
+//!   excludes links (the audit),
 //!   2-D and nested 3-D entities (the element rule);
 //! - values (scalar, some cleared; written through the core), required
 //!   parameters and classes (the completeness audits).
@@ -100,6 +104,9 @@ const TRIP: i64 = 9;
 const REF_GG: i64 = 10;
 const REF_NG: i64 = 11;
 const NGRP: i64 = 12;
+const EXCL: i64 = 13;
+const LTAG: i64 = 14;
+const LREQ: i64 = 15;
 
 #[derive(Clone, Copy)]
 struct Ent {
@@ -136,12 +143,15 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         (GRP2, "grp2", r.chance(70), "group", false),
         (TAG, "tag", true, "plain", r.chance(30)),
         (UNIT_NODE, "unit__node", r.chance(80), "plain", false),
-        (REF_NODE, "refines", true, "refinement", false),
-        (REF_UNIT, "refines_unit", true, "refinement", false),
+        (REF_NODE, "refines", true, "requires", false),
+        (REF_UNIT, "refines_unit", r.chance(60), "requires", false),
         (TRIP, "trip", r.chance(80), "plain", false),
-        (REF_GG, "refines_grp", true, "refinement", false),
-        (REF_NG, "refines_node_grp", true, "refinement", false),
+        (REF_GG, "refines_grp", true, "requires", false),
+        (REF_NG, "refines_node_grp", true, "requires", false),
         (NGRP, "ngrp", r.chance(80), "group", false),
+        (EXCL, "excl", r.chance(80), "excludes", false),
+        (LTAG, "ltag", true, "plain", false),
+        (LREQ, "lreq", true, "requires", false),
     ];
     for (id, name, abd, role, req) in classes {
         writeln!(
@@ -155,7 +165,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         "INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit) VALUES \
          (6, 1, 2, 2), (6, 2, 1, 2), (7, 1, 1, 2), (7, 2, 1, 2), (8, 1, 2, 2), (8, 2, 2, 2), \
          (9, 1, 6, 2), (9, 2, 1, 2), (9, 3, 3, 2), (10, 1, 3, 2), (10, 2, 3, 2), \
-         (11, 1, 1, 2), (11, 2, 3, 2), (12, 1, 2, 2), (12, 2, 1, 2);\n",
+         (11, 1, 1, 2), (11, 2, 3, 2), (12, 1, 2, 2), (12, 2, 1, 2), \
+         (13, 1, 1, 2), (13, 2, 2, 2), (14, 1, 7, 2), (14, 2, 1, 2), (15, 1, 7, 2), (15, 2, 1, 2);\n",
     );
 
     // 0-D entities
@@ -206,7 +217,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
             nd.push((UNIT_NODE, e));
         }
     }
-    // refinement chains and the odd cycle
+    // requires chains and the odd cycle
     for _ in 0..(nodes.len() / 2 + 1) {
         let e = vec![r.pick(&nodes), r.pick(&nodes)];
         if seen.insert((REF_NODE, e.clone())) {
@@ -219,7 +230,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
             nd.push((REF_UNIT, e));
         }
     }
-    // refinement between groups (group -> refines -> group: a step of the
+    // requires between groups (group -> requires -> group: a step of the
     // propagation between two membership steps) and node -> group; and
     // groups of an N-D group class
     let grps0 = of(&ents, GRP);
@@ -239,11 +250,22 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
             nd.push((NGRP, e));
         }
     }
+    // excludes links (node, unit): the audit only
+    for _ in 0..(nodes.len() / 2 + 1) {
+        let e = vec![r.pick(&nodes), r.pick(&units)];
+        if seen.insert((EXCL, e.clone())) {
+            nd.push((EXCL, e));
+        }
+    }
     let mut un_ids = Vec::new();
+    let mut rn_ids = Vec::new();
     for (class, elems) in &nd {
         let id = add(&mut ents, *class, r.chance(5));
         if *class == UNIT_NODE {
             un_ids.push(id);
+        }
+        if *class == REF_NODE {
+            rn_ids.push(id);
         }
         for (p, el) in elems.iter().enumerate() {
             writeln!(
@@ -264,6 +286,27 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
                 .into_iter()
                 .enumerate()
             {
+                writeln!(
+                    sql,
+                    "INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+                     VALUES ({id}, {}, {el}, 2);",
+                    p + 1
+                )
+                .unwrap();
+            }
+        }
+    }
+    // over a requires link: a plain class (the element rule stops at the
+    // link) and a requires class whose `a` is the link (never propagated to)
+    for class in [LTAG, LREQ] {
+        let mut done = HashSet::new();
+        for _ in 0..(rn_ids.len() / 2) {
+            let (l, n) = (r.pick(&rn_ids), r.pick(&nodes));
+            if !done.insert((l, n)) {
+                continue;
+            }
+            let id = add(&mut ents, class, false);
+            for (p, el) in [l, n].into_iter().enumerate() {
                 writeln!(
                     sql,
                     "INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
@@ -428,10 +471,10 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
     // own activation rows
     let mut ea: HashSet<(i64, i64)> = HashSet::new();
     for e in &ents {
-        let pct = if matches!(e.class, GRP | GRP2) {
-            30
-        } else {
-            15
+        let pct = match e.class {
+            GRP | GRP2 => 30,
+            REF_NODE | REF_UNIT | REF_GG | REF_NG | EXCL | LREQ => 35,
+            _ => 15,
         };
         if !r.chance(pct) {
             continue;
@@ -622,7 +665,7 @@ fn same(conn: &Connection, label: &str, new: &str, old: &str) -> i64 {
 }
 
 /// Each new scoped macro and the old view it scopes.
-const SCOPED_VIEWS: [(&str, &str); 5] = [
+const SCOPED_VIEWS: [(&str, &str); 7] = [
     (
         "scenario_value_candidate_in",
         "scenario_value_candidate_old",
@@ -631,6 +674,8 @@ const SCOPED_VIEWS: [(&str, &str); 5] = [
     ("membership_resolved_in", "membership_resolved_old"),
     ("membership_flat_in", "membership_flat_old"),
     ("deact_edge_in", "deact_edge_old"),
+    ("requires_edge_in", "requires_edge_applies_old"),
+    ("excludes_violation_in", "audit_excludes_violation_old"),
 ];
 
 fn check_seed(dir: &Path, seed: u64) -> i64 {
@@ -656,7 +701,10 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
         "entity_element_closure",
         "entity_activation_resolved",
         "audit_membership_cycle",
-        "audit_realizes_cycle",
+        "audit_requires_cycle",
+        "audit_excludes_violation",
+        "requires_edge",
+        "excludes_edge",
         "audit_missing_required_value",
         "audit_required_class_empty",
     ] {
@@ -679,6 +727,7 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
             "membership_flat",
             "deact_edge",
             "entity_activation_resolved",
+            "audit_excludes_violation",
         ] {
             eq(
                 format!("SELECT * FROM {v} WHERE scenario_id = {k}"),
@@ -796,16 +845,17 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
 //
 // The shapes of the review of this change (specs/membership_resolution_perf_
 // REVIEW.md, "Verified OK (a)"), fixed rather than random: own-row barriers
-// on intermediate groups with a bypass path, group -> refines -> group and
-// node -> refines -> group steps, group cycles, default-inactive intermediate
-// groups, an own row in a closed alternative, alternative-only memberships
-// excluded and re-included by rank, a cycle closed in one alternative only,
-// zero-alternative and dead-alternative scenarios, 2-D group classes whose
-// groups are members too, 3-D entities with a group element, a 40-deep chain
-// with barriers, closed group entities, classes and members, and
-// role-mismatch groups. Each is compared on the core's connection (caching
-// operators off) and on a plain DuckDB connection (caching operators on, as
-// a user's own reader runs).
+// on intermediate groups with a bypass path, group -> requires -> group and
+// group -> requires -> node steps, group cycles, default-inactive
+// intermediate groups, an own row in a closed alternative, alternative-only
+// memberships excluded and re-included by rank, a cycle closed in one
+// alternative only, zero-alternative and dead-alternative scenarios, 2-D
+// group classes whose groups are members too, 3-D entities with a group
+// element, a 40-deep chain with barriers, closed group entities, classes and
+// members, role-mismatch groups, and the link roles (`links`, from
+// specs/link_roles_PLAN.md). Each is compared on the core's connection
+// (caching operators off) and on a plain DuckDB connection (caching
+// operators on, as a user's own reader runs).
 
 /// A fixture built by name: classes, entities, alternatives, scenarios,
 /// membership and own activation rows as raw SQL (commit 2 creates, commit
@@ -959,15 +1009,15 @@ impl Adv {
 fn adversarial() -> Vec<Adv> {
     let mut out = Vec::new();
 
-    // barriers, refinement between groups, cycles, default-inactive
+    // barriers, requires between groups, cycles, default-inactive
     // intermediates, rank overrides, zero-alternative and dead scenarios
     let mut f = Adv::new("barriers");
     f.plain("node");
     f.class("grp", "group", true, &[], false);
     f.class("grp2", "group", false, &[], false);
-    f.class("ref_gg", "refinement", true, &["grp", "grp"], false);
-    f.class("ref_ng", "refinement", true, &["node", "grp"], false);
-    f.class("ref_nn", "refinement", true, &["node", "node"], false);
+    f.class("ref_gg", "requires", true, &["grp", "grp"], false);
+    f.class("ref_ng", "requires", true, &["grp", "node"], false);
+    f.class("ref_nn", "requires", true, &["node", "node"], false);
     f.node_param();
     for a in ["Base", "A", "B", "C", "Z"] {
         f.alt(a, false);
@@ -989,11 +1039,11 @@ fn adversarial() -> Vec<Adv> {
     f.m("G0", "n1"); // a bypass around the barrier G2
     f.m("G1", "G4");
     f.m("G4", "n3");
-    f.entity("r1", "ref_gg", &["G4", "G5"], false); // group -> refines -> group
+    f.entity("r1", "ref_gg", &["G5", "G4"], false); // group G5 requires group G4
     f.m("G5", "n4");
-    f.entity("r2", "ref_ng", &["n3", "G6"], false); // member node -> refines -> group
+    f.entity("r2", "ref_ng", &["G6", "n3"], false); // group G6 requires member node n3
     f.m("G6", "n5");
-    f.entity("r3", "ref_nn", &["n5", "n6"], false);
+    f.entity("r3", "ref_nn", &["n6", "n5"], false);
     f.m("G6", "G7");
     f.m("G7", "G6"); // a group cycle
     f.m("G7", "n6");
@@ -1040,7 +1090,7 @@ fn adversarial() -> Vec<Adv> {
     f.class("un", "plain", true, &["unit", "node"], false);
     f.class("ngrp", "group", true, &["unit", "node"], false);
     f.class("trip", "plain", true, &["un", "node", "grp"], false);
-    f.class("ref_uu", "refinement", true, &["unit", "unit"], false);
+    f.class("ref_uu", "requires", true, &["unit", "unit"], false);
     f.node_param();
     for a in ["Base", "A", "B"] {
         f.alt(a, false);
@@ -1062,7 +1112,7 @@ fn adversarial() -> Vec<Adv> {
     f.entity("ng2", "ngrp", &["u3", "n1"], false);
     f.entity("t1", "trip", &["un1", "n2", "G"], false);
     f.entity("t2", "trip", &["un2", "n1", "K"], false);
-    f.entity("rr", "ref_uu", &["u2", "u3"], false);
+    f.entity("rr", "ref_uu", &["u3", "u2"], false);
     f.m("G", "u1");
     f.m("ng1", "un2");
     f.m("ng1", "ng2");
@@ -1171,6 +1221,71 @@ fn adversarial() -> Vec<Adv> {
     f.act("T", "Base", false);
     f.scen("S1", &["Base"], false);
     f.scen("S2", &["Base", "A"], false);
+    out.push(f);
+
+    // link roles: a requires chain through groups, switched off and back on
+    // by the links' own rows (rank order, a closed alternative), a
+    // default-inactive requires class, links as members of a deactivated
+    // group, a requires link whose `a` is a link, a plain class over a link
+    // (the element rule stops at the link), a closed link, a closed link
+    // class, excludes links (applying, switched off, default-inactive, one
+    // endpoint off by propagation), a requires cycle
+    let mut f = Adv::new("links");
+    f.plain("node");
+    f.class("grp", "group", true, &[], false);
+    f.class("req", "requires", true, &["node", "node"], false);
+    f.class("req_off", "requires", false, &["node", "node"], false);
+    f.class("req_gn", "requires", true, &["grp", "node"], false);
+    f.class("req_l", "requires", true, &["req", "node"], false);
+    f.class("over", "plain", true, &["req", "node"], false);
+    f.class("excl", "excludes", true, &["node", "node"], false);
+    f.class("excl_off", "excludes", false, &["node", "node"], false);
+    f.class("req_old", "requires", true, &["node", "node"], true);
+    f.node_param();
+    for a in ["Base", "A", "B", "C"] {
+        f.alt(a, false);
+    }
+    f.alt("Dead", true);
+    for n in ["a", "b", "c", "d", "e", "x", "y", "z", "w"] {
+        f.e(n, "node");
+    }
+    f.e("G", "grp");
+    f.e("L", "grp");
+    f.entity("b_a", "req", &["b", "a"], false); // b requires a
+    f.entity("c_b", "req", &["c", "b"], false);
+    f.entity("G_c", "req_gn", &["G", "c"], false); // group G requires c
+    f.m("G", "d");
+    f.entity("e_d", "req_off", &["e", "d"], false); // applies where switched on
+    f.entity("x_a", "req", &["x", "a"], true); // closed link
+    f.entity("y_a", "req_old", &["y", "a"], false); // link of a closed class
+    f.entity("bal", "req_l", &["b_a", "a"], false); // `a` is a link
+    f.entity("ov", "over", &["b_a", "z"], false);
+    f.entity("z_w", "req", &["z", "w"], false);
+    f.entity("w_z", "req", &["w", "z"], false); // a requires cycle
+    f.entity("x_y", "excl", &["x", "y"], false);
+    f.entity("b_z", "excl", &["b", "z"], false);
+    f.entity("d_e", "excl_off", &["d", "e"], false);
+    f.m("L", "b_a"); // a link in a group
+    f.m("L", "c_b");
+    f.act("a", "A", false);
+    f.act("L", "A", false);
+    f.act("c_b", "B", false); // switched off in B
+    f.act("c_b", "C", true); // and back on in C
+    f.act("c_b", "Dead", false);
+    f.act("e_d", "B", true);
+    f.act("d_e", "B", true);
+    f.act("b_z", "C", false);
+    f.act("w", "C", false);
+    f.act("ov", "A", true);
+    for (n, a, v) in [("b", "Base", 1.5), ("c", "A", 2.5), ("e", "B", 3.5)] {
+        f.val(n, a, v);
+    }
+    f.scen("S1", &["Base", "A"], false);
+    f.scen("S2", &["Base", "A", "B"], false);
+    f.scen("S3", &["Base", "A", "B", "C"], false);
+    f.scen("S4", &["Base", "C", "B", "A"], false);
+    f.scen("S5", &["Base", "Dead", "A"], false);
+    f.scen("S6", &[], false);
     out.push(f);
     out
 }

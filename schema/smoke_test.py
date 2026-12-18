@@ -284,7 +284,7 @@ def activation_checks(workdir):
     scratch database of its own: the spinedb_api scenario-filter matrix
     (inactive_filter_PLAN §1.1; scenario S ranks `lo` 1, `hi` 2; `out` is
     in no scenario; one value in `lo` for every entity), plus nodal-db's own
-    propagation (group -> member, refinement) and the element rule's edges.
+    propagation (group -> member, requires links) and the element rule's edges.
     """
     db = workdir / "smoke_activation.duckdb"
     schema_build.build(str(db), force=True)
@@ -376,21 +376,22 @@ def activation_checks(workdir):
     for m in ("uM_member", "uM2_own_active"):
         con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
                     " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents["uG_group"], ents[m], c])
-    # an element-inactive entity is not a seed: uX__uA (2-D, so never a
-    # group) is the coarse end of a refinement link to uC_norow
-    uur = cls("uu_refines_u", True, (uu[0], u[0]))
-    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [uur[0]])
-    ent("uXuA_uC", uur, ("uX__uA", "uC_norow"))
+    # an element-inactive entity is not a seed: uC_norow requires uX__uA
+    # (2-D, so never a group); the link itself is exempt from the element
+    # rule
+    uur = cls("u_requires_uu", True, (u[0], uu[0]))
+    con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [uur[0]])
+    ent("uC_uXuA", uur, ("uC_norow", "uX__uA"))
     # the role is the switch: membership whose group is of a plain class is
     # ignored by resolution (nD is off in S by its own row; uX would be
     # propagated off if this row counted)
     con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
                 " valid_from_commit) VALUES (?, ?, TRUE, ?)",
                 [ents["nD_act_lo_inact_hi"], ents["uX"], c])
-    # refinement: class u__u is NOT a refinement class; add one
-    ref = cls("u_refines_u", True, (u[0], u[0]))
-    ent("uP__uF", ref, ("uP_coarse", "uF_fine"))
-    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [ref[0]])
+    # requires: class u__u is NOT a link class; add one (uF requires uP)
+    ref = cls("u_requires_u", True, (u[0], u[0]))
+    ent("uF__uP", ref, ("uF_fine", "uP_coarse"))
+    con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [ref[0]])
 
     want = {  # entity -> (active, active_source) in S
         "uA_inact_hi": (False, "own"), "uB_act_hi_inact_lo": (True, "own"),
@@ -406,14 +407,14 @@ def activation_checks(workdir):
         "uX__uA": (False, "element"), "uX__uE": (False, "element"),
         "uX__uM": (False, "element"), "nB__nB": (False, "default"),
         "uX__nA__uX": (False, "element"), "uX__nB__uX": (True, "default"),
-        "uP__uF": (False, "element"), "uXuA_uC": (False, "element"),
+        "uF__uP": (True, "default"), "uC_uXuA": (True, "default"),
     }
     names = {v: k for k, v in ents.items()}
     got = {names[e]: (a, s) for e, a, s in q(
         "SELECT entity_id, active, active_source FROM entity_activation_resolved"
         " WHERE scenario_id = ?", [sid])}
     check("activation: own / default / propagated / element per the spinedb_api matrix"
-          " (+ group and refinement propagation)",
+          " (+ group and requires propagation, links exempt from the element rule)",
           got == want, str({k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}))
     inact = {names[e]: s for e, s in q(
         "SELECT entity_id, active_source FROM entity_inactive_in(?)", [sid])}
@@ -552,8 +553,13 @@ def activation_checks(workdir):
                 "SELECT count(*) FROM scenario s,"
                 " LATERAL (SELECT * FROM entity_activation_own_in(s.id))",
                 "SELECT count(*) FROM scenario s,"
-                " LATERAL (SELECT * FROM entity_activation_resolved_in(s.id))"):
+                " LATERAL (SELECT * FROM entity_activation_resolved_in(s.id))",
+                "SELECT count(*) FROM scenario s, LATERAL (SELECT * FROM requires_edge_in(s.id))",
+                "SELECT count(*) FROM scenario s,"
+                " LATERAL (SELECT * FROM excludes_violation_in(s.id))"):
         want = {"entity_inactive_in": n_all,
+                "requires_edge_in": q("SELECT count(*) FROM requires_edge_in(NULL)")[0][0],
+                "excludes_violation_in": q("SELECT count(*) FROM audit_excludes_violation")[0][0],
                 "entity_activation_own_in": q("SELECT count(*) FROM entity_activation_own")[0][0],
                 "entity_activation_resolved_in":
                     q("SELECT count(*) FROM entity_activation_resolved")[0][0]}
@@ -1061,20 +1067,21 @@ def main():
            " produced_at_commit_id, solver, status",
            [run_id, ce_tool, ce_out, c2, c2, "highs", "optimal"])
 
-    # realizes refinement (Decision 13 option c): a coarse plant realized by a
-    # fine component; deactivating the plant must propagate to the component.
+    # requires links (link_roles_PLAN; multifidelity §7.2 option c): a
+    # component requires its plant; deactivating the plant must propagate to
+    # the component.
     plant_cls = new_class("power_plant")
     comp_cls = new_class("component")
     plant_1 = new_entity(plant_cls, "plant_1")
     gen_1 = new_entity(comp_cls, "gen_1")
-    realizes_cls = new_class("plant_refinement")
+    requires_cls = new_class("component_requires_plant")
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
                 " dimension_class_id, valid_from_commit) VALUES (?, 1, ?, ?), (?, 2, ?, ?)",
-                [realizes_cls, plant_cls, c2, realizes_cls, comp_cls, c2])
-    # a refinement class is one whose role says so (never a name rule)
-    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [realizes_cls])
-    # a class merely NAMED like the old marker prefix is not one
-    decoy_cls = new_class("realizes_decoy")
+                [requires_cls, comp_cls, c2, requires_cls, plant_cls, c2])
+    # a link class is one whose role says so (never a name rule)
+    con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [requires_cls])
+    # a class merely NAMED like a role is not one
+    decoy_cls = new_class("requires_decoy")
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
                 " dimension_class_id, valid_from_commit) VALUES (?, 1, ?, ?), (?, 2, ?, ?)",
                 [decoy_cls, plant_cls, c2, decoy_cls, comp_cls, c2])
@@ -1084,11 +1091,11 @@ def main():
            [d_link, 1, plant_1, c2])
     insert("entity_element", "entity_id, position, element_entity_id, valid_from_commit",
            [d_link, 2, gen_2, c2])
-    r_link = new_entity(realizes_cls, "plant_1__gen_1")
+    r_link = new_entity(requires_cls, "gen_1__plant_1")
     insert("entity_element", "entity_id, position, element_entity_id, valid_from_commit",
-           [r_link, 1, plant_1, c2])
+           [r_link, 1, gen_1, c2])
     insert("entity_element", "entity_id, position, element_entity_id, valid_from_commit",
-           [r_link, 2, gen_1, c2])
+           [r_link, 2, plant_1, c2])
     insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
            [plant_1, high, False, c2])  # plant off in `high` (=> s1)
 
@@ -1355,7 +1362,8 @@ def main():
                  "audit_element_class_mismatch",
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
-                 "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_requires_cycle", "audit_excludes_violation",
+                 "audit_dangling_semantic_ref",
                  "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
@@ -1428,19 +1436,19 @@ def main():
     check("run: tool_entity_id at a missing entity fires audit_dangling_ref", n == 1, f"n={n}")
     con.execute("DELETE FROM run WHERE id = ?", [bad_run])
 
-    # realizes propagation (Decision 13 option c): plant off in `high` => s1
+    # requires propagation: plant off in `high` => s1
     ra1 = {e: (a, src) for e, a, src in allrows(
         "SELECT entity_id, active, active_source FROM entity_activation_resolved"
         " WHERE scenario_id = ?", s1)}
-    check("realizes: coarse plant deactivated by its own row in s1",
+    check("requires: the plant deactivated by its own row in s1",
           ra1.get(plant_1) == (False, "own"), str(ra1.get(plant_1)))
-    check("realizes: deactivation propagates coarse->fine (gen_1 inactive in s1)",
+    check("requires: deactivation propagates required->requiring (gen_1 inactive in s1)",
           ra1.get(gen_1) == (False, "propagated"), str(ra1.get(gen_1)))
-    check("realizes: a class named 'realizes_…' but not listed does not propagate (gen_2)",
+    check("requires: a plain class named 'requires_…' does not propagate (gen_2)",
           ra1.get(gen_2) == (True, "default"), str(ra1.get(gen_2)))
     ra0 = {e: a for e, a in allrows(
         "SELECT entity_id, active FROM entity_activation_resolved WHERE scenario_id = ?", s0)}
-    check("realizes: fine stays active where coarse is active (gen_1 on in s0)",
+    check("requires: gen_1 stays active where the plant is active (s0)",
           ra0.get(gen_1) is True, str(ra0.get(gen_1)))
 
     # semantic_annotation (T1.4)
@@ -2190,7 +2198,7 @@ def main():
         bad = False
     except duckdb.ConstraintException:
         bad = True
-    check("class roles: the CHECK refuses a role outside plain/group/refinement", bad)
+    check("class roles: the CHECK refuses a role outside plain/group/requires/excludes", bad)
 
     # ---- F10/M2: membership cycle surfaces, incl. the scenario-free base branch
     # (a 2-cycle between two groups of the group class node_group)
@@ -2628,7 +2636,8 @@ def main():
                  "audit_required_class_empty", "audit_axis_integrity",
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
-                 "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_requires_cycle", "audit_excludes_violation",
+                 "audit_dangling_semantic_ref",
                  "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:

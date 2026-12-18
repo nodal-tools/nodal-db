@@ -85,10 +85,10 @@ Design points:
   `valid_to_commit`. A row of the `commit` table is the validity edge:
   every change made in one commit carries that commit's id.
 - **Scenario resolution is done in views.** Alternatives are stacked by
-  rank, and activation propagation (membership plus refinement edges,
-  `realizes_edge`: the links of the classes whose `entity_class.role`
-  is `refinement`, never a naming rule) is a recursive
-  view. The activation rule (own row, propagation, class default, N-D
+  rank, and activation propagation (membership plus requires edges,
+  `requires_edge`: the links of the classes whose `entity_class.role`
+  is `requires`, never a naming rule, that apply in the scenario by
+  their own activation rows) is a recursive view. The activation rule (own row, propagation, class default, N-D
   elements) has one definition, the internal macro `entity_inactive_in`,
   which `entity_activation_resolved` and `resolved_value_rows` both read. Structural *resolution* lives
   in SQL; value *transforms* stay in tool code.

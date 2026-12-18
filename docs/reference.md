@@ -44,7 +44,7 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_scenario_alternatives(scenario, alternatives, *, user)` | Replace a scenario's alternative ranking. |
 | `set_entity_activation(class_name, entity, alternative, active, *, user)` | Set (`True`/`False`) or clear (`None`) an entity's activation in an alternative. |
 | `set_class_active_by_default(class_name, active_by_default, *, user)` | Set a class's default activation. |
-| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; membership needs a group of a group class) or `"refinement"` (2-D); leaving `"group"` with membership, or `"refinement"` with entities, needs `allow_role_mismatch=True`. |
+| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; membership needs a group of a group class), `"requires"` or `"excludes"` (2-D link classes); leaving `"group"` with membership, or a link role with entities, needs `allow_role_mismatch=True`. |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
 | `erase_alternative(alternative, *, user, note, expect_present)` | Physically remove one alternative's data, with an erasure marker. |
@@ -292,7 +292,7 @@ every database a command opens.
 | `purge DB --scope SCOPE [filters] [--preview] …` | Close out everything in one scope |
 | `erase-alternative DB NAME [--preview] [--note] [--expect-present NAME] [--user]` | Physically remove one alternative's data |
 | `extract SRC DEST [--as-of N] [--note] [--user]` | Write a history-free copy into a new file |
-| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group` or `refinement`); leaving `group` with membership, or `refinement` with entities, needs `--allow-role-mismatch` |
+| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires` or `excludes`); leaving `group` with membership, or a link role with entities, needs `--allow-role-mismatch` |
 | `maintain compact DB [--if-needed [--growth F] [--max-commits N]]` | Rewrite the file densely packed |
 | `maintain refresh-views DB [--check \| --allow-downgrade]` | Replace an older read surface; `--check` only reports; `--allow-downgrade` also replaces a newer one (development only) |
 | `template load FILE --db DB [--user] [--message]` | Load a template into a new database |

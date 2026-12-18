@@ -860,23 +860,72 @@ JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 WHERE m.valid_to_commit IS NULL
   AND ec.role <> 'group';
 
--- Refinement (realizes) cycles (sibling of the
--- membership-cycle audit): the coarse->fine fixpoint terminates on a cycle
--- via the distinct UNION, but a cycle is a modelling error worth surfacing.
--- Flattens the refinement DAG and reports any entity reachable from itself.
--- The edges are MATERIALIZED once, not re-joined per iteration
--- (engine_rules §14).
+-- Requires cycles (sibling of the membership-cycle audit): the activation
+-- fixpoint terminates on a cycle via the distinct UNION, but a cycle (a
+-- requires b requires ... requires a) is a modelling error worth
+-- surfacing. Structural: every current requires link, whether it applies
+-- in any scenario or not. Reports every entity reachable from itself. The
+-- edges are MATERIALIZED once, not re-joined per iteration (engine_rules
+-- §14).
 -- @surface: advisory
-CREATE VIEW audit_realizes_cycle AS
+CREATE VIEW audit_requires_cycle AS
 WITH RECURSIVE
-_arc_edge AS MATERIALIZED (SELECT coarse_id, fine_id FROM realizes_edge),
-reach(coarse_id, fine_id) AS (
-  SELECT coarse_id, fine_id FROM _arc_edge
+_arc_edge AS MATERIALIZED (SELECT entity_id, required_id FROM requires_edge),
+reach(entity_id, required_id) AS (
+  SELECT entity_id, required_id FROM _arc_edge
   UNION
-  SELECT r.coarse_id, e.fine_id
-  FROM reach r JOIN _arc_edge e ON e.coarse_id = r.fine_id
+  SELECT r.entity_id, e.required_id
+  FROM reach r JOIN _arc_edge e ON e.entity_id = r.required_id
 )
-SELECT coarse_id AS entity_id FROM reach WHERE coarse_id = fine_id;
+SELECT entity_id FROM reach WHERE entity_id = required_id;
+
+-- The excludes violations of audit_excludes_violation for `sid` (NULL =
+-- every current scenario, a scenario id = that one): the excludes links
+-- that apply in the scenario (the link entity is active: its own row,
+-- else its class default) whose two entities both resolve active (the
+-- full activation rule, element rule included). Each link is unpivoted
+-- into its three ids and joined once to the scenario's inactive set
+-- (entity_inactive_in, scoped); a link none of whose ids is inactive is a
+-- violation. No top-level CTE: a correlated `sid` (the LATERAL of
+-- audit_excludes_violation) then still reaches the scenario scans
+-- (engine_rules §15). A file without excludes links passes -1 (no
+-- scenario) to the activation, so it computes none. Aliases prefixed
+-- `_xv_` (hygiene: see entity_activation_own_in).
+-- @surface: internal
+CREATE MACRO excludes_violation_in(sid) AS TABLE
+SELECT _xv_v.scenario_id, _xv_x.link_id, _xv_x.entity_id, _xv_x.excluded_id
+FROM (
+  SELECT _xv_s.id AS scenario_id, _xv_u.link_id
+  FROM (SELECT _xv_e1.link_id, _xv_e1.link_id AS id FROM excludes_edge _xv_e1
+        UNION ALL
+        SELECT _xv_e2.link_id, _xv_e2.entity_id FROM excludes_edge _xv_e2
+        UNION ALL
+        SELECT _xv_e3.link_id, _xv_e3.excluded_id FROM excludes_edge _xv_e3) _xv_u
+  CROSS JOIN (SELECT _xv_s0.id FROM scenario _xv_s0
+              WHERE _xv_s0.valid_to_commit IS NULL AND (sid IS NULL OR _xv_s0.id = sid)) _xv_s
+  LEFT JOIN entity_inactive_in(CASE WHEN EXISTS (SELECT 1 FROM excludes_edge _xv_e0)
+                                    THEN sid ELSE -1 END) _xv_i
+         ON _xv_i.scenario_id = _xv_s.id AND _xv_i.entity_id = _xv_u.id
+  GROUP BY _xv_s.id, _xv_u.link_id
+  HAVING count(_xv_i.entity_id) = 0
+) _xv_v
+JOIN excludes_edge _xv_x ON _xv_x.link_id = _xv_v.link_id
+-- both entities current (a link whose element was closed by a raw edit; the
+-- core closes the links of a deleted entity)
+JOIN entity _xv_a ON _xv_a.id = _xv_x.entity_id AND _xv_a.valid_to_commit IS NULL
+JOIN entity _xv_b ON _xv_b.id = _xv_x.excluded_id AND _xv_b.valid_to_commit IS NULL;
+
+-- Excludes violations: per current scenario, the excludes links that apply
+-- in it whose two entities both resolve active (excludes_violation_in).
+-- Advisory only: nothing refuses such data, and resolution ignores
+-- excludes links. Computed per scenario (LATERAL), so a filter on
+-- scenario_id costs one scenario (engine_rules §15).
+-- @surface: advisory
+CREATE VIEW audit_excludes_violation AS
+SELECT _aev_s.id AS scenario_id, _aev_v.link_id, _aev_v.entity_id, _aev_v.excluded_id
+FROM scenario _aev_s,
+     LATERAL excludes_violation_in(_aev_s.id) _aev_v
+WHERE _aev_s.valid_to_commit IS NULL;
 
 -- ---------------------------------------------------------------------------
 -- History audits (these two read superseded/_hist rows by definition —

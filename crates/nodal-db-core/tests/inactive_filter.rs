@@ -73,9 +73,11 @@ fn write(db: &Path, class: &str, alternative: &str, entities: &[&str]) {
 
 /// unit (inactive by default) and node (active by default), 2-D
 /// `unit__node`, nested 3-D `link__node` = (unit__node, node), and a
-/// refinement class `refines` = (node, node). Scenario `on` = [base];
-/// `off` = [base, off]. In base: u1 active, u2 no row (default inactive);
-/// in off: u1 inactive, n2 inactive (coarse of a refinement link to n3).
+/// requires link class `needs` = (node, node) with the link n3 requires
+/// n2. Scenario `on` = [base]; `off` = [base, off]. In base: u1 active, u2
+/// no row (default inactive); in off: u1 inactive, n2 inactive (required by
+/// n3, which goes off with it; the link itself stays active: links are
+/// exempt from the element rule).
 /// Every entity has one value of `p` in base.
 fn fixture(dir: &Path) -> PathBuf {
     let db = dir.join("act.duckdb");
@@ -85,8 +87,8 @@ fn fixture(dir: &Path) -> PathBuf {
     set_class_active_by_default(&db, "unit", false, U).unwrap();
     ensure_class(&db, "unit__node", &["unit".into(), "node".into()], U).unwrap();
     ensure_class(&db, "link__node", &["unit__node".into(), "node".into()], U).unwrap();
-    ensure_class(&db, "refines", &["node".into(), "node".into()], U).unwrap();
-    set_class_role(&db, "refines", ClassRole::Refinement, false, U).unwrap();
+    ensure_class(&db, "needs", &["node".into(), "node".into()], U).unwrap();
+    set_class_role(&db, "needs", ClassRole::Requires, false, U).unwrap();
     for u in ["u1", "u2"] {
         ensure_entity(&db, "unit", Some(u), &[], U).unwrap();
     }
@@ -98,7 +100,7 @@ fn fixture(dir: &Path) -> PathBuf {
     }
     ensure_entity(&db, "link__node", None, &["u1__n1".into(), "n1".into()], U).unwrap();
     ensure_entity(&db, "link__node", None, &["u2__n1".into(), "n1".into()], U).unwrap();
-    ensure_entity(&db, "refines", None, &["n2".into(), "n3".into()], U).unwrap();
+    ensure_entity(&db, "needs", None, &["n3".into(), "n2".into()], U).unwrap();
     ensure_alternative(&db, "off", None, U).unwrap();
     set_scenario_alternatives(&db, "on", &["base".into()], U).unwrap();
     set_scenario_alternatives(&db, "off", &["base".into(), "off".into()], U).unwrap();
@@ -111,7 +113,7 @@ fn fixture(dir: &Path) -> PathBuf {
     write(&db, "node", "base", &["n1", "n2", "n3"]);
     write(&db, "unit__node", "base", &["u1__n1", "u2__n1"]);
     write(&db, "link__node", "base", &["u1__n1__n1", "u2__n1__n1"]);
-    write(&db, "refines", "base", &["n2__n3"]);
+    write(&db, "needs", "base", &["n3__n2"]);
     db
 }
 
@@ -159,8 +161,8 @@ fn activation_sources_include_the_element_rule() {
         s(&[
             ("n1", "on/default"),
             ("n2", "on/default"),
-            ("n2__n3", "on/default"),
             ("n3", "on/default"),
+            ("n3__n2", "on/default"),
             ("u1", "on/own"),
             ("u1__n1", "on/default"),
             ("u1__n1__n1", "on/default"),
@@ -174,8 +176,8 @@ fn activation_sources_include_the_element_rule() {
         s(&[
             ("n1", "on/default"),
             ("n2", "off/own"),
-            ("n2__n3", "off/element"),
             ("n3", "off/propagated"),
+            ("n3__n2", "on/default"),
             ("u1", "off/own"),
             ("u1__n1", "off/element"),
             ("u1__n1__n1", "off/element"),
@@ -197,8 +199,8 @@ fn resolved_value_rows_leaves_out_inactive_entities_by_default() {
         vec![
             on("n1"),
             on("n2"),
-            on("n2__n3"),
             on("n3"),
+            on("n3__n2"),
             on("u1"),
             on("u1__n1"),
             on("u1__n1__n1")
@@ -206,8 +208,9 @@ fn resolved_value_rows_leaves_out_inactive_entities_by_default() {
     );
     assert_eq!(
         rows(&db, "SELECT entity, active FROM resolved_value_rows('OFF')"),
-        vec![on("n1")],
-        "names are case-insensitive; only n1 is active in `off`"
+        vec![on("n1"), on("n3__n2")],
+        "names are case-insensitive; only n1 and the link (exempt from the element \
+         rule) are active in `off`"
     );
     assert_eq!(
         rows(
@@ -217,8 +220,8 @@ fn resolved_value_rows_leaves_out_inactive_entities_by_default() {
         vec![
             on("n1"),
             off("n2"),
-            off("n2__n3"),
             off("n3"),
+            on("n3__n2"),
             off("u1"),
             off("u1__n1"),
             off("u1__n1__n1"),

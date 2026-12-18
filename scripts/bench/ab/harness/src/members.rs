@@ -21,8 +21,9 @@
 //! units with an own active row, nodes off). One scalar value per node in
 //! Base (through the core). The structure is raw SQL in the arm's own
 //! schema (the group class gets `role = 'group'` where the schema has the
-//! column), so both arms read the same rows; there is no refinement class
-//! (its declaration differs across schema versions).
+//! column), so both arms read the same rows; there is no link class
+//! (`refinement` before the link roles, `requires` / `excludes` after: its
+//! declaration and meaning differ across schema versions).
 //!
 //! Metrics (1 warm-up, then the median of 3 executions on one warm RO
 //! connection, Arrow end to end; the digest is of the same read joined to

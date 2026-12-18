@@ -259,19 +259,32 @@ SELECT g.group_entity_id, m.member_entity_id
 FROM _mb_gg g
 JOIN _mb_base m ON m.group_entity_id = g.member_entity_id;
 
--- Links: the current entities of the link classes, the classes whose
--- `entity_class.role` is 'requires' or 'excludes' (set by the core:
+-- Link entities: the current entities of the link classes, the classes
+-- whose `entity_class.role` is 'requires' or 'excludes' (set by the core:
 -- `CreateClass` / `SetClassRole`, `verbs::set_class_role`, Python
 -- `db.set_class_role`, a template's `role:`; a class name means nothing
--- here). A link is a 2-D entity: element 1 is `a_id`, element 2 `b_id`.
--- Structural and scenario-independent (current rows only). Whether a link
--- APPLIES in a scenario is the link entity's own activation: its own
--- entity_alternative row, else its class's active_by_default (link
--- entities are exempt from propagation and from the element rule; see
--- entity_inactive_in), so `active_by_default` is carried for
--- requires_edge_in. What a link means beyond the activation logic
--- (representation, shares, which tool reads which side) is the tools'
--- convention.
+-- here). A link entity's activation is its own rows only (else its class
+-- default): it is never a propagation target and the element rule does not
+-- apply to it (entity_inactive_in, entity_element_closure). Found by class
+-- (no element joins), so a file without link classes prunes it from the
+-- statistics.
+-- @surface: internal
+CREATE VIEW link_entity AS
+SELECT _lk_e.id AS link_id
+FROM entity _lk_e
+JOIN entity_class _lk_ec
+  ON _lk_ec.id = _lk_e.entity_class_id AND _lk_ec.valid_to_commit IS NULL
+ AND _lk_ec.role IN ('requires', 'excludes')
+WHERE _lk_e.valid_to_commit IS NULL;
+
+-- Links as edges: element 1 is `a_id`, element 2 `b_id`, both current
+-- entities (a link whose endpoint is closed, possible only by a raw edit
+-- since the core closes the links of a deleted entity, is no edge).
+-- Structural and scenario-independent. Whether a link APPLIES in a
+-- scenario is the link entity's own activation (its own entity_alternative
+-- row, else its class's active_by_default, carried here). What a link
+-- means beyond the activation logic (representation, shares, which tool
+-- reads which side) is the tools' convention.
 -- @surface: internal
 CREATE VIEW link_edge AS
 SELECT ec.role, r.id AS link_id,
@@ -281,6 +294,8 @@ FROM entity r
 JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL
 JOIN entity_element ee1 ON ee1.entity_id = r.id AND ee1.position = 1 AND ee1.valid_to_commit IS NULL
 JOIN entity_element ee2 ON ee2.entity_id = r.id AND ee2.position = 2 AND ee2.valid_to_commit IS NULL
+JOIN entity ea ON ea.id = ee1.element_entity_id AND ea.valid_to_commit IS NULL
+JOIN entity eb ON eb.id = ee2.element_entity_id AND eb.valid_to_commit IS NULL
 WHERE r.valid_to_commit IS NULL
   AND ec.role IN ('requires', 'excludes');
 
@@ -339,7 +354,11 @@ SELECT scenario_id, entity_id, active, rank FROM entity_activation_own_in(NULL);
 -- entity_alternative row is active, or it has none and its class is
 -- active_by_default. Own rows only: a link is never switched off by
 -- propagation or by the element rule (that would make the edge set depend
--- on the fixpoint that reads it). Aliases prefixed `_rei_`.
+-- on the fixpoint that reads it). The activation rule applies the same
+-- test inline to its own materialized own rows (entity_inactive_in: one
+-- own-row computation instead of two); the equality test guards both
+-- against the oracle. Read by audit_requires_violation. Aliases prefixed
+-- `_rei_`.
 -- @surface: internal
 CREATE MACRO requires_edge_in(sid) AS TABLE
 SELECT _rei_s.id AS scenario_id, _rei_l.link_id, _rei_l.a_id AS entity_id,
@@ -352,59 +371,59 @@ LEFT JOIN entity_activation_own_in(sid) _rei_o
 WHERE _rei_l.role = 'requires'
   AND coalesce(_rei_o.active, _rei_l.active_by_default);
 
--- Deactivation edges for the pass-2 fixpoint: the ONE directed
--- "deactivates" graph, unifying two edge kinds so the recursive CTE needs a
--- single recursive term (DuckDB allows only one): membership (group ->
--- member) and requires (required -> requiring entity, through the links
--- that apply in the scenario). Both are the same edge type in the same
--- graph (multifidelity_entity_linking §7.2), so chains mixing group and
--- requires steps propagate through each other. Edges into link entities
--- are left out: a link's activation is its own rows only. `sid` NULL =
--- every current scenario; a scenario id = that one, both legs filtered
--- before their windows (engine_rules §13). Aliases prefixed `_dei_`.
+-- Candidate deactivation edges for the pass-2 fixpoint: the ONE directed
+-- "deactivates" graph, unifying two edge kinds so the recursive CTE needs
+-- a single recursive term (DuckDB allows only one): membership (group ->
+-- member) and requires (required -> requiring entity). Both are the same
+-- edge type in the same graph (multifidelity_entity_linking §7.2), so
+-- chains mixing group and requires steps propagate through each other. A
+-- requires edge carries its `link_id` and the class default
+-- (`link_default`): entity_inactive_in keeps it only in the scenarios where
+-- the link applies (by its own rows), and drops every edge into a link
+-- entity (a link's activation is its own rows only); membership edges have
+-- NULL there. `sid` NULL = every current scenario; a scenario id = that
+-- one, both legs filtered before their windows (engine_rules §13). Aliases
+-- prefixed `_dei_`.
 -- @surface: internal
 CREATE MACRO deact_edge_in(sid) AS TABLE
-SELECT _dei_e.scenario_id, _dei_e.from_id, _dei_e.to_id
-FROM (
-  SELECT _dei_m.scenario_id, _dei_m.group_entity_id AS from_id, _dei_m.member_entity_id AS to_id
-  FROM membership_resolved_in(sid) _dei_m WHERE _dei_m.included
-  UNION ALL
-  SELECT _dei_r.scenario_id, _dei_r.required_id, _dei_r.entity_id
-  FROM requires_edge_in(sid) _dei_r
-) _dei_e
-WHERE _dei_e.to_id NOT IN (SELECT _dei_l.link_id FROM link_edge _dei_l);
+SELECT _dei_m.scenario_id, _dei_m.group_entity_id AS from_id, _dei_m.member_entity_id AS to_id,
+       NULL::BIGINT AS link_id, NULL::BOOLEAN AS link_default
+FROM membership_resolved_in(sid) _dei_m WHERE _dei_m.included
+UNION ALL
+SELECT _dei_s.id, _dei_l.b_id, _dei_l.a_id, _dei_l.link_id, _dei_l.active_by_default
+FROM link_edge _dei_l
+CROSS JOIN (SELECT _dei_s0.id FROM scenario _dei_s0
+            WHERE _dei_s0.valid_to_commit IS NULL AND (sid IS NULL OR _dei_s0.id = sid)) _dei_s
+WHERE _dei_l.role = 'requires';
 
 -- Every current scenario's deactivation edges (deact_edge_in).
 -- @surface: internal
 CREATE VIEW deact_edge AS
-SELECT scenario_id, from_id, to_id FROM deact_edge_in(NULL);
+SELECT scenario_id, from_id, to_id, link_id, link_default FROM deact_edge_in(NULL);
 
 -- The element rule's closure: every (N-D entity, element) pair,
 -- transitively through nested N-D elements (an element may itself be an
 -- N-D entity), for the entities the element rule applies to. Link
--- entities (classes with role 'requires' or 'excludes') are exempt: they
--- are not subjects, and a path stops at a link element (an entity with a
--- link as an element looks at the link's own activation, not at the
--- link's endpoints). Structural: current rows, no scenario. The recursive
--- UNION (distinct) is the cycle guard. The current element rows are
--- MATERIALIZED once (engine_rules §14).
+-- entities are exempt: their element rows are left out once, when the
+-- current rows are MATERIALIZED, so a link is no subject and a path stops
+-- at a link element (an entity with a link as an element looks at the
+-- link's own activation, not at the link's endpoints). Structural: current
+-- rows, no scenario. The recursive UNION (distinct) is the cycle guard
+-- (engine_rules §14).
 -- @surface: internal
 CREATE VIEW entity_element_closure AS
 WITH RECURSIVE
 _eec_cur AS MATERIALIZED (
-  SELECT entity_id, element_entity_id FROM entity_element WHERE valid_to_commit IS NULL
-),
-_eec_link AS MATERIALIZED (
-  SELECT link_id FROM link_edge
+  SELECT ee.entity_id, ee.element_entity_id FROM entity_element ee
+  WHERE ee.valid_to_commit IS NULL
+    AND ee.entity_id NOT IN (SELECT _eec_l.link_id FROM link_entity _eec_l)
 ),
 elem(entity_id, element_id) AS (
   SELECT entity_id, element_entity_id FROM _eec_cur
-  WHERE entity_id NOT IN (SELECT link_id FROM _eec_link)
   UNION
   SELECT el.entity_id, ee.element_entity_id
   FROM elem el
   JOIN _eec_cur ee ON ee.entity_id = el.element_id
-  WHERE el.element_id NOT IN (SELECT link_id FROM _eec_link)
 )
 SELECT entity_id, element_id FROM elem;
 
@@ -453,9 +472,16 @@ _ia_own AS MATERIALIZED (
   SELECT _ia_o0.scenario_id, _ia_o0.entity_id, _ia_o0.active
   FROM entity_activation_own_in(sid) _ia_o0
 ),
+-- the edges that count: membership edges, and requires edges whose link
+-- applies (its own row, else its class default: requires_edge_in's test,
+-- on the own rows above); never into a link entity
 _ia_edge AS MATERIALIZED (
   SELECT _ia_de0.scenario_id, _ia_de0.from_id, _ia_de0.to_id
   FROM deact_edge_in(sid) _ia_de0
+  LEFT JOIN _ia_own _ia_lo
+         ON _ia_lo.scenario_id = _ia_de0.scenario_id AND _ia_lo.entity_id = _ia_de0.link_id
+  WHERE (_ia_de0.link_id IS NULL OR coalesce(_ia_lo.active, _ia_de0.link_default))
+    AND _ia_de0.to_id NOT IN (SELECT _ia_lk.link_id FROM link_entity _ia_lk)
 ),
 -- edges into entities that have edges out and no own row (an own row is
 -- a barrier): the only steps the fixpoint needs
@@ -589,7 +615,12 @@ FROM entity_activation_resolved_in(coalesce(
 -- `_rvr_` so a caller's correlated argument (`resolved_value_rows(s.name)`
 -- over its own `scenario s`) cannot rebind to an alias inside. The values
 -- are resolved for this one scenario only (scenario_value_resolved_in;
--- engine_rules §13).
+-- engine_rules §13). The value rows are a MATERIALIZED CTE (`_rvr_v`, the
+-- entity id carried as `_rvr_eid` and dropped from the output) and the
+-- activation is applied to them afterwards: the fence keeps the activation
+-- subplan's estimates out of the value join's plan (without it the link
+-- roles' applicability subplan made this read ~10-15 % slower on a file
+-- with no links at all; specs/link_roles_REVIEW.md P1).
 -- @surface: stable
 CREATE MACRO resolved_value_rows(scenario_name, include_inactive := FALSE) AS TABLE
 WITH _rvr_inactive AS (
@@ -597,8 +628,8 @@ WITH _rvr_inactive AS (
     coalesce((SELECT _rvr_s.id FROM scenario _rvr_s
               WHERE _rvr_s.valid_to_commit IS NULL
                 AND lower(_rvr_s.name) = lower(scenario_name)), -1)) _rvr_i
-)
-SELECT * FROM (
+),
+_rvr_v AS MATERIALIZED (
 SELECT _rvr_s.name AS scenario, _rvr_e.name AS entity, _rvr_ec.name AS entity_class,
        _rvr_pd.name AS parameter, _rvr_al.name AS alternative, _rvr_r.rank, _rvr_vr.tier, _rvr_vr.value_kind,
        _rvr_vr.idx1_text, _rvr_vr.idx2_text, _rvr_vr.idx3_text, _rvr_vr.idx4_text,
@@ -609,7 +640,7 @@ SELECT _rvr_s.name AS scenario, _rvr_e.name AS entity, _rvr_ec.name AS entity_cl
        _rvr_vr.idx1_ordinal, _rvr_vr.idx2_ordinal, _rvr_vr.idx3_ordinal, _rvr_vr.idx4_ordinal,
        _rvr_vr.idx1_coord, _rvr_vr.idx2_coord, _rvr_vr.idx3_coord, _rvr_vr.idx4_coord,
        _rvr_vr.idx1_end_ts, _rvr_vr.idx2_end_ts, _rvr_vr.idx3_end_ts, _rvr_vr.idx4_end_ts,
-       _rvr_r.entity_id NOT IN (SELECT _rvr_x.entity_id FROM _rvr_inactive _rvr_x) AS active
+       _rvr_r.entity_id AS _rvr_eid
 FROM scenario_value_resolved_in(coalesce(
        (SELECT _rvr_s1.id FROM scenario _rvr_s1
         WHERE _rvr_s1.valid_to_commit IS NULL
@@ -623,7 +654,11 @@ JOIN entity_class _rvr_ec ON _rvr_ec.id = _rvr_e.entity_class_id AND _rvr_ec.val
 JOIN parameter_definition _rvr_pd ON _rvr_pd.id = _rvr_r.parameter_definition_id AND _rvr_pd.valid_to_commit IS NULL
 JOIN alternative _rvr_al ON _rvr_al.id = _rvr_r.alternative_id AND _rvr_al.valid_to_commit IS NULL
 WHERE lower(_rvr_s.name) = lower(scenario_name) AND NOT _rvr_r.cleared
-) _rvr_q WHERE include_inactive OR _rvr_q.active;
+)
+SELECT * FROM (
+SELECT _rvr_v.* EXCLUDE (_rvr_eid),
+       _rvr_v._rvr_eid NOT IN (SELECT _rvr_x.entity_id FROM _rvr_inactive _rvr_x) AS active
+FROM _rvr_v) _rvr_q WHERE include_inactive OR _rvr_q.active;
 
 -- ---------------------------------------------------------------------------
 -- The two binding views of Decision 3 ("they are what makes

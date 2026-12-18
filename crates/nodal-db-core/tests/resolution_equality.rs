@@ -107,6 +107,7 @@ const NGRP: i64 = 12;
 const EXCL: i64 = 13;
 const LTAG: i64 = 14;
 const LREQ: i64 = 15;
+const RNU: i64 = 16;
 
 #[derive(Clone, Copy)]
 struct Ent {
@@ -152,6 +153,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         (EXCL, "excl", r.chance(80), "excludes", false),
         (LTAG, "ltag", true, "plain", false),
         (LREQ, "lreq", true, "requires", false),
+        (RNU, "node_needs_un", true, "requires", false),
     ];
     for (id, name, abd, role, req) in classes {
         writeln!(
@@ -166,7 +168,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
          (6, 1, 2, 2), (6, 2, 1, 2), (7, 1, 1, 2), (7, 2, 1, 2), (8, 1, 2, 2), (8, 2, 2, 2), \
          (9, 1, 6, 2), (9, 2, 1, 2), (9, 3, 3, 2), (10, 1, 3, 2), (10, 2, 3, 2), \
          (11, 1, 1, 2), (11, 2, 3, 2), (12, 1, 2, 2), (12, 2, 1, 2), \
-         (13, 1, 1, 2), (13, 2, 2, 2), (14, 1, 7, 2), (14, 2, 1, 2), (15, 1, 7, 2), (15, 2, 1, 2);\n",
+         (13, 1, 1, 2), (13, 2, 2, 2), (14, 1, 7, 2), (14, 2, 1, 2), (15, 1, 7, 2), (15, 2, 1, 2), \
+         (16, 1, 1, 2), (16, 2, 6, 2);\n",
     );
 
     // 0-D entities
@@ -286,6 +289,27 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
                 .into_iter()
                 .enumerate()
             {
+                writeln!(
+                    sql,
+                    "INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+                     VALUES ({id}, {}, {el}, 2);",
+                    p + 1
+                )
+                .unwrap();
+            }
+        }
+    }
+    // node requires unit__node (an N-D `b`: off by the element rule, which
+    // does not propagate; the requires-violation audit reports it)
+    if !un_ids.is_empty() {
+        let mut done = HashSet::new();
+        for _ in 0..(un_ids.len() / 2 + 1) {
+            let (n, u) = (r.pick(&nodes), r.pick(&un_ids));
+            if !done.insert((n, u)) {
+                continue;
+            }
+            let id = add(&mut ents, RNU, false);
+            for (p, el) in [n, u].into_iter().enumerate() {
                 writeln!(
                     sql,
                     "INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
@@ -473,7 +497,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
     for e in &ents {
         let pct = match e.class {
             GRP | GRP2 => 30,
-            REF_NODE | REF_UNIT | REF_GG | REF_NG | EXCL | LREQ => 35,
+            REF_NODE | REF_UNIT | REF_GG | REF_NG | EXCL | LREQ | RNU => 35,
             _ => 15,
         };
         if !r.chance(pct) {
@@ -665,7 +689,7 @@ fn same(conn: &Connection, label: &str, new: &str, old: &str) -> i64 {
 }
 
 /// Each new scoped macro and the old view it scopes.
-const SCOPED_VIEWS: [(&str, &str); 7] = [
+const SCOPED_VIEWS: [(&str, &str); 8] = [
     (
         "scenario_value_candidate_in",
         "scenario_value_candidate_old",
@@ -676,11 +700,21 @@ const SCOPED_VIEWS: [(&str, &str); 7] = [
     ("deact_edge_in", "deact_edge_old"),
     ("requires_edge_in", "requires_edge_applies_old"),
     ("excludes_violation_in", "audit_excludes_violation_old"),
+    ("requires_violation_in", "audit_requires_violation_old"),
 ];
 
-fn check_seed(dir: &Path, seed: u64) -> i64 {
+/// The rows compared, and the link-audit rows of the seed (non-vacuity).
+fn check_seed(dir: &Path, seed: u64) -> (i64, i64) {
     let (_db, conn) = fixture(dir, seed);
-    check_conn(&conn, &format!("seed {seed}"))
+    let audits: i64 = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM audit_requires_violation) \
+             + (SELECT count(*) FROM audit_excludes_violation)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (check_conn(&conn, &format!("seed {seed}")), audits)
 }
 
 /// Every comparison of the new objects with their frozen `*_old` twins on
@@ -703,6 +737,8 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
         "audit_membership_cycle",
         "audit_requires_cycle",
         "audit_excludes_violation",
+        "audit_requires_violation",
+        "link_entity",
         "requires_edge",
         "excludes_edge",
         "audit_missing_required_value",
@@ -728,6 +764,7 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
             "deact_edge",
             "entity_activation_resolved",
             "audit_excludes_violation",
+            "audit_requires_violation",
         ] {
             eq(
                 format!("SELECT * FROM {v} WHERE scenario_id = {k}"),
@@ -833,12 +870,15 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
 
 fn run_seeds(seeds: std::ops::Range<u64>) {
     let dir = tempfile::tempdir().unwrap();
-    let mut rows = 0;
+    let (mut rows, mut audits) = (0, 0);
     for seed in seeds.clone() {
-        rows += check_seed(dir.path(), seed);
+        let (r, a) = check_seed(dir.path(), seed);
+        rows += r;
+        audits += a;
     }
     // non-vacuity: the fixtures resolve to something
     assert!(rows > 1000, "seeds {seeds:?}: only {rows} rows compared");
+    assert!(audits > 0, "seeds {seeds:?}: no link-audit rows");
 }
 
 // --- hand-written adversarial fixtures -----------------------------------------

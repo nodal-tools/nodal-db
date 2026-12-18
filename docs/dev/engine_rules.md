@@ -824,7 +824,8 @@ equality test above, and the perf gate's `rd_mb_act_chain`,
 **Rule.** A view that flattens or propagates over scenarios and that
 readers filter by `scenario_id` is a `LATERAL` over the current scenarios
 calling its scoped macro (`entity_activation_resolved`,
-`membership_flat`, `audit_excludes_violation`), so a constant
+`membership_flat`, `audit_excludes_violation`,
+`audit_requires_violation`), so a constant
 `scenario_id` filter reaches the recursion.
 
 **Why.** A filter on a recursive CTE's output is not pushed into the
@@ -844,5 +845,6 @@ not. Put every new per-scenario view in the guard.
 
 **Guards.** `resolution_scaling.rs` (`membership_flat`,
 `entity_activation_resolved` and `audit_excludes_violation` filtered by a
-constant `scenario_id` are among the scoped reads of §13's guard),
+constant `scenario_id` are among the scoped reads of §13's guard, as is
+`audit_requires_violation`),
 `resolution_equality.rs`, and the perf gate's `rd_mb_flat_one`.

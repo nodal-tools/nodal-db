@@ -82,7 +82,7 @@ From `schema/090_views_resolution.sql`.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `deact_edge` | view | Every current scenario's deactivation edges (deact_edge_in) |
-| `deact_edge_in(sid)` | macro | Deactivation edges for the pass-2 fixpoint |
+| `deact_edge_in(sid)` | macro | Candidate deactivation edges for the pass-2 fixpoint |
 | `entity_activation_in(scenario_name)` | macro | Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows) |
 | `entity_activation_own` | view | — |
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
@@ -91,7 +91,8 @@ From `schema/090_views_resolution.sql`.
 | `entity_element_closure` | view | The element rule's closure |
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `excludes_edge` | view | The links of the 'excludes' classes |
-| `link_edge` | view | Links |
+| `link_edge` | view | Links as edges |
+| `link_entity` | view | Link entities |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
 | `membership_flat` | view | Transitive flattening of resolved membership (included rows only), per current scenario |
 | `membership_flat_in(sid)` | macro | The flattened membership of membership_flat for `sid` (NULL = every current scenario) |
@@ -196,12 +197,14 @@ From `schema/120_views_audit.sql`.
 | `audit_membership_non_group_class` | view | Membership outside the group classes |
 | `audit_position_range` | view | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
 | `audit_requires_cycle` | view | Requires cycles (sibling of the membership-cycle audit) |
+| `audit_requires_violation` | view | Requires violations |
 | `audit_tier_intent` | view | Tier-intent audit |
 | `audit_type_conformance` | view | Type-conformance |
 | `audit_value_class_mismatch` | view | Values whose definition belongs to a different class than the entity |
 | `audit_value_link_version` | view | A live value link older than its value's current version |
 | `audit_value_list_membership` | view | Value-list membership (writer-checked at entry, audited here) |
 | `excludes_violation_in(sid)` | macro | The excludes violations of audit_excludes_violation for `sid` (NULL = every current scenario, a scenario id = that one) |
+| `requires_violation_in(sid)` | macro | The requires violations of audit_requires_violation for `sid` (NULL = every current scenario, a scenario id = that one) |
 
 ### The version of the read surface this file carries
 

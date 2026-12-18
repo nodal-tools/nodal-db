@@ -3008,7 +3008,7 @@ pub(crate) struct EcRow {
     pub(crate) valid_from: i64,
 }
 
-/// A stored `entity_class.role` tag (the DDL CHECKs the three values).
+/// A stored `entity_class.role` tag (the DDL CHECKs the four values).
 pub(crate) fn stored_role(tag: &str) -> Result<ClassRole, DbError> {
     ClassRole::parse(tag)
         .ok_or_else(|| DbError::Internal(format!("entity_class.role {tag:?} is not a role")))

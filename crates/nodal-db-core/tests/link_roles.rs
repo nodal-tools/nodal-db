@@ -394,6 +394,70 @@ fn excludes_is_advisory_and_audited_where_the_link_applies() {
     assert!(violations(&db).is_empty());
 }
 
+/// "a requires b" propagates only an EXPLICIT deactivation of b (own row,
+/// or propagated from one). b off by its class default or by the element
+/// rule, or a kept on by its own row, leaves a active:
+/// `audit_requires_violation` lists exactly those cases.
+#[test]
+fn requires_propagates_explicit_switch_offs_and_the_audit_lists_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    set_class_role(&db, "gen_plant", REQ, false, U).unwrap();
+    let rv = |db: &Path| {
+        strings(
+            db,
+            "SELECT s.name || ':' || l.name || ':' || a.name || ':' || b.name \
+             FROM audit_requires_violation x \
+             JOIN scenario s ON s.id = x.scenario_id \
+             JOIN entity l ON l.id = x.link_id \
+             JOIN entity a ON a.id = x.entity_id \
+             JOIN entity b ON b.id = x.required_id ORDER BY 1",
+        )
+    };
+    // explicit: p1 off in `off` => g1 off, no violation
+    assert_eq!(act(&db, "off", "g1"), "off/propagated");
+    assert!(rv(&db).is_empty());
+    // a's own row keeps it on: a violation
+    set_entity_activation(&db, "gen", "g1", "off", Some(true), U).unwrap();
+    assert_eq!(rv(&db), vec!["off:g1__p1:g1:p1".to_string()]);
+    set_entity_activation(&db, "gen", "g1", "off", None, U).unwrap();
+    // b off by the element rule: g2 requires the 2-D p2__p1 (plant_pair),
+    // p1 off in `off` => p2__p1 off by the element rule, g2 stays on
+    ensure_class(&db, "plant_pair", &["plant".into(), "plant".into()], U).unwrap();
+    ensure_entity(&db, "plant_pair", None, &["p2".into(), "p1".into()], U).unwrap();
+    ensure_class(&db, "gen_pair", &["gen".into(), "plant_pair".into()], U).unwrap();
+    set_class_role(&db, "gen_pair", REQ, false, U).unwrap();
+    ensure_entity(&db, "gen_pair", None, &["g2".into(), "p2__p1".into()], U).unwrap();
+    assert_eq!(act(&db, "off", "p2__p1"), "off/element");
+    assert_eq!(act(&db, "off", "g2"), "on/default");
+    assert_eq!(rv(&db), vec!["off:g2__p2__p1:g2:p2__p1".to_string()]);
+    // b off by its class default: not a seed (#3010), reported
+    set_class_active_by_default(&db, "plant", false, U).unwrap();
+    assert_eq!(act(&db, "on", "p1"), "off/default");
+    assert_eq!(act(&db, "on", "g1"), "on/default");
+    assert!(
+        rv(&db).contains(&"on:g1__p1:g1:p1".to_string()),
+        "{:?}",
+        rv(&db)
+    );
+    // a link that does not apply is not audited
+    set_entity_activation(&db, "gen_plant", "g1__p1", "Base", Some(false), U).unwrap();
+    assert!(
+        !rv(&db).iter().any(|v| v.contains(":g1__p1:")),
+        "{:?}",
+        rv(&db)
+    );
+    // the scenario filter gives the same rows as the whole view
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM audit_requires_violation \
+             WHERE scenario_id = (SELECT id FROM scenario WHERE name = 'off')"
+        ),
+        rv(&db).iter().filter(|v| v.starts_with("off:")).count() as i64
+    );
+}
+
 #[test]
 fn requires_cycles_terminate_and_are_reported() {
     let dir = tempfile::tempdir().unwrap();
@@ -417,6 +481,17 @@ fn requires_cycles_terminate_and_are_reported() {
     // a cycle is structural: switching a link off does not hide it
     set_entity_activation(&db, "gen_gen", "g2__g1", "Base", Some(false), U).unwrap();
     assert_eq!(q_i64(&db, "SELECT count(*) FROM audit_requires_cycle"), 2);
+    // a "cycle" through a link-as-a edge never propagates, so it is not
+    // reported: the link g1__p1 requires g1, and g1 requires g1__p1
+    set_class_role(&db, "gen_plant", REQ, false, U).unwrap();
+    ensure_class(&db, "link_gen", &["gen_plant".into(), "gen".into()], U).unwrap();
+    set_class_role(&db, "link_gen", REQ, false, U).unwrap();
+    ensure_entity(&db, "link_gen", None, &["g1__p1".into(), "g1".into()], U).unwrap();
+    ensure_class(&db, "gen_link", &["gen".into(), "gen_plant".into()], U).unwrap();
+    set_class_role(&db, "gen_link", REQ, false, U).unwrap();
+    ensure_entity(&db, "gen_link", None, &["g1".into(), "g1__p1".into()], U).unwrap();
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM audit_requires_cycle"), 2);
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 5);
 }
 
 /// Membership and requires edges are one graph: a group's deactivation

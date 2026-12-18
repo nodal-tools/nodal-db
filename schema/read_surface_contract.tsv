@@ -144,6 +144,10 @@ advisory	audit_required_class_empty	view		2	scenario	VARCHAR
 advisory	audit_required_class_empty	view		3	entity_class_id	BIGINT
 advisory	audit_required_class_empty	view		4	entity_class	VARCHAR
 advisory	audit_requires_cycle	view		1	entity_id	BIGINT
+advisory	audit_requires_violation	view		1	scenario_id	BIGINT
+advisory	audit_requires_violation	view		2	link_id	BIGINT
+advisory	audit_requires_violation	view		3	entity_id	BIGINT
+advisory	audit_requires_violation	view		4	required_id	BIGINT
 advisory	audit_scenario_empty	view		1	scenario_id	BIGINT
 advisory	audit_scenario_empty	view		2	scenario	VARCHAR
 advisory	audit_tier_intent	view		1	entity_id	BIGINT

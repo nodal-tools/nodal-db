@@ -864,13 +864,18 @@ WHERE m.valid_to_commit IS NULL
 -- fixpoint terminates on a cycle via the distinct UNION, but a cycle (a
 -- requires b requires ... requires a) is a modelling error worth
 -- surfacing. Structural: every current requires link, whether it applies
--- in any scenario or not. Reports every entity reachable from itself. The
--- edges are MATERIALIZED once, not re-joined per iteration (engine_rules
--- §14).
+-- in any scenario or not, except the links whose `a` is itself a link
+-- (they never propagate: a link's activation is its own rows only), so
+-- every reported cycle is one the propagation can follow where its links
+-- apply. Reports every entity reachable from itself. The edges are
+-- MATERIALIZED once, not re-joined per iteration (engine_rules §14).
 -- @surface: advisory
 CREATE VIEW audit_requires_cycle AS
 WITH RECURSIVE
-_arc_edge AS MATERIALIZED (SELECT entity_id, required_id FROM requires_edge),
+_arc_edge AS MATERIALIZED (
+  SELECT entity_id, required_id FROM requires_edge
+  WHERE entity_id NOT IN (SELECT link_id FROM link_entity)
+),
 reach(entity_id, required_id) AS (
   SELECT entity_id, required_id FROM _arc_edge
   UNION
@@ -878,6 +883,54 @@ reach(entity_id, required_id) AS (
   FROM reach r JOIN _arc_edge e ON e.entity_id = r.required_id
 )
 SELECT entity_id FROM reach WHERE entity_id = required_id;
+
+-- The requires violations of audit_requires_violation for `sid` (NULL =
+-- every current scenario, a scenario id = that one): the requires links
+-- that apply in the scenario (requires_edge_in) whose requiring entity
+-- resolves ACTIVE while the required one resolves INACTIVE for any reason
+-- (its own row, propagation, its class default, the element rule). The
+-- activation rule propagates only explicit deactivations (an own inactive
+-- row, or one propagated from such a row), so this lists the cases it does
+-- not cover: a required entity off by its class default or by the element
+-- rule, a requiring entity kept on by its own row, a requiring entity that
+-- is a link. Each link is unpivoted into its two ids and joined once to
+-- the scenario's inactive set (the form of excludes_violation_in; no
+-- top-level CTE, so a correlated `sid` reaches the scenario scans,
+-- engine_rules §15). A file without requires links passes -1 (no
+-- scenario), so it computes no activation. Aliases prefixed `_rv_`.
+-- @surface: internal
+CREATE MACRO requires_violation_in(sid) AS TABLE
+SELECT _rv_u.scenario_id, _rv_u.link_id, _rv_u.entity_id, _rv_u.required_id
+FROM (SELECT _rv_r1.scenario_id, _rv_r1.link_id, _rv_r1.entity_id, _rv_r1.required_id,
+             _rv_r1.entity_id AS id, FALSE AS is_b
+      FROM requires_edge_in(CASE WHEN EXISTS (SELECT 1 FROM requires_edge _rv_e0)
+                                 THEN sid ELSE -1 END) _rv_r1
+      UNION ALL
+      SELECT _rv_r2.scenario_id, _rv_r2.link_id, _rv_r2.entity_id, _rv_r2.required_id,
+             _rv_r2.required_id, TRUE
+      FROM requires_edge_in(CASE WHEN EXISTS (SELECT 1 FROM requires_edge _rv_e1)
+                                 THEN sid ELSE -1 END) _rv_r2) _rv_u
+LEFT JOIN entity_inactive_in(CASE WHEN EXISTS (SELECT 1 FROM requires_edge _rv_e2)
+                                  THEN sid ELSE -1 END) _rv_i
+       ON _rv_i.scenario_id = _rv_u.scenario_id AND _rv_i.entity_id = _rv_u.id
+GROUP BY _rv_u.scenario_id, _rv_u.link_id, _rv_u.entity_id, _rv_u.required_id
+HAVING bool_or(_rv_u.is_b AND _rv_i.entity_id IS NOT NULL)
+   AND NOT bool_or(NOT _rv_u.is_b AND _rv_i.entity_id IS NOT NULL);
+
+-- Requires violations: per current scenario, the requires links that apply
+-- in it whose requiring entity (`entity_id`) is active while the required
+-- one (`required_id`) is inactive (requires_violation_in). Advisory: the
+-- activation rule switches the requiring entity off only when the
+-- required one is EXPLICITLY deactivated (own row, or propagated from
+-- one); this lists the rest (class default, element rule, an own row
+-- keeping the requiring entity on). Computed per scenario (LATERAL), so a
+-- filter on scenario_id costs one scenario (engine_rules §15).
+-- @surface: advisory
+CREATE VIEW audit_requires_violation AS
+SELECT _arv_s.id AS scenario_id, _arv_v.link_id, _arv_v.entity_id, _arv_v.required_id
+FROM scenario _arv_s,
+     LATERAL requires_violation_in(_arv_s.id) _arv_v
+WHERE _arv_s.valid_to_commit IS NULL;
 
 -- The excludes violations of audit_excludes_violation for `sid` (NULL =
 -- every current scenario, a scenario id = that one): the excludes links

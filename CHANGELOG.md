@@ -45,7 +45,12 @@ contract 2).
   link as an element looks at the link, not through it), and links are
   never switched off by propagation. Stable views `requires_edge
   (link_id, entity_id, required_id)` and `excludes_edge (link_id,
-  entity_id, excluded_id)`; advisory `audit_requires_cycle (entity_id)`.
+  entity_id, excluded_id)`; advisory `audit_requires_cycle (entity_id)`
+  and `audit_requires_violation (scenario_id, link_id, entity_id,
+  required_id)`: propagation carries only explicit deactivations (b's own
+  inactive row, or one propagated to b), so the audit lists the requires
+  links that apply where a is active and b is inactive for another reason
+  (class default, element rule) or a's own row keeps it on.
   What links mean (representations, network reduction, cross-tool
   mappings) is the tools' convention: see the usage guide's examples.
 

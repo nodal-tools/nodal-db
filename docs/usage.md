@@ -663,7 +663,10 @@ A group is an entity with members: `membership` rows say that an entity
 is a member of a group, in the base or in one alternative
 (`SetMembership`, Python op `set_membership`). A group's explicit
 deactivation switches its members off too (see
-[Activation](dev/read_surface.md#activation)).
+[Activation](dev/read_surface.md#activation)), except members that are
+[links](#links-requires-and-excludes): a link's activation is its own rows
+only, so switching off a group of links does nothing to them (give the
+links rows in one alternative instead).
 
 Groups live in **group classes**: 0-D classes with role `group`, named for
 their purpose (`region`, `zone`, `portfolio`, or a generic `group`). A
@@ -724,8 +727,22 @@ A **link** is an entity of a 2-D class whose role is `requires` or
   `active_source = 'propagated'`. The deactivation goes from b to a only,
   never the other way. Requires links and group membership form one
   graph: a group's deactivation reaches its members, a requires link
-  carries it on to whatever requires them, and so on. A default-inactive
-  b (no row, class not active by default) is not a seed, as for groups.
+  carries it on to whatever requires them, and so on.
+
+    !!! warning "Only an explicit switch-off propagates"
+        `requires` carries a deactivation that someone made: b's own
+        inactive row, or one propagated to b from such a row. It does
+        **not** switch a off when b is inactive for another reason:
+        b inactive by its class default (no row, class not active by
+        default), or b an N-D entity that is off because one of its
+        elements is off (the element rule). A connection between two
+        nodes that goes off with a node does not switch off a line that
+        requires the connection. Nor does it override a's own active row.
+        The advisory view `audit_requires_violation (scenario_id,
+        link_id, entity_id, required_id)` lists every scenario where a
+        requires link applies, a is active and b is inactive for any
+        reason, so a tool or an editor can flag those cases (or switch
+        b's dependants off explicitly).
 - **`excludes`**: "a excludes b": they should not both be active in a
   scenario where the link applies. Resolution ignores it; the advisory
   view `audit_excludes_violation` (`scenario_id, link_id, entity_id,
@@ -753,8 +770,11 @@ required_id)` and `excludes_edge (link_id, entity_id, excluded_id)` (every
 current link), and whether a link applies in a scenario from the link
 entity's row in `entity_activation_resolved` / `entity_activation_in`.
 `audit_requires_cycle` lists the entities that require themselves through
-a cycle of requires links (resolution terminates on cycles). Deleting an
-entity closes the links it is an element of, as for any N-D entity.
+a cycle of requires links (resolution terminates on cycles; links whose a
+is a link are left out, since they never propagate), and
+`audit_requires_violation` the cases the explicit-only rule above does not
+cover. Deleting an entity closes the links it is an element of, as for any
+N-D entity.
 
 A class is a link class only by its role; its name has no meaning. Set it
 as any role ([Class roles](#class-roles)); a template declares `role:

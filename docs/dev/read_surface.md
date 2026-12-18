@@ -204,7 +204,7 @@ and the reason, `active_source`:
 | `active_source` | Meaning |
 |---|---|
 | `own` | the entity's own activation row (`entity_alternative`) in the highest-ranked alternative of the scenario that has one |
-| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or an entity it requires through a [requires link](../usage.md#links-requires-and-excludes) that applies in the scenario, switches it off. Only an explicit deactivation propagates, and an own row stops it |
+| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or an entity it requires through a [requires link](../usage.md#links-requires-and-excludes) that applies in the scenario, switches it off. Only an explicit deactivation propagates (not an entity off by its class default or by the element rule; `audit_requires_violation` lists those requires cases), and an own row stops it |
 | `default` | neither: the class's `active_by_default` |
 | `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements, but not through a link). This wins over the entity's own active row, and it does not propagate further |
 
@@ -237,7 +237,11 @@ Activation rows of alternatives outside the scenario play no part.
   `excludes_edge` and the propagation read only links of classes with
   role `requires` / `excludes`. The role is the switch for both.
 - `audit_excludes_violation` lists, per scenario, the excludes links that
-  apply and whose two entities are both active; `audit_requires_cycle`
+  apply and whose two entities are both active; `audit_requires_violation`
+  the requires links that apply where the requiring entity is active and
+  the required one inactive for any reason (propagation carries only
+  explicit deactivations, so this lists b off by its class default or by
+  the element rule, and a kept on by its own row); `audit_requires_cycle`
   the entities that require themselves through requires links.
 - The id-level views (`scenario_value_candidate`,
   `scenario_value_resolved`, `scenario_value_conflict`) list every entity;

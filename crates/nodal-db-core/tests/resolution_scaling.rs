@@ -228,6 +228,7 @@ const SCOPED: &[&str] = &[
     "SELECT * FROM requires_edge_in(2)",
     "SELECT * FROM audit_excludes_violation WHERE scenario_id = 2",
     "SELECT * FROM excludes_violation_in(2)",
+    "SELECT * FROM audit_requires_violation WHERE scenario_id = 2",
 ];
 
 /// Every recursive read: one scenario and all of them.
@@ -244,6 +245,7 @@ const RECURSIVE: &[&str] = &[
     "SELECT * FROM audit_membership_cycle",
     "SELECT * FROM audit_requires_cycle",
     "SELECT * FROM audit_excludes_violation",
+    "SELECT * FROM audit_requires_violation",
     "SELECT * FROM audit_missing_required_value",
     "SELECT * FROM audit_required_class_empty",
 ];

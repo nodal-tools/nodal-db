@@ -945,6 +945,7 @@ A non-empty result is a finding, one row per finding (`audit_health` and `audit_
 | `audit_position_range` | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
 | `audit_required_class_empty` | Required classes (#3133) with no active entity in the resolved scenario |
 | `audit_requires_cycle` | Requires cycles (sibling of the membership-cycle audit) |
+| `audit_requires_violation` | Requires violations |
 | `audit_scenario_empty` | A scenario resolving to zero alternatives is a red-flag view result, not a crash downstream (#3036) |
 | `audit_tier_intent` | Tier-intent audit |
 | `audit_type_conformance` | Type-conformance |

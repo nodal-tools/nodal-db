@@ -864,13 +864,17 @@ WHERE m.valid_to_commit IS NULL
 -- membership-cycle audit): the coarse->fine fixpoint terminates on a cycle
 -- via the distinct UNION, but a cycle is a modelling error worth surfacing.
 -- Flattens the refinement DAG and reports any entity reachable from itself.
+-- The edges are MATERIALIZED once, not re-joined per iteration
+-- (engine_rules §14).
 -- @surface: advisory
 CREATE VIEW audit_realizes_cycle AS
-WITH RECURSIVE reach(coarse_id, fine_id) AS (
-  SELECT coarse_id, fine_id FROM realizes_edge
+WITH RECURSIVE
+_arc_edge AS MATERIALIZED (SELECT coarse_id, fine_id FROM realizes_edge),
+reach(coarse_id, fine_id) AS (
+  SELECT coarse_id, fine_id FROM _arc_edge
   UNION
   SELECT r.coarse_id, e.fine_id
-  FROM reach r JOIN realizes_edge e ON e.coarse_id = r.fine_id
+  FROM reach r JOIN _arc_edge e ON e.coarse_id = r.fine_id
 )
 SELECT coarse_id AS entity_id FROM reach WHERE coarse_id = fine_id;
 

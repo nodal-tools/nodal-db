@@ -163,7 +163,7 @@ View. Base-only membership flattening, NOT gated on scenarios (a model must be d
 
 #### `membership_flat`
 
-View. Transitive flattening of resolved membership (included rows only).
+View. Transitive flattening of resolved membership (included rows only), per current scenario.
 
 ??? info "Columns of membership_flat (3)"
 

@@ -81,7 +81,8 @@ From `schema/090_views_resolution.sql`.
 
 | Name | Kind | Purpose |
 | --- | --- | --- |
-| `deact_edge` | view | Deactivation edges for the pass-2 fixpoint |
+| `deact_edge` | view | Every current scenario's deactivation edges (deact_edge_in) |
+| `deact_edge_in(sid)` | macro | Deactivation edges for the pass-2 fixpoint |
 | `entity_activation_in(scenario_name)` | macro | Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows) |
 | `entity_activation_own` | view | — |
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
@@ -90,16 +91,20 @@ From `schema/090_views_resolution.sql`.
 | `entity_element_closure` | view | Every (N-D entity, element) pair, transitively through nested N-D elements (an element may itself be an N-D entity) |
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
-| `membership_flat` | view | Transitive flattening of resolved membership (included rows only) |
+| `membership_flat` | view | Transitive flattening of resolved membership (included rows only), per current scenario |
+| `membership_flat_in(sid)` | macro | The flattened membership of membership_flat for `sid` (NULL = every current scenario) |
 | `membership_in_group_class` | view | The membership rows that resolution reads |
 | `membership_resolved` | view | Membership resolution, pass 1 |
+| `membership_resolved_in(sid)` | macro | The resolved membership of membership_resolved for `sid` |
 | `realizes_edge` | view | Refinement edges |
 | `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
 | `scenario_contents(scenario_name, include_inactive)` | macro | Resolved-scenario-contents |
 | `scenario_diff(scenario_a, scenario_b)` | macro | Scenario-diff |
 | `scenario_value_candidate` | view | Pre-collapse state |
+| `scenario_value_candidate_in(sid)` | macro | The value candidates of scenario_value_candidate for `sid` |
 | `scenario_value_conflict` | view | Conflicts |
 | `scenario_value_resolved` | view | Collapsed result |
+| `scenario_value_resolved_in(sid)` | macro | The winners of scenario_value_resolved for `sid` (as scenario_value_candidate_in) |
 | `value_keys` | view | Every current key triple, with its tier (also feeds the cross-tier audit) |
 
 ### Completeness is a property of the RESOLVED view, checked at scenario level

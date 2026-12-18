@@ -548,7 +548,13 @@ finds. Reads only.
 **Rule.** Every change to a view or macro in `schema/070`–`120_*.sql`
 bumps the read-surface `revision` in `schema/130_read_surface.sql`, in
 the same commit, together with its `ddl_hash`; a breaking change to a
-stable object also bumps `contract_major`. Procedure:
+stable object also bumps `contract_major`. One exception: while the
+current revision is unreleased (newer than the revision of the last
+release, see `CHANGELOG.md`), a further change re-hashes it in place
+instead of bumping again, so a release carries one revision per round of
+changes. Files written by a development build at that revision refresh
+on their next write, because the hash differs (see **Why**). The first
+change after a release always bumps. Procedure:
 
 1. Edit the DDL. A new object gets its class tag on the line directly
    above its `CREATE` (`-- @surface: stable|mirror|advisory|internal`;

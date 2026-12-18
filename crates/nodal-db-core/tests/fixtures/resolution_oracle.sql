@@ -2,11 +2,27 @@
 -- membership_resolution_perf): the value, membership, activation and
 -- contents views and macros of 090, and the audits of 100 and 120 that read them,
 -- verbatim except that each is a TEMP object named *_old that reads the
--- other *_old objects (unchanged objects, such as membership_in_group_class,
--- realizes_edge and entity_activation_own_in, are read from the file). The
--- equality oracle of tests/resolution_equality.rs (invariant 2: the
--- rewritten resolution must return identical rows). Never edit it to make
--- a test pass: a difference is drift in the new text.
+-- other *_old objects (unchanged objects, such as membership_in_group_class
+-- and entity_activation_own_in, are read from the file). The equality
+-- oracle of tests/resolution_equality.rs (invariant 2: the rewritten
+-- resolution must return identical rows). Never edit it to make a test
+-- pass: a difference is drift in the new text.
+--
+-- ONE DELIBERATE SEMANTIC UPDATE (branch link-roles, 2026-12-18,
+-- specs/link_roles_PLAN.md; owner decisions): the role `refinement`
+-- (coarse -> fine) became `requires` (a requires b: b -> a), links apply
+-- per their own rows only (else the class default), link entities are
+-- never propagation targets and are exempt from the element rule (whose
+-- closure stops at a link), and the role `excludes` adds an advisory
+-- audit. The parts written for that, in the same plain style (raw tables,
+-- one fixpoint over every edge), are marked `-- LINK ROLES`:
+-- link_entity_old, link_old, requires_edge_old, excludes_edge_old,
+-- requires_edge_applies_old, deact_edge_old (now the candidate edges with
+-- the link and its class default, as deact_edge_in returns them),
+-- applied_edge_old (what the fixpoint follows), entity_element_closure_old,
+-- audit_requires_cycle_old (replacing audit_realizes_cycle_old),
+-- audit_excludes_violation_old and audit_requires_violation_old.
+-- Everything else is unchanged.
 
 CREATE OR REPLACE TEMP VIEW scenario_value_candidate_old AS
 SELECT sa.scenario_id, vk.entity_id, vk.parameter_definition_id,
@@ -84,21 +100,75 @@ flat(group_entity_id, member_entity_id) AS (
 )
 SELECT * FROM flat;
 
+-- LINK ROLES: the link entities (current entities of a requires/excludes
+-- class): exempt from propagation and from the element rule
+CREATE OR REPLACE TEMP VIEW link_entity_old AS
+SELECT e.id AS link_id FROM entity e
+JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
+WHERE e.valid_to_commit IS NULL AND ec.role IN ('requires', 'excludes');
+
+-- LINK ROLES: every current link with both endpoints current
+CREATE OR REPLACE TEMP VIEW link_old AS
+SELECT ec.role, r.id AS link_id, ee1.element_entity_id AS a_id,
+       ee2.element_entity_id AS b_id, ec.active_by_default
+FROM entity r
+JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL
+JOIN entity_element ee1 ON ee1.entity_id = r.id AND ee1.position = 1 AND ee1.valid_to_commit IS NULL
+JOIN entity_element ee2 ON ee2.entity_id = r.id AND ee2.position = 2 AND ee2.valid_to_commit IS NULL
+WHERE r.valid_to_commit IS NULL AND ec.role IN ('requires', 'excludes')
+  AND ee1.element_entity_id IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
+  AND ee2.element_entity_id IN (SELECT id FROM entity WHERE valid_to_commit IS NULL);
+
+-- LINK ROLES
+CREATE OR REPLACE TEMP VIEW requires_edge_old AS
+SELECT link_id, a_id AS entity_id, b_id AS required_id FROM link_old WHERE role = 'requires';
+
+-- LINK ROLES
+CREATE OR REPLACE TEMP VIEW excludes_edge_old AS
+SELECT link_id, a_id AS entity_id, b_id AS excluded_id FROM link_old WHERE role = 'excludes';
+
+-- LINK ROLES: a requires link applies in a scenario by its own row, else
+-- its class default
+CREATE OR REPLACE TEMP VIEW requires_edge_applies_old AS
+SELECT sc.id AS scenario_id, l.link_id, l.a_id AS entity_id, l.b_id AS required_id
+FROM link_old l
+CROSS JOIN scenario sc
+LEFT JOIN entity_activation_own o ON o.scenario_id = sc.id AND o.entity_id = l.link_id
+WHERE sc.valid_to_commit IS NULL AND l.role = 'requires'
+  AND coalesce(o.active, l.active_by_default);
+
+-- LINK ROLES: candidate edges; requires edges (required -> requiring) carry
+-- their link and its class default
 CREATE OR REPLACE TEMP VIEW deact_edge_old AS
-SELECT scenario_id, group_entity_id AS from_id, member_entity_id AS to_id
+SELECT scenario_id, group_entity_id AS from_id, member_entity_id AS to_id,
+       NULL::BIGINT AS link_id, NULL::BOOLEAN AS link_default
 FROM membership_resolved_old WHERE included
 UNION ALL
-SELECT sc.id, re.coarse_id, re.fine_id
-FROM realizes_edge re
-CROSS JOIN scenario sc WHERE sc.valid_to_commit IS NULL;
+SELECT sc.id, l.b_id, l.a_id, l.link_id, l.active_by_default
+FROM link_old l CROSS JOIN scenario sc
+WHERE sc.valid_to_commit IS NULL AND l.role = 'requires';
 
+-- LINK ROLES: the edges the fixpoint follows: membership, and requires
+-- links that apply; never into a link
+CREATE OR REPLACE TEMP VIEW applied_edge_old AS
+SELECT * FROM (
+  SELECT scenario_id, group_entity_id AS from_id, member_entity_id AS to_id
+  FROM membership_resolved_old WHERE included
+  UNION ALL
+  SELECT scenario_id, required_id, entity_id FROM requires_edge_applies_old
+)
+WHERE to_id NOT IN (SELECT link_id FROM link_entity_old);
+
+-- LINK ROLES: links are not subjects, and a path stops at a link element
 CREATE OR REPLACE TEMP VIEW entity_element_closure_old AS
 WITH RECURSIVE elem(entity_id, element_id) AS (
-  SELECT entity_id, element_entity_id FROM entity_element WHERE valid_to_commit IS NULL
+  SELECT entity_id, element_entity_id FROM entity_element
+  WHERE valid_to_commit IS NULL AND entity_id NOT IN (SELECT link_id FROM link_entity_old)
   UNION
   SELECT el.entity_id, ee.element_entity_id
   FROM elem el
   JOIN entity_element ee ON ee.entity_id = el.element_id AND ee.valid_to_commit IS NULL
+  WHERE el.element_id NOT IN (SELECT link_id FROM link_entity_old)
 )
 SELECT entity_id, element_id FROM elem;
 
@@ -114,7 +184,7 @@ _ia_own AS (
 ),
 _ia_edge AS (
   SELECT _ia_de0.scenario_id, _ia_de0.from_id, _ia_de0.to_id
-  FROM deact_edge_old _ia_de0
+  FROM applied_edge_old _ia_de0
   JOIN _ia_sel _ia_sl0 ON _ia_sl0.id = _ia_de0.scenario_id
 ),
 _ia_deact(scenario_id, entity_id) AS (
@@ -340,11 +410,36 @@ SELECT NULL::BIGINT, group_entity_id
 FROM membership_base_flat_old
 WHERE group_entity_id = member_entity_id;
 
-CREATE OR REPLACE TEMP VIEW audit_realizes_cycle_old AS
-WITH RECURSIVE reach(coarse_id, fine_id) AS (
-  SELECT coarse_id, fine_id FROM realizes_edge
+-- LINK ROLES (replaces audit_realizes_cycle_old)
+CREATE OR REPLACE TEMP VIEW audit_requires_cycle_old AS
+WITH RECURSIVE edge AS (
+  -- links whose `a` is a link never propagate
+  SELECT entity_id, required_id FROM requires_edge_old
+  WHERE entity_id NOT IN (SELECT link_id FROM link_entity_old)
+),
+reach(entity_id, required_id) AS (
+  SELECT entity_id, required_id FROM edge
   UNION
-  SELECT r.coarse_id, e.fine_id
-  FROM reach r JOIN realizes_edge e ON e.coarse_id = r.fine_id
+  SELECT r.entity_id, e.required_id
+  FROM reach r JOIN edge e ON e.entity_id = r.required_id
 )
-SELECT coarse_id AS entity_id FROM reach WHERE coarse_id = fine_id;
+SELECT entity_id FROM reach WHERE entity_id = required_id;
+
+-- LINK ROLES: an excludes link that applies (the link entity is active)
+-- with both entities active
+CREATE OR REPLACE TEMP VIEW audit_excludes_violation_old AS
+SELECT s.id AS scenario_id, x.link_id, x.entity_id, x.excluded_id
+FROM excludes_edge_old x
+CROSS JOIN scenario s
+JOIN entity_activation_resolved_old al ON al.scenario_id = s.id AND al.entity_id = x.link_id AND al.active
+JOIN entity_activation_resolved_old aa ON aa.scenario_id = s.id AND aa.entity_id = x.entity_id AND aa.active
+JOIN entity_activation_resolved_old ab ON ab.scenario_id = s.id AND ab.entity_id = x.excluded_id AND ab.active
+WHERE s.valid_to_commit IS NULL;
+
+-- LINK ROLES: a requires link that applies with the requiring entity
+-- active and the required one inactive (any reason)
+CREATE OR REPLACE TEMP VIEW audit_requires_violation_old AS
+SELECT r.scenario_id, r.link_id, r.entity_id, r.required_id
+FROM requires_edge_applies_old r
+JOIN entity_activation_resolved_old aa ON aa.scenario_id = r.scenario_id AND aa.entity_id = r.entity_id AND aa.active
+JOIN entity_activation_resolved_old ab ON ab.scenario_id = r.scenario_id AND ab.entity_id = r.required_id AND NOT ab.active;

@@ -27,6 +27,6 @@
 -- hash of the surface DDL, one row.
 -- @surface: stable
 CREATE MACRO nodal_read_surface() AS TABLE
-SELECT CAST(1 AS INTEGER) AS contract_major,
+SELECT CAST(2 AS INTEGER) AS contract_major,
        CAST(10 AS INTEGER) AS revision,
-       CAST('bce4f7c0c49d7f8c' AS VARCHAR) AS ddl_hash;
+       CAST('9467b5048f3c845b' AS VARCHAR) AS ddl_hash;

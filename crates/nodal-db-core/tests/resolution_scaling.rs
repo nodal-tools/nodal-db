@@ -48,31 +48,36 @@ fn open(db: &Path) -> Connection {
     Connection::open_with_flags(db, core_config(AccessMode::ReadWrite).unwrap()).unwrap()
 }
 
-/// Classes node (1), grp (2, role group), refines (3, role refinement,
-/// node x node). Entities: N_NODE nodes (1..=N_NODE), LEAF_GROUPS leaf
-/// groups of PER_GROUP nodes each, a chain of `depth` groups (c0 contains
-/// c1 ... contains c(depth-1), which contains node 1), and a refinement
-/// chain of `depth` + 1 nodes (r0 -> r1 -> ...). Alternatives Alt1..Alt3;
+/// Classes node (1), grp (2, role group), needs (3, role requires,
+/// node x node), excl (4, role excludes, node x node). Entities: N_NODE
+/// nodes (1..=N_NODE), LEAF_GROUPS leaf groups of PER_GROUP nodes each, a
+/// chain of `depth` groups (c0 contains c1 ... contains c(depth-1), which
+/// contains node 1), a requires chain of `depth` + 1 nodes (r1 requires
+/// r0, r2 requires r1, ...), and 40 excludes links between consecutive
+/// nodes 681..721 (across leaf groups 6, 7 and 8). Alternatives Alt1..Alt3;
 /// scenarios `base` [Alt1], `off` [Alt1, Alt2], `alt` [Alt1, Alt3]. Alt2
 /// switches off the chain head, r0 and leaf group 7, and gives leaf group 8
-/// an own active row; Alt3 excludes every 50th node from its group and
-/// adds 100 alternative-only memberships. Every node has one value in
-/// Alt1 (written through the core; the structure is raw SQL).
+/// an own active row; Alt3 excludes every 50th node from its group, adds
+/// 100 alternative-only memberships and switches off every other excludes
+/// link. Every node has one value in Alt1 (written through the core; the
+/// structure is raw SQL).
 fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
     let db = dir.join(format!("{name}.duckdb"));
     init_schema_with_default(&db, None).unwrap();
     let conn = open(&db);
     let g0 = N_NODE; // leaf group k has id g0 + 1 + k
     let c0 = g0 + LEAF_GROUPS + 1; // chain group i has id c0 + i
-    let r0 = c0 + depth; // refinement node j has id r0 + j
-    let l0 = r0 + depth + 1; // refinement link j has id l0 + j
+    let r0 = c0 + depth; // requires chain node j has id r0 + j
+    let l0 = r0 + depth + 1; // requires link j (r(j+1) requires rj) has id l0 + j
+    let x0 = l0 + depth; // excludes link k has id x0 + k
     conn.execute_batch(&format!(
         "BEGIN;
          INSERT INTO commit (user, message) VALUES ('t', 'data');
          INSERT INTO entity_class (id, name, role, valid_from_commit) VALUES
-           (1, 'node', 'plain', 2), (2, 'grp', 'group', 2), (3, 'refines', 'refinement', 2);
+           (1, 'node', 'plain', 2), (2, 'grp', 'group', 2), (3, 'needs', 'requires', 2),
+           (4, 'excl', 'excludes', 2);
          INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit)
-           VALUES (3, 1, 1, 2), (3, 2, 1, 2);
+           VALUES (3, 1, 1, 2), (3, 2, 1, 2), (4, 1, 1, 2), (4, 2, 1, 2);
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
            SELECT i, 1, 'n' || i, 2 FROM range(1, {N_NODE} + 1) t(i);
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
@@ -82,9 +87,13 @@ fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
            SELECT {r0} + j, 1, 'r' || j, 2 FROM range({depth} + 1) t(j);
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
-           SELECT {l0} + j, 3, 'r' || j || '__r' || (j + 1), 2 FROM range({depth}) t(j);
+           SELECT {l0} + j, 3, 'r' || (j + 1) || '__r' || j, 2 FROM range({depth}) t(j);
          INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit)
-           SELECT {l0} + j, p, {r0} + j + p - 1, 2 FROM range({depth}) t(j), range(1, 3) q(p);
+           SELECT {l0} + j, p, {r0} + j + 2 - p, 2 FROM range({depth}) t(j), range(1, 3) q(p);
+         INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
+           SELECT {x0} + k, 4, 'x' || k, 2 FROM range(40) t(k);
+         INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit)
+           SELECT {x0} + k, p, 681 + k + p - 1, 2 FROM range(40) t(k), range(1, 3) q(p);
          INSERT INTO alternative (id, name, valid_from_commit) VALUES
            (1, 'Alt1', 2), (2, 'Alt2', 2), (3, 'Alt3', 2);
          INSERT INTO scenario (id, name, valid_from_commit) VALUES
@@ -106,6 +115,8 @@ fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
            VALUES ({c0} + {depth} - 1, 1, NULL, TRUE, 2);
          INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit) VALUES
            ({c0}, 2, FALSE, 2), ({r0}, 2, FALSE, 2), ({g0} + 8, 2, FALSE, 2), ({g0} + 9, 2, TRUE, 2);
+         INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit)
+           SELECT {x0} + k, 3, FALSE, 2 FROM range(0, 40, 2) t(k);
          INSERT INTO parameter_definition (id, entity_class_id, name, valid_from_commit)
            VALUES (1, 1, 'p', 2);
          COMMIT;"
@@ -214,6 +225,10 @@ const SCOPED: &[&str] = &[
     "SELECT * FROM membership_flat_in(2)",
     "SELECT * FROM membership_resolved_in(2)",
     "SELECT * FROM deact_edge_in(2)",
+    "SELECT * FROM requires_edge_in(2)",
+    "SELECT * FROM audit_excludes_violation WHERE scenario_id = 2",
+    "SELECT * FROM excludes_violation_in(2)",
+    "SELECT * FROM audit_requires_violation WHERE scenario_id = 2",
 ];
 
 /// Every recursive read: one scenario and all of them.
@@ -228,7 +243,9 @@ const RECURSIVE: &[&str] = &[
     "SELECT * FROM membership_flat WHERE scenario_id = 1",
     "SELECT * FROM membership_base_flat",
     "SELECT * FROM audit_membership_cycle",
-    "SELECT * FROM audit_realizes_cycle",
+    "SELECT * FROM audit_requires_cycle",
+    "SELECT * FROM audit_excludes_violation",
+    "SELECT * FROM audit_requires_violation",
     "SELECT * FROM audit_missing_required_value",
     "SELECT * FROM audit_required_class_empty",
 ];
@@ -284,9 +301,9 @@ fn recursive_reads_do_not_grow_with_nesting_depth() {
     assert_eq!(
         count(&cd, "SELECT * FROM entity_inactive_in(2)")
             - count(&cs, "SELECT * FROM entity_inactive_in(2)"),
-        3 * (120 - 10),
-        "the chain head and r0 switch off every deeper chain group and refinement node, \
-         and the element rule every refinement link"
+        2 * (120 - 10),
+        "the chain head and r0 switch off every deeper chain group and requiring node \
+         (the requires links stay active: links are exempt from the element rule)"
     );
     let mut bad = Vec::new();
     for q in RECURSIVE {

@@ -204,9 +204,13 @@ and the reason, `active_source`:
 | `active_source` | Meaning |
 |---|---|
 | `own` | the entity's own activation row (`entity_alternative`) in the highest-ranked alternative of the scenario that has one |
-| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or the coarse entity of a [refinement link](../usage.md#refinement-links), switches it off. Only an explicit deactivation propagates, and an own row stops it |
+| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or an entity it requires through a [requires link](../usage.md#links-requires-and-excludes) that applies in the scenario, switches it off. Only an explicit deactivation propagates (not an entity off by its class default or by the element rule; `audit_requires_violation` lists those requires cases), and an own row stops it |
 | `default` | neither: the class's `active_by_default` |
-| `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements). This wins over the entity's own active row, and it does not propagate further |
+| `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements, but not through a link). This wins over the entity's own active row, and it does not propagate further |
+
+A **link** (an entity of a class with role `requires` or `excludes`) is
+only ever `own` or `default`: its activation says whether the link applies
+in the scenario, and neither propagation nor the element rule changes it.
 
 Activation rows of alternatives outside the scenario play no part.
 
@@ -229,8 +233,16 @@ Activation rows of alternatives outside the scenario play no part.
   longer sees cycles among such rows) reads only rows whose group is a current entity
   of a class with role `group`; other rows (written with
   `allow_role_mismatch`) are ignored and reported by
-  `audit_membership_non_group_class`. Likewise `realizes_edge` reads only
-  classes with role `refinement`. The role is the switch for both.
+  `audit_membership_non_group_class`. Likewise `requires_edge`,
+  `excludes_edge` and the propagation read only links of classes with
+  role `requires` / `excludes`. The role is the switch for both.
+- `audit_excludes_violation` lists, per scenario, the excludes links that
+  apply and whose two entities are both active; `audit_requires_violation`
+  the requires links that apply where the requiring entity is active and
+  the required one inactive for any reason (propagation carries only
+  explicit deactivations, so this lists b off by its class default or by
+  the element rule, and a kept on by its own row); `audit_requires_cycle`
+  the entities that require themselves through requires links.
 - The id-level views (`scenario_value_candidate`,
   `scenario_value_resolved`, `scenario_value_conflict`) list every entity;
   join `entity_activation_resolved` on (`scenario_id`, `entity_id`) for
@@ -242,7 +254,8 @@ Activation rows of alternatives outside the scenario play no part.
 
 This matches spinedb_api's scenario filter, with two differences that are
 nodal-db concepts: a group's explicit deactivation switches off its
-members (Spine leaves members active), and refinement links propagate.
+members (Spine leaves members active), and requires links propagate (links
+themselves exempt from the element rule).
 
 ## The commit log
 
@@ -268,7 +281,8 @@ views and macros of the nodal-db that creates the file, and the file
 keeps them. `nodal_read_surface()` says which:
 
 - `contract_major` increases with every breaking change. It is `1` in
-  release 0.1.0. Through 0.x a bump is announced in the release notes
+  release 0.1.0 and `2` from 0.2.0 (the link roles replaced
+  `realizes_edge`). Through 0.x a bump is announced in the release notes
   (`CHANGELOG.md`); from 1.0.0 on it needs a major release
   ([Versions and compatibility](../versions.md)). Breaking changes are: a stable object, column or parameter removed or
   renamed, a stable column's type or position changed, a table macro
@@ -310,7 +324,8 @@ What nodal-db does with a file whose surface differs from its own:
   inactive entities; revision 10: the membership views, activation and
   the audits built on them (`audit_membership_cycle`,
   `audit_missing_required_value`) read only groups of classes with role
-  `group`), so on an older file such a read returns the older
+  `group`; contract 2, revision 10: links of the `requires` and
+  `excludes` roles), so on an older file such a read returns the older
   answer until the file is refreshed. A file of another contract major is always read
   through this build's objects. Do not `ATTACH` another nodal-db file
   inside such a read: the temporary copies would shadow its views too.

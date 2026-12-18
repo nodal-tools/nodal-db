@@ -318,13 +318,15 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ClassCommand {
-    /// Set a class's role: plain, group or refinement.
+    /// Set a class's role: plain, group, requires or excludes.
     ///
     /// group: a 0-D class whose entities are groups; membership can be
-    /// written only with a group of a group class. refinement: a 2-D class
-    /// whose entities link a coarse entity (element 1) to a fine one
-    /// (element 2). Moving a class that has membership away from group, or
-    /// one that has entities away from refinement, needs
+    /// written only with a group of a group class. requires, excludes: a
+    /// 2-D link class; a link (a, b) reads "a requires b" (b deactivated
+    /// makes a inactive) or "a excludes b" (they should not both be active;
+    /// reported by audit_excludes_violation). A link applies per its own
+    /// activation rows only. Moving a class that has membership away from
+    /// group, or one that has entities away from its link role, needs
     /// --allow-role-mismatch (the data stays and no longer counts). Makes
     /// no commit when nothing changes.
     SetRole {
@@ -332,10 +334,10 @@ enum ClassCommand {
         db: PathBuf,
         /// The class (name; case-insensitive).
         class: String,
-        /// The role: plain, group or refinement.
+        /// The role: plain, group, requires or excludes.
         role: String,
         /// Allow moving a class with membership away from group, or with
-        /// entities away from refinement.
+        /// entities away from requires or excludes.
         #[arg(long)]
         allow_role_mismatch: bool,
         /// Commit author; defaults to the OS username.
@@ -980,7 +982,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
         } => {
             let role = nodal_db_core::types::ClassRole::parse(&role).ok_or_else(|| {
-                anyhow::anyhow!("role must be plain, group or refinement, got {role:?}")
+                anyhow::anyhow!("role must be plain, group, requires or excludes, got {role:?}")
             })?;
             import::require_db(&db)?;
             let user = import::resolve_user_from(user.as_deref())?;

@@ -621,7 +621,8 @@ Every class has a **role**, the `role` column of `entity_class_current`:
 |---|---|---|
 | `plain` (the default) | any | no special role |
 | `group` | 0-D | its entities are groups: membership rows may name only a group of a `group` class |
-| `refinement` | 2-D | its entities are [refinement links](#refinement-links) |
+| `requires` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a requires b" |
+| `excludes` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a excludes b" |
 
 Set the role when the class is created, or change it later:
 
@@ -634,7 +635,7 @@ Set the role when the class is created, or change it later:
         {"op": "set_membership", "group": ("region", "north"),
          "member": ("node", "n1"), "included": True},
     ], user="alice")
-    db.set_class_role("plant_generator", "refinement", user="alice")
+    db.set_class_role("unit_needs_node", "requires", user="alice")
     ```
 
 === "Rust"
@@ -653,7 +654,7 @@ given the role by an earlier `set_class_role` item) can get members in the
 same save. The role is a versioned column of the class row: it follows
 renames and goes with the class when it is deleted. A class's role is
 checked against its shape whenever it is set: `group` needs a 0-D class,
-`refinement` a 2-D one, so no class is both. A template declares a class's
+`requires` and `excludes` a 2-D one. A template declares a class's
 role with `role:` (see below).
 
 #### Groups and group classes
@@ -662,7 +663,10 @@ A group is an entity with members: `membership` rows say that an entity
 is a member of a group, in the base or in one alternative
 (`SetMembership`, Python op `set_membership`). A group's explicit
 deactivation switches its members off too (see
-[Activation](dev/read_surface.md#activation)).
+[Activation](dev/read_surface.md#activation)), except members that are
+[links](#links-requires-and-excludes): a link's activation is its own rows
+only, so switching off a group of links does nothing to them (give the
+links rows in one alternative instead).
 
 Groups live in **group classes**: 0-D classes with role `group`, named for
 their purpose (`region`, `zone`, `portfolio`, or a generic `group`). A
@@ -690,46 +694,142 @@ Rules:
   role change with it) are kept and reported, but they have no effect
   until the class is a group class again.
 - **Templates own the roles of the classes they declare**, as they own
-  `active_by_default`: a template declares `role: group` (or
-  `refinement`), and a class it declares without `role:` is `plain`. A
+  `active_by_default`: a template declares `role: group` (or `requires`,
+  `excludes`), and a class it declares without `role:` is `plain`. A
   changed template's apply sets the role of every class it declares to the
   declared one, so a role you set by hand on a template class is undone
   unless the template declares it too. An apply that would move a class
   with membership away from `group` is refused (the plan lists it as
   blocked): declare `role: group`, or close the membership first; the same
-  holds for moving a class with entities away from `refinement`. A
+  holds for moving a class with entities away from `requires` or
+  `excludes`. A
   template's seed memberships must use groups of classes it declares
   `role: group`. Classes the template does not declare are never touched.
 
 **`allow_role_mismatch`** is the one override for data that does not
 match its class's role: a membership row whose group is not of a group
 class, a group class that leaves `group` while it has membership, and a
-refinement class that leaves `refinement` while it has entities. It is a
+link class that leaves its role (`requires` or `excludes`, also for the
+other one) while it has entities. It is a
 field of `SetMembership` and `SetClassRole` (Python dict key), a keyword of
 `set_class_role`, and `--allow-role-mismatch` on `nodal-db class set-role`.
 Templates have no override.
 
-#### Refinement links
+#### Links: requires and excludes
 
-A refinement link says that two entities are the same real thing at two
-resolutions, for example a power plant of an energy-system model and the
-generator that represents it in a grid model. The link is an ordinary
-entity of a 2-D class whose element 1 is the coarse entity and element 2
-the fine one, and the class has role **`refinement`**. Then an
-explicit deactivation of the coarse entity (its own `entity_alternative`
-row) also switches off the fine one, in every scenario, unless the fine
-entity has its own row: `entity_activation_resolved` reports it as
-`active_source = 'propagated'`, and `realizes_edge` lists the
-(coarse, fine) pairs. The link entity itself is then inactive too (an N-D
-entity with an inactive element; see
-[Activation](dev/read_surface.md#activation)).
+A **link** is an entity of a 2-D class whose role is `requires` or
+`excludes`. Element 1 is **a**, element 2 is **b**:
 
-A class is a refinement class only by its role; its name has no meaning.
-Set it as any role ([Class roles](#class-roles)); a template declares
-`role: refinement`. Moving a refinement class that has entities (links)
-away from `refinement` is refused unless the call sets
-`allow_role_mismatch`; the links then stay as plain 2-D entities and stop
-propagating.
+- **`requires`**: "a requires b". In a scenario where the link applies,
+  an explicit deactivation of b (its own `entity_alternative` row, or a
+  deactivation propagated to b) also switches a off, unless a has its own
+  row (own row wins). `entity_activation_resolved` reports a as
+  `active_source = 'propagated'`. The deactivation goes from b to a only,
+  never the other way. Requires links and group membership form one
+  graph: a group's deactivation reaches its members, a requires link
+  carries it on to whatever requires them, and so on.
+
+    !!! warning "Only an explicit switch-off propagates"
+        `requires` carries a deactivation that someone made: b's own
+        inactive row, or one propagated to b from such a row. It does
+        **not** switch a off when b is inactive for another reason:
+        b inactive by its class default (no row, class not active by
+        default), or b an N-D entity that is off because one of its
+        elements is off (the element rule). A connection between two
+        nodes that goes off with a node does not switch off a line that
+        requires the connection. Nor does it override a's own active row.
+        The advisory view `audit_requires_violation (scenario_id,
+        link_id, entity_id, required_id)` lists every scenario where a
+        requires link applies, a is active and b is inactive for any
+        reason, so a tool or an editor can flag those cases (or switch
+        b's dependants off explicitly).
+- **`excludes`**: "a excludes b": they should not both be active in a
+  scenario where the link applies. Resolution ignores it; the advisory
+  view `audit_excludes_violation` (`scenario_id, link_id, entity_id,
+  excluded_id`) lists every scenario where the link applies and both
+  entities are active. Nothing refuses such data.
+
+**A link applies per its own rows.** A link entity is active ("the link
+applies") by its own `entity_alternative` row in the scenario, or else by
+its class's `active_by_default`, and by nothing else:
+
+- An alternative can switch a link off (or on), so scenarios choose which
+  links hold. A class that is not active by default holds links that apply
+  only where an alternative switches them on.
+- Links are exempt from the element rule: a link stays active while a or b
+  is inactive, so its parameters stay in `resolved_value_rows` (they are
+  left out only when the link itself is switched off). An entity that has
+  a link as an element looks at the link's activation, not at a and b.
+- Links are never switched off by propagation: a group that contains
+  links does not switch them off, nor does a requires link whose a is a
+  link. To switch a set of links together, give them rows in one
+  alternative.
+
+Read the links with the views `requires_edge (link_id, entity_id,
+required_id)` and `excludes_edge (link_id, entity_id, excluded_id)` (every
+current link), and whether a link applies in a scenario from the link
+entity's row in `entity_activation_resolved` / `entity_activation_in`.
+`audit_requires_cycle` lists the entities that require themselves through
+a cycle of requires links (resolution terminates on cycles; links whose a
+is a link are left out, since they never propagate), and
+`audit_requires_violation` the cases the explicit-only rule above does not
+cover. Deleting an entity closes the links it is an element of, as for any
+N-D entity.
+
+A class is a link class only by its role; its name has no meaning. Set it
+as any role ([Class roles](#class-roles)); a template declares `role:
+requires` or `role: excludes`. Moving a class that has links away from its
+role (to any other role, the other link role included) is refused unless
+the call sets `allow_role_mismatch`; the links then stay as entities of the
+new role.
+
+##### Conventions: what links mean
+
+nodal-db implements only the activation logic above. What a link class
+stands for (a representation, finer detail, a mapping between tools, an
+investment option) and what its parameters mean are conventions of the
+tools that read the database. Typical uses:
+
+**A link between two tools' entities.** A database holds both an
+energy-system model's entities (FlexTool connections between nodes) and a
+grid model's (pandapower lines and transformers). A requires class
+`pp_line__connection` (dimensions `pp_line`, `connection`) links each
+pandapower line to the FlexTool connection it belongs to: "pandapower line
+requires FlexTool connection". Switching a connection off in a scenario
+switches off its lines; each tool reads its own classes, and a tool that
+needs the mapping reads `requires_edge` or the link class.
+
+```python
+db.commit_structural([
+    {"op": "create_class", "name": "pp_line__connection",
+     "dims": ["pp_line", "connection"], "role": "requires"},
+    {"op": "create_entity", "class": "pp_line__connection",
+     "elements": ["line_12", "north_south"]},
+], user="alice")
+```
+
+**Either/or representations.** A power plant can be modelled as one unit
+`plant` or as three units `u1`, `u2`, `u3`. An excludes class
+`unit_excludes_plant` holds the links (`u1`, `plant`), (`u2`, `plant`),
+(`u3`, `plant`). Scenarios choose the representation by activation: one
+alternative switches `plant` off, another switches the three units off
+(or their group, a group class `plant_units` whose deactivation reaches
+its members). `audit_excludes_violation` reports a scenario where both
+representations are left on.
+
+**Network reduction.** An aggregate node `A` stands for nodes `N1` and
+`N2`. The links (`A`, `N1`) and (`A`, `N2`) of an excludes class
+`aggregate_excludes_node` record the correspondence and keep the two
+levels apart in any scenario. Shares (how `N1`'s demand or lines map onto
+`A`) are parameters of the link entities; the reducing tool interprets
+them and writes the reduced entities (`A`, its lines and values) itself.
+Because links are exempt from the element rule, the shares stay readable
+while `N1` and `N2` are switched off.
+
+**Generic uses.** A storage requires the node it is connected to
+(`storage__node`, role `requires`): switching the node off switches the
+storage off. Investment option `X` excludes option `Y` (`option__option`,
+role `excludes`): the audit flags scenarios that keep both.
 
 ### Renaming objects and editing descriptions
 

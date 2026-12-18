@@ -17,12 +17,17 @@ such as "unit feeds node" are modelled.
 Entities can also be grouped (membership), and each entity can be
 switched on or off per alternative (activation). Groups are the entities
 of **group classes**, 0-D classes whose `role` is `group` (a class's role
-is `plain`, `group` or `refinement`); membership with a group of another
-class is refused unless the write explicitly allows it. Both are resolved per
-scenario in SQL. An entity without an activation row in the scenario
-follows its class's `active_by_default`; explicitly switching off a group
-switches off its members (unless a member has its own activation row);
-an N-D entity is off when any of its elements is off.
+is `plain`, `group`, `requires` or `excludes`); membership with a group of
+another class is refused unless the write explicitly allows it. Both are
+resolved per scenario in SQL. An entity without an activation row in the
+scenario follows its class's `active_by_default`; explicitly switching off
+a group switches off its members (unless a member has its own activation
+row); an N-D entity is off when any of its elements is off. Links
+(entities of `requires` and `excludes` classes) say that one entity
+requires another (switching the required one off switches the requiring
+one off) or excludes it (an audit reports scenarios where both are on);
+a link applies per its own activation rows, so scenarios choose which
+links hold.
 The table macros `scenario_contents(scenario)` and `scenario_diff(a, b)`
 show the result.
 

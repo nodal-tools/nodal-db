@@ -16,3 +16,8 @@ metadata_asof
 entity_metadata_asof
 parameter_value_metadata_asof
 audit_metadata_reserved_dup
+#
+# Retired with the link roles (0.2.0, read surface 2.10): the refinement
+# role became `requires` with the reverse orientation.
+realizes_edge
+audit_realizes_cycle

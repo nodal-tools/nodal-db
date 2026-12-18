@@ -1362,7 +1362,7 @@ def main():
                  "audit_element_class_mismatch",
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
-                 "audit_requires_cycle", "audit_excludes_violation",
+                 "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
                  "audit_dangling_semantic_ref",
                  "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
@@ -2636,7 +2636,7 @@ def main():
                  "audit_required_class_empty", "audit_axis_integrity",
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
-                 "audit_requires_cycle", "audit_excludes_violation",
+                 "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
                  "audit_dangling_semantic_ref",
                  "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]

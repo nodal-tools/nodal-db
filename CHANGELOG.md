@@ -64,6 +64,26 @@ version.
   differs from the class's role (before, a re-stated class was a NoOp);
   without `role` it stays a NoOp.
 
+### Fixed
+
+- **Scenario resolution no longer computes every scenario to answer for
+  one, nor re-reads every edge per nesting level** (same results; read
+  surface 1.10 with a new hash). `entity_activation_in`,
+  `resolved_value_rows`, `scenario_contents` and `scenario_diff` resolved
+  membership (and `resolved_value_rows` the values) of all scenarios
+  before keeping one; they now filter by the scenario first.
+  `membership_flat` filtered by a constant `scenario_id` computes that one
+  scenario. The group-flattening and deactivation fixpoints read their
+  edges once and iterate over the group-to-group edges only. On a model
+  of 162 000 entities, 133 000 memberships, 51 scenarios and a 100-deep
+  group chain: one scenario's activation 13 s → 0.1 s, the chain
+  scenario's 272 s → 0.2 s, every scenario's 290 s → 6 s,
+  `scenario_contents` 2.8 s → 0.8 s, `membership_flat` of one scenario
+  24 s → 0.4 s, the activation-based audits 260-280 s → 6 s. New internal
+  macros `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`,
+  `scenario_value_candidate_in` and `scenario_value_resolved_in` define
+  the corresponding views (engine rules 13-15).
+
 ### Removed
 
 - The `refinement_classes` core database property (replaced by the

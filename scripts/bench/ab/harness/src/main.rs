@@ -13,6 +13,7 @@
 //! `build_100k`, `build_big`, `build_longbig`, `build_synth <path>
 //! <quick|full>`, `build_synth_axes <path> <quick|full>` (`axes.rs`),
 //! `build_hheavy <path> <quick|full>`, `build_xsrc <path> <quick|full>`,
+//! `build_members <path>` (`members.rs`),
 //! `build_ipc_dense <path> <entities>`. `threads` prints the
 //! DuckDB instance's `threads` and `memory_limit` as sized from the
 //! environment (`threads N`, `memory_limit 8.9 GiB`): the runner's start-up
@@ -92,6 +93,7 @@ mod gate;
 mod import;
 mod longbig;
 mod maint;
+mod members;
 #[cfg(feature = "metadata_channel")]
 mod metadata;
 mod save_path;
@@ -507,6 +509,10 @@ fn main() {
     }
     if mode == "build_longbig" {
         longbig::build(Path::new(&args[2]));
+        return;
+    }
+    if mode == "build_members" {
+        members::build(Path::new(&args[2]));
         return;
     }
     if mode == "build_m1k" {

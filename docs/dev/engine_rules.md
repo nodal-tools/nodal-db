@@ -2,13 +2,15 @@
 
 nodal-db relies on a few DuckDB behaviours that are easy to break by
 accident. When one breaks, nothing raises an error: the file gets bigger,
-a commit gets slower, or a query falls back to a full scan. This page
+a commit gets slower, a query falls back to a full scan, or a read of one
+scenario computes all of them. This page
 lists the rules that keep those failures from happening, why each one
 exists, and the test that guards it.
 
 **Read this before you change** any of:
 
-- the schema DDL (`schema/*.sql`), including indexes and sequences;
+- the schema DDL (`schema/*.sql`), including indexes and sequences, and
+  the scenario-resolution views and macros (§13-§15);
 - SQL statements in the core (`crates/nodal-db-core/src/`), especially
   ones that read or write `value_array` or look up entities by name;
 - how database files are created, rebuilt or compacted, or how
@@ -730,3 +732,100 @@ unlocks it; `Access::Trusted` reads and the next locked call does not),
 attach), and the CLI's `tests/security_cli.rs` (`refresh-views --check`
 on such a file). A DuckDB upgrade that renames a setting fails every
 open loudly.
+
+## 13. A scoped reader takes scoped inputs
+
+**Rule.** A view or macro that answers for one scenario (`*_in(sid)`, a
+by-name macro such as `entity_activation_in`, `resolved_value_rows`,
+`scenario_contents`, `scenario_diff`) builds every input that depends on
+the scenario from a macro that filters by that scenario **before** any
+window or recursion: `scenario_value_candidate_in`,
+`scenario_value_resolved_in`, `membership_resolved_in`,
+`membership_flat_in`, `deact_edge_in`, `entity_activation_own_in`. Never
+join the selected scenario to the output of an all-scenario view
+(`membership_resolved`, `deact_edge`, `scenario_value_resolved`,
+`membership_flat`) inside such a reader. The all-scenario views are
+defined by their macro with `NULL` (`… FROM membership_resolved_in(NULL)`),
+so each rule has one definition.
+
+**Why.** DuckDB 2.0 pushes a constant filter on a window's partition
+column through the window (`membership_resolved WHERE scenario_id = 7`
+reads one scenario), but not a join key or a scalar subquery: a scenario
+joined to the view's output arrives after the window has run for every
+scenario. The activation rule took its edges from `deact_edge` that way,
+so `entity_activation_in` of one scenario resolved the membership of all
+of them: 13.7 s instead of 0.09 s on a 162 000-entity, 51-scenario
+model (`scenario_contents` 2.8 s → 0.8 s, `resolved_value_rows` of one
+scenario resolved every scenario's values the same way). Nothing fails;
+the cost grows with the number of scenarios.
+
+**Guards.**
+[`crates/nodal-db-core/tests/resolution_scaling.rs`](https://github.com/nodal-tools/nodal-db/blob/main/crates/nodal-db-core/tests/resolution_scaling.rs)
+`a_scoped_read_does_not_grow_with_other_scenarios`: the `EXPLAIN
+ANALYZE` work (rows produced, summed over the plan) of every scoped read
+stays within 1.25x after 30 more scenarios are added (an unscoped edge
+set made it ~11x). Results:
+[`resolution_equality.rs`](https://github.com/nodal-tools/nodal-db/blob/main/crates/nodal-db-core/tests/resolution_equality.rs)
+compares every scoped macro and view with the pre-change text, frozen in
+`tests/fixtures/resolution_oracle.sql`, on randomized files. The perf
+gate's `rd_mb_*` metrics measure the reads at model scale.
+
+## 14. A fixpoint reads materialized edges, and only the edges it can follow
+
+**Rule.** In a recursive CTE:
+
+- every CTE the recursive term reads (edges, own rows, activation) is
+  declared `AS MATERIALIZED`;
+- the fixpoint runs over the edges it can follow further, not over all
+  of them: a flattening (`membership_flat_in`, `membership_base_flat`,
+  `scenario_contents`) iterates over the edges into groups (a member that
+  is itself the group of some edge), then adds the direct edges and that
+  closure followed by one last edge; the activation rule
+  (`entity_inactive_in`) propagates over the edges into entities that have
+  edges out and no own row (`_ia_mid`), then takes one last step over all
+  edges. Both give the same pairs as one fixpoint over every edge (each
+  path's intermediate entities have edges out, so every step but the last
+  is a step between them).
+
+**Why.** DuckDB re-runs a recursive CTE's term once per iteration, one
+iteration per nesting level, and with the caching operators off (§5) it
+rebuilds every operator's state each time. A CTE read only in the
+recursive term is inlined into it, so the edge query (a window over
+membership for every scenario) ran on every iteration: a 100-deep group
+chain took 301 s for one scenario's activation. `MATERIALIZED` computes
+it once (0.55 s), but each iteration still hash-builds the whole edge
+set: all-scenario activation took ~25 s and `audit_membership_cycle`
+~22 s, almost all of it rebuilding 6.7 million edges 100 times. With
+the fixpoint over the group-to-group edges, those reads take ~6 s and
+~4 s. `MATERIALIZED` is an optimizer instruction, not a documented
+contract, so the work bound is guarded.
+
+**Guards.** `resolution_scaling.rs`
+`recursive_reads_do_not_grow_with_nesting_depth`: every recursive read,
+of one scenario and of all of them, on files whose group and refinement
+chains are 10 and 120 deep (20 000 other memberships equal), stays within
+2x the shallow work plus 10 rows per pair of the deep chain's own
+closure (an inlined edge CTE or a fixpoint over every edge makes it
+depth x edges, ~12x). The equality test above, and the perf gate's
+`rd_mb_act_chain`, `rd_mb_act_all`.
+
+## 15. An all-scenario recursive view is computed per scenario
+
+**Rule.** A view that flattens or propagates over scenarios and that
+readers filter by `scenario_id` is a `LATERAL` over the current scenarios
+calling its scoped macro (`entity_activation_resolved`,
+`membership_flat`), so a constant `scenario_id` filter reaches the
+recursion.
+
+**Why.** A filter on a recursive CTE's output is not pushed into the
+recursion: `membership_flat WHERE scenario_id = 7` flattened every
+scenario (~24 s on the model of §13) before the filter dropped all but
+one. Through the `LATERAL`, DuckDB filters the scenario scan first and
+computes that one scenario (0.5 s). Unfiltered, the `LATERAL` is
+decorrelated into one computation over all scenarios, at the cost of the
+plain view.
+
+**Guards.** `resolution_scaling.rs` (`membership_flat` and
+`entity_activation_resolved` filtered by a constant `scenario_id` are
+among the scoped reads of §13's guard), `resolution_equality.rs`, and the
+perf gate's `rd_mb_flat_one`.

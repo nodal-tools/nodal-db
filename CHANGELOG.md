@@ -76,10 +76,12 @@ version.
   scenario. The group-flattening and deactivation fixpoints read their
   edges once and iterate over the group-to-group edges only. On a model
   of 162 000 entities, 133 000 memberships, 51 scenarios and a 100-deep
-  group chain: one scenario's activation 13 s → 0.1 s, the chain
-  scenario's 272 s → 0.2 s, every scenario's 290 s → 6 s,
-  `scenario_contents` 2.8 s → 0.8 s, `membership_flat` of one scenario
-  24 s → 0.4 s, the activation-based audits 260-280 s → 6 s. New internal
+  group chain (medians of 5 interleaved runs on a loaded host): one
+  scenario's activation 12.4 s → 0.07 s, the chain scenario's 278 s →
+  0.2 s, every scenario's 271 s → 5 s, `scenario_contents` 3.6 s → 0.3 s,
+  `scenario_diff` 78 s → 0.3 s, `membership_flat` of one scenario 20 s →
+  0.15 s, the activation-based completeness audits 270-290 s → 5 s,
+  `audit_membership_cycle` 24 s → 4 s. New internal
   macros `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`,
   `scenario_value_candidate_in` and `scenario_value_resolved_in` define
   the corresponding views (engine rules 13-15).

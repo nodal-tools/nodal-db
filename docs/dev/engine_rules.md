@@ -754,8 +754,8 @@ reads one scenario), but not a join key or a scalar subquery: a scenario
 joined to the view's output arrives after the window has run for every
 scenario. The activation rule took its edges from `deact_edge` that way,
 so `entity_activation_in` of one scenario resolved the membership of all
-of them: 13.7 s instead of 0.09 s on a 162 000-entity, 51-scenario
-model (`scenario_contents` 2.8 s → 0.8 s, `resolved_value_rows` of one
+of them: 12.4 s instead of 0.07 s on a 162 000-entity, 51-scenario
+model (`scenario_contents` 3.6 s → 0.3 s; `resolved_value_rows` of one
 scenario resolved every scenario's values the same way). Nothing fails;
 the cost grows with the number of scenarios.
 
@@ -792,12 +792,13 @@ iteration per nesting level, and with the caching operators off (§5) it
 rebuilds every operator's state each time. A CTE read only in the
 recursive term is inlined into it, so the edge query (a window over
 membership for every scenario) ran on every iteration: a 100-deep group
-chain took 301 s for one scenario's activation. `MATERIALIZED` computes
-it once (0.55 s), but each iteration still hash-builds the whole edge
+chain took 278 s for one scenario's activation. `MATERIALIZED` computes
+it once (~0.6 s), but each iteration still hash-builds the whole edge
 set: all-scenario activation took ~25 s and `audit_membership_cycle`
 ~22 s, almost all of it rebuilding 6.7 million edges 100 times. With
-the fixpoint over the group-to-group edges, those reads take ~6 s and
-~4 s. `MATERIALIZED` is an optimizer instruction, not a documented
+the fixpoint over the group-to-group edges, the chain scenario takes
+0.2 s and those two reads ~5 s and ~4 s (271 s and 24 s before the
+fix). `MATERIALIZED` is an optimizer instruction, not a documented
 contract, so the work bound is guarded.
 
 **Guards.** `resolution_scaling.rs`
@@ -819,9 +820,9 @@ recursion.
 
 **Why.** A filter on a recursive CTE's output is not pushed into the
 recursion: `membership_flat WHERE scenario_id = 7` flattened every
-scenario (~24 s on the model of §13) before the filter dropped all but
+scenario (20 s on the model of §13) before the filter dropped all but
 one. Through the `LATERAL`, DuckDB filters the scenario scan first and
-computes that one scenario (0.5 s). Unfiltered, the `LATERAL` is
+computes that one scenario (0.15 s). Unfiltered, the `LATERAL` is
 decorrelated into one computation over all scenarios, at the cost of the
 plain view.
 

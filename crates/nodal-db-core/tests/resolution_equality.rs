@@ -11,16 +11,18 @@
 //! pre-change text frozen in `tests/fixtures/resolution_oracle.sql`
 //! (installed as `*_old` temp objects), on randomized files:
 //!
-//! - nested groups of two group classes, membership whose group is of a
-//!   plain class (ignored by resolution), closed-out group entities;
+//! - nested groups of three group classes (one of them 2-D), membership
+//!   whose group is of a plain class (ignored by resolution), closed-out
+//!   group entities;
 //! - cycles (self-membership, two-cycles, a cycle closed in one
 //!   alternative only), deep chains;
 //! - base rows included and excluded, alternative excludes and
 //!   re-includes, alternative-only memberships, closed-out rows and a
 //!   closed-out alternative and scenario;
 //! - own activation rows active and inactive (seeds and barriers), classes
-//!   inactive by default, refinement chains and cycles (unit and node
-//!   refinements, so propagation mixes membership and refinement edges),
+//!   inactive by default, refinement chains and cycles (unit, node,
+//!   group -> group and node -> group refinements, so propagation mixes
+//!   membership and refinement edges, also between two membership steps),
 //!   2-D and nested 3-D entities (the element rule);
 //! - values (scalar, some cleared; written through the core), required
 //!   parameters and classes (the completeness audits).
@@ -33,13 +35,16 @@
 //! by each id (plus NULL and an unknown id), every by-name macro by each
 //! name (another case, plus an unknown name) and both `include_inactive`
 //! modes, `scenario_diff` of each name against
-//! itself and the next one, and the four audits
-//! that read the activation and membership views. Rows are compared as
+//! itself and the next one, the four audits that read the activation and
+//! membership views, and correlated (LATERAL) calls of the scoped and
+//! by-name macros. Five hand-written adversarial fixtures (below) run in
+//! the quick tier too, on the core's connection and on a plain DuckDB
+//! connection with caching operators on. Rows are compared as
 //! multisets (`EXCEPT ALL` both ways, plus the counts; no floats are
 //! compared other than the values `resolved_value_rows` passes through,
 //! which are written once and never computed); column names and types too.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,6 +97,9 @@ const UNIT_NODE: i64 = 6;
 const REF_NODE: i64 = 7;
 const REF_UNIT: i64 = 8;
 const TRIP: i64 = 9;
+const REF_GG: i64 = 10;
+const REF_NG: i64 = 11;
+const NGRP: i64 = 12;
 
 #[derive(Clone, Copy)]
 struct Ent {
@@ -131,6 +139,9 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         (REF_NODE, "refines", true, "refinement", false),
         (REF_UNIT, "refines_unit", true, "refinement", false),
         (TRIP, "trip", r.chance(80), "plain", false),
+        (REF_GG, "refines_grp", true, "refinement", false),
+        (REF_NG, "refines_node_grp", true, "refinement", false),
+        (NGRP, "ngrp", r.chance(80), "group", false),
     ];
     for (id, name, abd, role, req) in classes {
         writeln!(
@@ -143,7 +154,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
     sql.push_str(
         "INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit) VALUES \
          (6, 1, 2, 2), (6, 2, 1, 2), (7, 1, 1, 2), (7, 2, 1, 2), (8, 1, 2, 2), (8, 2, 2, 2), \
-         (9, 1, 6, 2), (9, 2, 1, 2), (9, 3, 3, 2);\n",
+         (9, 1, 6, 2), (9, 2, 1, 2), (9, 3, 3, 2), (10, 1, 3, 2), (10, 2, 3, 2), \
+         (11, 1, 1, 2), (11, 2, 3, 2), (12, 1, 2, 2), (12, 2, 1, 2);\n",
     );
 
     // 0-D entities
@@ -205,6 +217,26 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         let e = vec![r.pick(&units), r.pick(&units)];
         if seen.insert((REF_UNIT, e.clone())) {
             nd.push((REF_UNIT, e));
+        }
+    }
+    // refinement between groups (group -> refines -> group: a step of the
+    // propagation between two membership steps) and node -> group; and
+    // groups of an N-D group class
+    let grps0 = of(&ents, GRP);
+    for _ in 0..(grps0.len() / 3 + 1) {
+        let e = vec![r.pick(&grps0), r.pick(&grps0)];
+        if seen.insert((REF_GG, e.clone())) {
+            nd.push((REF_GG, e));
+        }
+        let e = vec![r.pick(&nodes), r.pick(&grps0)];
+        if seen.insert((REF_NG, e.clone())) {
+            nd.push((REF_NG, e));
+        }
+    }
+    for _ in 0..(1 + r.below(3)) {
+        let e = vec![r.pick(&units), r.pick(&nodes)];
+        if seen.insert((NGRP, e.clone())) {
+            nd.push((NGRP, e));
         }
     }
     let mut un_ids = Vec::new();
@@ -318,7 +350,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
     // membership: (group, member, alternative) current-unique
     let groups: Vec<i64> = ents
         .iter()
-        .filter(|e| matches!(e.class, GRP | GRP2 | TAG))
+        .filter(|e| matches!(e.class, GRP | GRP2 | TAG | NGRP))
         .map(|e| e.id)
         .collect();
     let all: Vec<i64> = ents.iter().map(|e| e.id).collect();
@@ -567,12 +599,9 @@ fn columns(conn: &Connection, q: &str) -> Vec<(String, String)> {
 }
 
 /// `new` and `old` return the same multiset of rows with the same columns.
-fn same(conn: &Connection, seed: u64, new: &str, old: &str) -> i64 {
+fn same(conn: &Connection, label: &str, new: &str, old: &str) -> i64 {
     let (cn, co) = (columns(conn, new), columns(conn, old));
-    assert_eq!(
-        cn, co,
-        "seed {seed}: columns differ\n new: {new}\n old: {old}"
-    );
+    assert_eq!(cn, co, "{label}: columns differ\n new: {new}\n old: {old}");
     let (n, o, d): (i64, i64, i64) = conn
         .query_row(
             &format!(
@@ -584,10 +613,10 @@ fn same(conn: &Connection, seed: u64, new: &str, old: &str) -> i64 {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .unwrap_or_else(|e| panic!("seed {seed}: {new}: {e}"));
+        .unwrap_or_else(|e| panic!("{label}: {new}: {e}"));
     assert!(
         n == o && d == 0,
-        "seed {seed}: rows differ ({n} new, {o} old, {d} in the symmetric difference)\n new: {new}\n old: {old}"
+        "{label}: rows differ ({n} new, {o} old, {d} in the symmetric difference)\n new: {new}\n old: {old}"
     );
     n
 }
@@ -606,8 +635,14 @@ const SCOPED_VIEWS: [(&str, &str); 5] = [
 
 fn check_seed(dir: &Path, seed: u64) -> i64 {
     let (_db, conn) = fixture(dir, seed);
+    check_conn(&conn, &format!("seed {seed}"))
+}
+
+/// Every comparison of the new objects with their frozen `*_old` twins on
+/// one connection (the oracle installed); returns the rows compared.
+fn check_conn(conn: &Connection, label: &str) -> i64 {
     let mut rows = 0;
-    let mut eq = |new: String, old: String| rows += same(&conn, seed, &new, &old);
+    let mut eq = |new: String, old: String| rows += same(conn, label, &new, &old);
     let q = |s: &str| format!("SELECT * FROM {s}");
 
     for v in [
@@ -673,7 +708,16 @@ fn check_seed(dir: &Path, seed: u64) -> i64 {
             format!("SELECT * FROM {m}_old(NULL)"),
         );
     }
-    let mut names: Vec<String> = ids.iter().map(|i| format!("scen{i}")).collect();
+    // by name, in another case than stored, plus an unknown name
+    let mut names: Vec<String> = {
+        let mut st = conn
+            .prepare("SELECT upper(name) FROM scenario ORDER BY id")
+            .unwrap();
+        st.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
     names.push("nope".into());
     for (i, n) in names.iter().enumerate() {
         eq(
@@ -707,6 +751,34 @@ fn check_seed(dir: &Path, seed: u64) -> i64 {
         "SELECT s.id AS sid, f.* FROM scenario s, LATERAL membership_flat_in(s.id) f".into(),
         "SELECT s.id AS sid, f.* FROM scenario s JOIN membership_flat_old f ON f.scenario_id = s.id".into(),
     );
+    for m in ["scenario_contents", "resolved_value_rows"] {
+        for inc in ["FALSE", "TRUE"] {
+            eq(
+                format!(
+                    "SELECT s.id AS sid, a.* FROM scenario s, \
+                     LATERAL {m}(s.name, include_inactive := {inc}) a"
+                ),
+                format!(
+                    "SELECT s.id AS sid, a.* FROM scenario s, \
+                     LATERAL {m}_old(s.name, include_inactive := {inc}) a"
+                ),
+            );
+        }
+    }
+    eq(
+        format!(
+            "SELECT s.id AS sid, a.* FROM scenario s, LATERAL scenario_diff(s.name, '{}') a",
+            names[0]
+        ),
+        format!(
+            "SELECT s.id AS sid, a.* FROM scenario s, LATERAL scenario_diff_old(s.name, '{}') a",
+            names[0]
+        ),
+    );
+    eq(
+        "SELECT s.id AS sid, a.* FROM scenario s, LATERAL entity_inactive_in(s.id) a".into(),
+        "SELECT s.id AS sid, a.* FROM scenario s, LATERAL entity_inactive_in_old(s.id) a".into(),
+    );
     rows
 }
 
@@ -718,6 +790,423 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
     }
     // non-vacuity: the fixtures resolve to something
     assert!(rows > 1000, "seeds {seeds:?}: only {rows} rows compared");
+}
+
+// --- hand-written adversarial fixtures -----------------------------------------
+//
+// The shapes of the review of this change (specs/membership_resolution_perf_
+// REVIEW.md, "Verified OK (a)"), fixed rather than random: own-row barriers
+// on intermediate groups with a bypass path, group -> refines -> group and
+// node -> refines -> group steps, group cycles, default-inactive intermediate
+// groups, an own row in a closed alternative, alternative-only memberships
+// excluded and re-included by rank, a cycle closed in one alternative only,
+// zero-alternative and dead-alternative scenarios, 2-D group classes whose
+// groups are members too, 3-D entities with a group element, a 40-deep chain
+// with barriers, closed group entities, classes and members, and
+// role-mismatch groups. Each is compared on the core's connection (caching
+// operators off) and on a plain DuckDB connection (caching operators on, as
+// a user's own reader runs).
+
+/// A fixture built by name: classes, entities, alternatives, scenarios,
+/// membership and own activation rows as raw SQL (commit 2 creates, commit
+/// 3 closes), plus node values written through the core.
+struct Adv {
+    name: &'static str,
+    sql: String,
+    cls: HashMap<&'static str, i64>,
+    ent: HashMap<&'static str, i64>,
+    alts: HashMap<&'static str, i64>,
+    n_scen: i64,
+    values: Vec<Val>,
+}
+
+impl Adv {
+    fn new(name: &'static str) -> Self {
+        Adv {
+            name,
+            sql: "INSERT INTO commit (user, message) VALUES ('t', 'data'), ('t', 'close');\n"
+                .into(),
+            cls: HashMap::new(),
+            ent: HashMap::new(),
+            alts: HashMap::new(),
+            n_scen: 0,
+            values: vec![],
+        }
+    }
+    fn class(&mut self, name: &'static str, role: &str, abd: bool, dims: &[&str], cl: bool) {
+        let id = self.cls.len() as i64 + 1;
+        self.cls.insert(name, id);
+        writeln!(
+            self.sql,
+            "INSERT INTO entity_class (id, name, active_by_default, role, valid_from_commit, valid_to_commit) \
+             VALUES ({id}, '{name}', {abd}, '{role}', 2, {});",
+            closed(cl)
+        )
+        .unwrap();
+        for (p, d) in dims.iter().enumerate() {
+            writeln!(
+                self.sql,
+                "INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit) \
+                 VALUES ({id}, {}, {}, 2);",
+                p + 1,
+                self.cls[d]
+            )
+            .unwrap();
+        }
+    }
+    fn plain(&mut self, name: &'static str) {
+        self.class(name, "plain", true, &[], false);
+    }
+    fn entity(&mut self, name: &'static str, class: &str, elems: &[&str], cl: bool) {
+        let id = self.ent.len() as i64 + 1;
+        self.ent.insert(name, id);
+        writeln!(
+            self.sql,
+            "INSERT INTO entity (id, entity_class_id, name, valid_from_commit, valid_to_commit) \
+             VALUES ({id}, {}, '{name}', 2, {});",
+            self.cls[class],
+            closed(cl)
+        )
+        .unwrap();
+        for (p, el) in elems.iter().enumerate() {
+            writeln!(
+                self.sql,
+                "INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+                 VALUES ({id}, {}, {}, 2);",
+                p + 1,
+                self.ent[el]
+            )
+            .unwrap();
+        }
+    }
+    fn e(&mut self, name: &'static str, class: &str) {
+        self.entity(name, class, &[], false);
+    }
+    fn alt(&mut self, name: &'static str, cl: bool) {
+        let id = self.alts.len() as i64 + 1;
+        self.alts.insert(name, id);
+        writeln!(
+            self.sql,
+            "INSERT INTO alternative (id, name, valid_from_commit, valid_to_commit) \
+             VALUES ({id}, '{name}', 2, {});",
+            closed(cl)
+        )
+        .unwrap();
+    }
+    fn scen(&mut self, name: &str, alts: &[&str], cl: bool) {
+        self.n_scen += 1;
+        let id = self.n_scen;
+        writeln!(
+            self.sql,
+            "INSERT INTO scenario (id, name, valid_from_commit, valid_to_commit) \
+             VALUES ({id}, '{name}', 2, {});",
+            closed(cl)
+        )
+        .unwrap();
+        for (r, a) in alts.iter().enumerate() {
+            writeln!(
+                self.sql,
+                "INSERT INTO scenario_alternative (scenario_id, alternative_id, rank, valid_from_commit) \
+                 VALUES ({id}, {}, {}, 2);",
+                self.alts[a],
+                r + 1
+            )
+            .unwrap();
+        }
+    }
+    /// A membership row: `alt` None = base; `cl` = closed out.
+    fn mem(&mut self, g: &str, m: &str, alt: Option<&str>, inc: bool, cl: bool) {
+        writeln!(
+            self.sql,
+            "INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, \
+             valid_from_commit, valid_to_commit) VALUES ({}, {}, {}, {inc}, 2, {});",
+            self.ent[g],
+            self.ent[m],
+            alt.map_or("NULL".to_string(), |a| self.alts[a].to_string()),
+            closed(cl)
+        )
+        .unwrap();
+    }
+    fn m(&mut self, g: &str, m: &str) {
+        self.mem(g, m, None, true, false);
+    }
+    fn act(&mut self, e: &str, alt: &str, active: bool) {
+        writeln!(
+            self.sql,
+            "INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit) \
+             VALUES ({}, {}, {active}, 2);",
+            self.ent[e],
+            self.alts[alt]
+        )
+        .unwrap();
+    }
+    /// A value of parameter `p` of class `node` (declared by `node_param`).
+    fn val(&mut self, e: &str, alt: &str, v: f64) {
+        self.values
+            .push(("node", "p", alt.to_string(), e.to_string(), Some(v)));
+    }
+    fn node_param(&mut self) {
+        writeln!(
+            self.sql,
+            "INSERT INTO parameter_definition (entity_class_id, name, valid_from_commit) \
+             VALUES ({}, 'p', 2);",
+            self.cls["node"]
+        )
+        .unwrap();
+    }
+}
+
+fn adversarial() -> Vec<Adv> {
+    let mut out = Vec::new();
+
+    // barriers, refinement between groups, cycles, default-inactive
+    // intermediates, rank overrides, zero-alternative and dead scenarios
+    let mut f = Adv::new("barriers");
+    f.plain("node");
+    f.class("grp", "group", true, &[], false);
+    f.class("grp2", "group", false, &[], false);
+    f.class("ref_gg", "refinement", true, &["grp", "grp"], false);
+    f.class("ref_ng", "refinement", true, &["node", "grp"], false);
+    f.class("ref_nn", "refinement", true, &["node", "node"], false);
+    f.node_param();
+    for a in ["Base", "A", "B", "C", "Z"] {
+        f.alt(a, false);
+    }
+    f.alt("Dead", true);
+    for g in ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "GE", "GX"] {
+        f.e(g, "grp");
+    }
+    f.e("H1", "grp2");
+    f.e("H2", "grp2");
+    for n in ["n1", "n2", "n3", "n4", "n5", "n6", "lonely"] {
+        f.e(n, "node");
+    }
+    f.m("G0", "G1");
+    f.m("G1", "G2");
+    f.m("G2", "n1");
+    f.m("G2", "G3");
+    f.m("G3", "n2");
+    f.m("G0", "n1"); // a bypass around the barrier G2
+    f.m("G1", "G4");
+    f.m("G4", "n3");
+    f.entity("r1", "ref_gg", &["G4", "G5"], false); // group -> refines -> group
+    f.m("G5", "n4");
+    f.entity("r2", "ref_ng", &["n3", "G6"], false); // member node -> refines -> group
+    f.m("G6", "n5");
+    f.entity("r3", "ref_nn", &["n5", "n6"], false);
+    f.m("G6", "G7");
+    f.m("G7", "G6"); // a group cycle
+    f.m("G7", "n6");
+    f.m("H1", "H2");
+    f.m("H2", "n2");
+    f.m("G0", "H1"); // default-inactive intermediates
+    f.act("G0", "A", false);
+    f.act("G2", "A", true); // own active inside a deactivated parent
+    f.act("G4", "B", true);
+    f.act("G4", "C", false);
+    f.act("G5", "B", true);
+    f.act("n5", "A", true);
+    f.act("G2", "Dead", false); // an own row in a closed alternative
+    f.act("H2", "A", true);
+    f.mem("GX", "n1", Some("A"), true, false); // alternative-only, ranked
+    f.mem("GX", "n1", Some("B"), false, false);
+    f.mem("GX", "n1", Some("C"), true, false);
+    f.mem("G1", "G2", Some("B"), false, false);
+    f.mem("G3", "G0", Some("C"), true, false); // a cycle closed in C only
+    f.mem("GE", "GE", Some("Z"), false, false);
+    for (n, a, v) in [
+        ("n1", "Base", 1.5),
+        ("n2", "A", 2.5),
+        ("n4", "B", 3.5),
+        ("n6", "Base", 4.5),
+    ] {
+        f.val(n, a, v);
+    }
+    f.scen("S1", &["Base", "A"], false);
+    f.scen("S2", &["Base", "A", "B"], false);
+    f.scen("S3", &["Base", "B", "A", "C"], false);
+    f.scen("S4", &[], false); // zero alternatives
+    f.scen("S5", &["Base", "C", "B", "A"], false);
+    f.scen("S6", &["Base", "A"], true);
+    f.scen("S7", &["Z", "Dead"], false);
+    out.push(f);
+
+    // the element rule, 2-D group classes whose groups are members, 3-D
+    // entities with a group element
+    let mut f = Adv::new("elements");
+    f.plain("node");
+    f.plain("unit");
+    f.class("grp", "group", true, &[], false);
+    f.class("un", "plain", true, &["unit", "node"], false);
+    f.class("ngrp", "group", true, &["unit", "node"], false);
+    f.class("trip", "plain", true, &["un", "node", "grp"], false);
+    f.class("ref_uu", "refinement", true, &["unit", "unit"], false);
+    f.node_param();
+    for a in ["Base", "A", "B"] {
+        f.alt(a, false);
+    }
+    for (n, c) in [
+        ("u1", "unit"),
+        ("u2", "unit"),
+        ("u3", "unit"),
+        ("n1", "node"),
+        ("n2", "node"),
+        ("G", "grp"),
+        ("K", "grp"),
+    ] {
+        f.e(n, c);
+    }
+    f.entity("un1", "un", &["u1", "n1"], false);
+    f.entity("un2", "un", &["u2", "n2"], false);
+    f.entity("ng1", "ngrp", &["u1", "n2"], false);
+    f.entity("ng2", "ngrp", &["u3", "n1"], false);
+    f.entity("t1", "trip", &["un1", "n2", "G"], false);
+    f.entity("t2", "trip", &["un2", "n1", "K"], false);
+    f.entity("rr", "ref_uu", &["u2", "u3"], false);
+    f.m("G", "u1");
+    f.m("ng1", "un2");
+    f.m("ng1", "ng2");
+    f.m("ng2", "u2");
+    f.m("K", "ng1");
+    f.m("ng2", "K"); // a cycle through a 2-D group
+    f.act("G", "A", false);
+    f.act("un1", "A", true);
+    f.act("ng1", "B", true);
+    f.act("K", "B", false);
+    f.act("t1", "A", true);
+    f.act("u2", "B", true);
+    f.val("n1", "Base", 1.0);
+    f.val("n2", "A", 2.0);
+    f.scen("S1", &["Base", "A"], false);
+    f.scen("S2", &["Base", "B"], false);
+    f.scen("S3", &["A", "B"], false);
+    f.scen("S4", &["B", "A"], false);
+    out.push(f);
+
+    // no edges at all; a zero-alternative scenario
+    let mut f = Adv::new("empty");
+    f.plain("node");
+    f.class("grp", "group", false, &[], false);
+    f.alt("Base", false);
+    f.e("a", "node");
+    f.e("g", "grp");
+    f.act("a", "Base", false);
+    f.scen("S1", &[], false);
+    f.scen("S2", &["Base"], false);
+    out.push(f);
+
+    // a 40-deep chain with barriers, an alternative-only cycle, an excluded
+    // link, a leaf that is a group in one scenario only
+    let mut f = Adv::new("chain");
+    f.plain("node");
+    f.class("grp", "group", true, &[], false);
+    for a in ["Base", "A", "B"] {
+        f.alt(a, false);
+    }
+    const C: [&str; 40] = [
+        "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "C13",
+        "C14", "C15", "C16", "C17", "C18", "C19", "C20", "C21", "C22", "C23", "C24", "C25", "C26",
+        "C27", "C28", "C29", "C30", "C31", "C32", "C33", "C34", "C35", "C36", "C37", "C38", "C39",
+    ];
+    const N: [&str; 40] = [
+        "n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13",
+        "n14", "n15", "n16", "n17", "n18", "n19", "n20", "n21", "n22", "n23", "n24", "n25", "n26",
+        "n27", "n28", "n29", "n30", "n31", "n32", "n33", "n34", "n35", "n36", "n37", "n38", "n39",
+    ];
+    for c in C {
+        f.e(c, "grp");
+    }
+    for n in N {
+        f.e(n, "node");
+    }
+    for i in 0..39 {
+        f.m(C[i], C[i + 1]);
+    }
+    for i in 0..40 {
+        f.m(C[i], N[i]);
+    }
+    f.mem("C39", "C0", Some("A"), true, false);
+    f.mem("C20", "C21", Some("B"), false, false);
+    f.e("L", "grp");
+    f.m("C39", "L");
+    f.mem("L", "n0", Some("B"), true, false);
+    f.act("C0", "A", false);
+    f.act("C10", "B", true);
+    f.act("C30", "A", true);
+    f.act("C30", "B", false);
+    f.scen("S1", &["Base", "A"], false);
+    f.scen("S2", &["Base", "A", "B"], false);
+    f.scen("S3", &["Base", "B"], false);
+    out.push(f);
+
+    // closed group entity mid-chain, closed group class, role mismatch,
+    // closed member, a closed edge re-added in an alternative
+    let mut f = Adv::new("closed");
+    f.plain("node");
+    f.class("grp", "group", true, &[], false);
+    f.plain("tag");
+    f.class("oldg", "group", true, &[], true);
+    f.alt("Base", false);
+    f.alt("A", false);
+    f.e("G1", "grp");
+    f.entity("G2", "grp", &[], true);
+    f.e("G3", "grp");
+    f.e("T", "tag");
+    f.e("O", "oldg");
+    f.e("n1", "node");
+    f.e("n2", "node");
+    f.entity("n3", "node", &[], true);
+    f.m("G1", "G2");
+    f.m("G2", "G3");
+    f.m("G3", "n1");
+    f.m("T", "n2");
+    f.m("G1", "T");
+    f.m("O", "n1");
+    f.m("G1", "O");
+    f.m("G3", "n3");
+    f.mem("G1", "G3", None, true, true);
+    f.mem("G1", "G3", Some("A"), true, false);
+    f.act("G1", "A", false);
+    f.act("G2", "Base", false);
+    f.act("T", "Base", false);
+    f.scen("S1", &["Base"], false);
+    f.scen("S2", &["Base", "A"], false);
+    out.push(f);
+    out
+}
+
+#[test]
+fn resolution_matches_the_frozen_text_on_adversarial_fixtures() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rows = 0;
+    for f in adversarial() {
+        let db = dir.path().join(format!("adv_{}.duckdb", f.name));
+        init_schema_with_default(&db, None).unwrap();
+        open(&db)
+            .execute_batch(&format!("BEGIN; {} COMMIT;", f.sql))
+            .unwrap_or_else(|e| panic!("{}: fixture SQL failed: {e}", f.name));
+        if !f.values.is_empty() {
+            write_values(&db, &f.values);
+        }
+        // the core's connection: caching operators off (engine_rules §5)
+        let conn = open(&db);
+        conn.execute_batch(ORACLE).unwrap();
+        rows += check_conn(&conn, &format!("{} (core connection)", f.name));
+        drop(conn);
+        // a user's own DuckDB connection: caching operators on
+        let plain = Connection::open(&db).unwrap();
+        let caching: String = plain
+            .query_row(
+                "SELECT current_setting('debug_enable_caching_operators')::VARCHAR",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(caching, "true", "the plain connection's caching operators");
+        plain.execute_batch(ORACLE).unwrap();
+        rows += check_conn(&plain, &format!("{} (plain connection)", f.name));
+    }
+    assert!(rows > 5000, "only {rows} rows compared");
 }
 
 // Quick tier: 12 seeds (both sizes, with and without a deep chain: a chain

@@ -64,6 +64,15 @@ version.
   differs from the class's role (before, a re-stated class was a NoOp);
   without `role` it stays a NoOp.
 
+### Removed
+
+- The `refinement_classes` core database property (replaced by the
+  `refinement` role); `realizes_edge` reads the role. `refinement_classes`
+  is no longer a reserved key.
+- `verbs::set_class_refinement` / Python `db.set_class_refinement`
+  (replaced by `set_class_role`) and the constant
+  `verbs::REFINEMENT_CLASSES_KEY`.
+
 ### Fixed
 
 - **Scenario resolution no longer computes every scenario to answer for
@@ -75,8 +84,8 @@ version.
   `membership_flat` filtered by a constant `scenario_id` computes that one
   scenario. The group-flattening and deactivation fixpoints read their
   edges once and iterate over the group-to-group edges only. On a model
-  of 162 000 entities, 133 000 memberships, 51 scenarios and a 100-deep
-  group chain (medians of 5 interleaved runs on a loaded host): one
+  of 162 000 entities, 133 000 (group, member) pairs, 51 scenarios and a
+  100-deep group chain (medians of 5 interleaved runs on a loaded host): one
   scenario's activation 12.4 s → 0.07 s, the chain scenario's 278 s →
   0.2 s, every scenario's 271 s → 5 s, `scenario_contents` 3.6 s → 0.3 s,
   `scenario_diff` 78 s → 0.3 s, `membership_flat` of one scenario 20 s →
@@ -85,15 +94,6 @@ version.
   macros `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`,
   `scenario_value_candidate_in` and `scenario_value_resolved_in` define
   the corresponding views (engine rules 13-15).
-
-### Removed
-
-- The `refinement_classes` core database property (replaced by the
-  `refinement` role); `realizes_edge` reads the role. `refinement_classes`
-  is no longer a reserved key.
-- `verbs::set_class_refinement` / Python `db.set_class_refinement`
-  (replaced by `set_class_role`) and the constant
-  `verbs::REFINEMENT_CLASSES_KEY`.
 
 ## [0.1.0] - 2026-12-09
 

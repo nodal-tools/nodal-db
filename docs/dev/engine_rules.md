@@ -754,8 +754,9 @@ reads one scenario), but not a join key or a scalar subquery: a scenario
 joined to the view's output arrives after the window has run for every
 scenario. The activation rule took its edges from `deact_edge` that way,
 so `entity_activation_in` of one scenario resolved the membership of all
-of them: 12.4 s instead of 0.07 s on a 162 000-entity, 51-scenario
-model (`scenario_contents` 3.6 s → 0.3 s; `resolved_value_rows` of one
+of them: 12.4 s instead of 0.07 s (interleaved medians) on a model of
+162 000 entities, 133 000 (group, member) pairs and 51 scenarios
+(`scenario_contents` 3.6 s → 0.3 s; `resolved_value_rows` of one
 scenario resolved every scenario's values the same way). Nothing fails;
 the cost grows with the number of scenarios.
 
@@ -764,7 +765,7 @@ the cost grows with the number of scenarios.
 `a_scoped_read_does_not_grow_with_other_scenarios`: the `EXPLAIN
 ANALYZE` work (rows produced, summed over the plan) of every scoped read
 stays within 1.25x after 30 more scenarios are added (an unscoped edge
-set made it ~11x). Results:
+set made it 4-7x). Results:
 [`resolution_equality.rs`](https://github.com/nodal-tools/nodal-db/blob/main/crates/nodal-db-core/tests/resolution_equality.rs)
 compares every scoped macro and view with the pre-change text, frozen in
 `tests/fixtures/resolution_oracle.sql`, on randomized files. The perf
@@ -806,9 +807,10 @@ contract, so the work bound is guarded.
 of one scenario and of all of them, on files whose group and refinement
 chains are 10 and 120 deep (20 000 other memberships equal), stays within
 2x the shallow work plus 10 rows per pair of the deep chain's own
-closure (an inlined edge CTE or a fixpoint over every edge makes it
-depth x edges, ~12x). The equality test above, and the perf gate's
-`rd_mb_act_chain`, `rd_mb_act_all`.
+closure (reintroducing either bug makes it several-fold: ~5x for a
+fixpoint over every edge, up to ~9x for inlined edge CTEs). The
+equality test above, and the perf gate's `rd_mb_act_chain`,
+`rd_mb_act_all`.
 
 ## 15. An all-scenario recursive view is computed per scenario
 

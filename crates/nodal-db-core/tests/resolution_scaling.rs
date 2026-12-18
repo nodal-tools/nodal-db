@@ -10,16 +10,20 @@
 //!    views filtered by a constant `scenario_id`) does about the same work
 //!    after 30 more scenarios are added. The bug this guards: edges taken
 //!    from an unscoped view (`deact_edge`, `membership_resolved`) resolved
-//!    membership for every scenario, ~11x the work here (13.7 s instead of
-//!    0.09 s for one scenario of a 162k-entity, 51-scenario model).
+//!    membership for every scenario, 4-7x the work here (12.4 s instead
+//!    of 0.07 s for `entity_activation_in` of one scenario on a model of
+//!    162 000 entities, 133 000 (group, member) pairs and 51 scenarios;
+//!    interleaved medians, engine_rules §13).
 //! 2. **Nesting depth does not multiply the edge set** (§14). Every
 //!    recursive read, of one scenario or of all, does about the same work
 //!    on a file whose group chain is 120 deep as on one where it is 10 deep
 //!    (the other 20 000 memberships equal). The bugs this guards: an edge
 //!    CTE inlined into the recursive term is recomputed on every iteration,
 //!    and a fixpoint over all edges re-reads (re-hashes) them all on every
-//!    iteration; either makes the work depth x edges (~12x here; 301 s for
-//!    one scenario with a 100-deep chain on the model above).
+//!    iteration; either makes the work grow with depth x edges: here
+//!    several-fold (measured by reintroducing them: ~5x for a fixpoint over
+//!    every edge, up to ~9x for inlined edge CTEs; 278 s instead of 0.2 s
+//!    for the chain scenario of the model above with a 100-deep chain).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -290,8 +294,9 @@ fn recursive_reads_do_not_grow_with_nesting_depth() {
         eprintln!("{w0:>9} -> {w1:>9} ({:.2}x)  {q}", w1 as f64 / w0 as f64);
         // The deep chains add their own closures (7 260 pairs each, per
         // scenario where a read flattens them), which a read may touch a
-        // few times; 10 rows of work per pair. Depth x edges would be
-        // ~120 x 20 000 rows (~12x the shallow work).
+        // few times; 10 rows of work per pair. Depth x edges was 5x (a
+        // fixpoint over every edge) to 9x (inlined edge CTEs) the shallow
+        // work, measured by reintroducing each.
         if w1 > 2 * w0 + 10 * CHAIN_PAIRS {
             bad.push(format!("{q}: {w0} -> {w1}"));
         }

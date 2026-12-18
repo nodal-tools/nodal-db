@@ -1419,6 +1419,7 @@ template: {name: seeded, version: "1"}
 classes:
   - name: unit
   - name: node
+    role: group
   - name: unit__node
     dimensions: [unit, node]
   - name: flow
@@ -1430,7 +1431,7 @@ seed:
     - {class: unit__node, elements: [u1, n1]}
     - {class: flow, name: f1, elements: [u1__n1]}
   memberships:
-    - {group: {class: unit__node, entity: u1__n1}, member: {class: unit, entity: u1}}
+    - {group: {class: node, entity: n1}, member: {class: unit__node, entity: u1__n1}}
     - {group: {class: node, entity: n1}, member: {class: unit, entity: u1}}
 "#;
 
@@ -1526,7 +1527,7 @@ fn an_element_rename_recreates_the_0d_seed_and_skips_the_n_d_seed() {
     // `f1` exists over the entity named `u1__n1`: converged, not skipped.
     assert!(!skipped.contains("flow:f1"), "{skipped}");
     assert!(
-        skipped.contains("its group seed unit__node:u1__n1 was skipped"),
+        skipped.contains("its member seed unit__node:u1__n1 was skipped"),
         "{skipped}"
     );
     // Not converged: the hash is withheld, and every later apply of the

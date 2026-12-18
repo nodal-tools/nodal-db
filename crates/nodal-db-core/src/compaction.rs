@@ -292,7 +292,9 @@ pub(crate) fn failure_backoff_commits(n: u64) -> u64 {
 /// `cleared` value kind (`types::CLEARED_KIND`) — bump by owner decision
 /// (2026-12-01) although the copy contract is unchanged: the stored rows
 /// gain a meaning an older build would resolve wrongly (a cleared winner
-/// read as an empty value), so older builds must refuse the file.
+/// read as an empty value), so older builds must refuse the file; 9: the
+/// `entity_class.role` column replacing the `refinement_classes` core key
+/// (group classes) — bump.
 /// Consequence of a bump: existing files refuse writes and compaction until re-created
 /// (init + import) — through 0.x, re-creating IS the migration story.
 ///
@@ -301,10 +303,10 @@ pub(crate) fn failure_backoff_commits(n: u64) -> u64 {
 /// 7 followed the six labelled pre-release versions `0.1`..`0.6-metadata`;
 /// a file carrying one of those (or any other text) is refused with
 /// [`crate::error::DbError::SchemaMismatch`] naming its own version.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Whether a stored `schema_version` text is this build's [`SCHEMA_VERSION`]
-/// (exact decimal text: `"8"`, never `"08"` or `"8.0"`). The one comparison
+/// (exact decimal text: `"9"`, never `"09"` or `"9.0"`). The one comparison
 /// for every caller, the core's gates and downstream tools alike: a client
 /// that reads the property itself (`SELECT value FROM database_property_current
 /// WHERE key = 'schema_version'`) checks it with this function instead of
@@ -312,9 +314,9 @@ pub const SCHEMA_VERSION: u32 = 8;
 ///
 /// ```
 /// use nodal_db_core::compaction::is_current_schema_version;
-/// assert!(is_current_schema_version("8"));
+/// assert!(is_current_schema_version("9"));
 /// assert!(!is_current_schema_version("0.6-metadata"));
-/// assert!(!is_current_schema_version("7"));
+/// assert!(!is_current_schema_version("8"));
 /// ```
 pub fn is_current_schema_version(found: &str) -> bool {
     found == SCHEMA_VERSION.to_string()

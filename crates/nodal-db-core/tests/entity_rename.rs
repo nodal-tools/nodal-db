@@ -68,6 +68,7 @@ fn class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 
@@ -166,7 +167,13 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     ok(
         &db,
         vec![
-            class("node", &[]),
+            // n2 is a group: `node` is created as a group class.
+            SC::CreateClass {
+                name: "node".into(),
+                dims: vec![],
+                description: None,
+                role: Some(nodal_db_core::types::ClassRole::Group),
+            },
             class("unit", &[]),
             class("unit__node", &["unit", "node"]),
             float_param("node", "demand"),
@@ -195,6 +202,7 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
                 },
                 alternative: None,
                 included: Some(true),
+                allow_role_mismatch: false,
             },
         ],
     );
@@ -578,6 +586,7 @@ fn the_old_name_is_refused_in_every_channel() {
         },
         alternative: None,
         included: Some(true),
+        allow_role_mismatch: false,
     });
     check(
         "membership",

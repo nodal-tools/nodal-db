@@ -299,6 +299,11 @@ enum Command {
         #[arg(long, default_value = "")]
         message: String,
     },
+    /// Class roles.
+    Class {
+        #[command(subcommand)]
+        command: ClassCommand,
+    },
     /// Database maintenance.
     Maintain {
         #[command(subcommand)]
@@ -308,6 +313,34 @@ enum Command {
     Template {
         #[command(subcommand)]
         command: template::TemplateCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClassCommand {
+    /// Set a class's role: plain, group or refinement.
+    ///
+    /// group: a 0-D class whose entities are groups; membership can be
+    /// written only with a group of a group class. refinement: a 2-D class
+    /// whose entities link a coarse entity (element 1) to a fine one
+    /// (element 2). Moving a class that has membership away from group, or
+    /// one that has entities away from refinement, needs
+    /// --allow-role-mismatch (the data stays and no longer counts). Makes
+    /// no commit when nothing changes.
+    SetRole {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// The role: plain, group or refinement.
+        role: String,
+        /// Allow moving a class with membership away from group, or with
+        /// entities away from refinement.
+        #[arg(long)]
+        allow_role_mismatch: bool,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
     },
 }
 
@@ -934,6 +967,25 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     r.check.found_label()
                 );
             }
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetRole {
+                    db,
+                    class,
+                    role,
+                    allow_role_mismatch,
+                    user,
+                },
+        } => {
+            let role = nodal_db_core::types::ClassRole::parse(&role).ok_or_else(|| {
+                anyhow::anyhow!("role must be plain, group or refinement, got {role:?}")
+            })?;
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            nodal_db_core::verbs::set_class_role(&db, &class, role, allow_role_mismatch, &user)?;
+            say!("class '{class}' has role {role}");
             Ok(())
         }
         Command::Template { command } => template::run(command),

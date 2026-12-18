@@ -14,7 +14,7 @@ use duckdb::Connection;
 use crate::api::{index_kind_tag, read_all_declared_types};
 use crate::error::DbError;
 use crate::property;
-use crate::types::{fold, ScalarValue};
+use crate::types::{fold, ClassRole, ScalarValue};
 
 /// One declared type member as stored (`parameter_type` +
 /// `parameter_type_dimension` current rows).
@@ -97,6 +97,15 @@ pub struct DbClass {
     pub active_by_default: bool,
     pub required: bool,
     pub display_order: Option<i64>,
+    /// The class's role (`entity_class.role`).
+    pub role: ClassRole,
+    /// Current membership rows whose group entity is of this class (the
+    /// reconcile's role-change blocker); `None` once a simulated migration
+    /// span may have changed it (the apply re-diffs after the chain).
+    pub live_memberships: Option<i64>,
+    /// Current entities of this class (the reconcile's blocker for leaving
+    /// the refinement role); `None` after a simulated `run:` program.
+    pub live_entities: Option<i64>,
     /// Position order (1..rank).
     pub dims: Vec<DbDimRef>,
     /// folded name -> parameter.
@@ -145,6 +154,8 @@ pub struct DbUnit {
 #[derive(Clone, Debug)]
 pub struct DbEntity {
     pub id: i64,
+    /// The class id (stable across renames, also simulated ones).
+    pub class_id: i64,
     pub class: String,
     pub name: String,
     pub description: Option<String>,
@@ -179,6 +190,10 @@ pub struct DbVocab {
     pub entities: BTreeMap<(String, String), DbEntity>,
     /// Base (alternative-NULL, included) membership rows.
     pub memberships: Vec<DbMembership>,
+    /// Every current membership row whose group is a current entity, as
+    /// (group entity id, member entity id, group class id): what a simulated
+    /// `drop_class` uses to recompute [`DbClass::live_memberships`].
+    pub membership_rows: Vec<(i64, i64, i64)>,
     /// The full Decision-7 `presentation` document (whole JSON value — the
     /// template owns only its two keys; foreign keys are preserved on write).
     pub presentation: Option<serde_json::Value>,
@@ -334,24 +349,68 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
+        // Every current membership row (any alternative, included or not)
+        // whose group is a current entity: (group, member, group's class).
+        let mut live: BTreeMap<i64, i64> = BTreeMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT m.group_entity_id, m.member_entity_id, g.entity_class_id \
+                 FROM membership m \
+                 JOIN entity g ON g.id = m.group_entity_id AND g.valid_to_commit IS NULL \
+                 WHERE m.valid_to_commit IS NULL",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (g, m, gc) = row?;
+                *live.entry(gc).or_default() += 1;
+                v.membership_rows.push((g, m, gc));
+            }
+        }
+        // Current entities per class.
+        let mut n_entities: BTreeMap<i64, i64> = BTreeMap::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT entity_class_id, count(*) FROM entity \
+                 WHERE valid_to_commit IS NULL GROUP BY entity_class_id",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (cid, n) = row?;
+                n_entities.insert(cid, n);
+            }
+        }
         let mut stmt = conn.prepare(
-            "SELECT id, name, description, active_by_default, required, display_order \
+            "SELECT id, name, description, active_by_default, required, display_order, role \
              FROM entity_class WHERE valid_to_commit IS NULL ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok(DbClass {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                active_by_default: r.get(3)?,
-                required: r.get(4)?,
-                display_order: r.get(5)?,
-                dims: Vec::new(),
-                params: BTreeMap::new(),
-            })
+            let id: i64 = r.get(0)?;
+            Ok((
+                DbClass {
+                    id,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    active_by_default: r.get(3)?,
+                    required: r.get(4)?,
+                    display_order: r.get(5)?,
+                    role: ClassRole::Plain,
+                    live_memberships: Some(live.get(&id).copied().unwrap_or(0)),
+                    live_entities: Some(n_entities.get(&id).copied().unwrap_or(0)),
+                    dims: Vec::new(),
+                    params: BTreeMap::new(),
+                },
+                r.get::<_, String>(6)?,
+            ))
         })?;
         for c in rows {
-            let c = c?;
+            let (mut c, role) = c?;
+            c.role = super::reconcile::stored_role(&role)?;
             v.classes.insert(fold(&c.name), c);
         }
     }
@@ -704,6 +763,7 @@ pub(crate) fn read_vocab(
                 (cf.clone(), fold(&name)),
                 DbEntity {
                     id,
+                    class_id: cid,
                     class: cname.clone(),
                     name,
                     description,

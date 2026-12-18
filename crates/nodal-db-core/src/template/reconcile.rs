@@ -100,8 +100,8 @@ use crate::object_delete::{
 };
 use crate::text::stored_description;
 use crate::types::{
-    fold, IndexKind, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
-    ScalarValue, ValueKind, WriteReport,
+    fold, ClassRole, IndexKind, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind,
+    ObjectRef, ScalarValue, ValueKind, WriteReport,
 };
 
 use super::dbvocab::{read_vocab, DbParam, DbVocab};
@@ -244,13 +244,18 @@ pub enum Action {
         active_by_default: bool,
         required: bool,
         display_order: Option<i64>,
+        role: ClassRole,
     },
+    /// Revise a declared class's fields. A `role` change away from `Group`
+    /// over current membership is a plan blocker, and is re-checked (and
+    /// refused) when it runs.
     UpdateClass {
         name: String,
         description: Option<String>,
         active_by_default: bool,
         required: bool,
         display_order: Option<i64>,
+        role: ClassRole,
     },
     /// Dimension rows of a NEW class, emitted after every `CreateClass` so
     /// forward references between new classes resolve.
@@ -1363,14 +1368,115 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
         .cloned()
         .collect();
     vocab.removed_classes.retain(|k, _| !closed.contains(k));
+    // The entity cascade, as the real class delete runs it
+    // (`object_delete::cascade_edges`): every entity of a doomed class, then,
+    // transitively, every entity with a closed element (edge B1), whatever
+    // its class — this reaches surviving classes whose dimension is a class
+    // set containing a doomed class. Membership rows with a closed group or
+    // member close with them.
+    let doomed_ids: HashSet<i64> = vocab
+        .classes
+        .iter()
+        .filter(|(k, _)| doomed.contains(*k))
+        .map(|(_, c)| c.id)
+        .collect();
+    let mut closed_ents: HashSet<i64> = vocab
+        .entities
+        .values()
+        .filter(|e| doomed_ids.contains(&e.class_id))
+        .map(|e| e.id)
+        .collect();
+    loop {
+        let more: Vec<i64> = vocab
+            .entities
+            .values()
+            .filter(|e| {
+                !closed_ents.contains(&e.id)
+                    && e.element_ids.iter().any(|el| closed_ents.contains(el))
+            })
+            .map(|e| e.id)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        closed_ents.extend(more);
+    }
+    vocab
+        .membership_rows
+        .retain(|(g, m, _)| !closed_ents.contains(g) && !closed_ents.contains(m));
+    vocab.entities.retain(|_, e| !closed_ents.contains(&e.id));
     vocab.classes.retain(|k, _| !doomed.contains(k));
+    // Recount what the role-change blockers read (known counts only).
+    for c in vocab.classes.values_mut() {
+        if c.live_memberships.is_some() {
+            c.live_memberships = Some(
+                vocab
+                    .membership_rows
+                    .iter()
+                    .filter(|(_, _, gc)| *gc == c.id)
+                    .count() as i64,
+            );
+        }
+        if c.live_entities.is_some() {
+            c.live_entities = Some(
+                vocab
+                    .entities
+                    .values()
+                    .filter(|e| e.class_id == c.id)
+                    .count() as i64,
+            );
+        }
+    }
     for s in vocab.class_sets.values_mut() {
         s.members.retain(|m| !doomed.contains(&fold(m)));
     }
-    vocab.entities.retain(|(c, _), _| !doomed.contains(c));
-    vocab.memberships.retain(|m| {
-        !doomed.contains(&fold(&m.group_class)) && !doomed.contains(&fold(&m.member_class))
-    });
+    let live_key =
+        |class: &str, name: &str| vocab.entities.contains_key(&(fold(class), fold(name)));
+    let keep: Vec<bool> = vocab
+        .memberships
+        .iter()
+        .map(|m| live_key(&m.group_class, &m.group) && live_key(&m.member_class, &m.member))
+        .collect();
+    let mut keep = keep.into_iter();
+    vocab.memberships.retain(|_| keep.next().unwrap_or(false));
+}
+
+/// Can `step` change the counts the role-change blockers read (current
+/// membership per group class, current entities per class) in a way the
+/// simulation does not follow? A `run:` program is opaque. `drop_class`
+/// closes entities and their membership, which `simulate_drop_class`
+/// recomputes by running the entity cascade on the snapshot. Renames, moves,
+/// merges and the parameter / list drops touch no entity or membership row.
+/// Exhaustive on purpose: a new step kind must answer.
+fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
+    match step {
+        MigrationStep::Run(_) => true,
+        MigrationStep::DropClass { .. }
+        | MigrationStep::RenameClass { .. }
+        | MigrationStep::RenameParameter { .. }
+        | MigrationStep::RenameValueList { .. }
+        | MigrationStep::RenameListMember { .. }
+        | MigrationStep::MoveParameter { .. }
+        | MigrationStep::MergeParameter { .. }
+        | MigrationStep::MergeListMember { .. }
+        | MigrationStep::DropParameter { .. }
+        | MigrationStep::DropValueList { .. }
+        | MigrationStep::DropListMember { .. } => false,
+    }
+}
+
+/// After a simulated span with a step the simulation cannot follow
+/// ([`step_is_opaque_to_counts`]: a `run:` program) the counts the
+/// role-change blockers read are unknown: current membership per group
+/// class (leaving `group`) and current entities per class (leaving
+/// `refinement`). The diff then defers those checks to the apply's re-diff
+/// after the chain; every other span keeps exact counts, so a blocker
+/// refuses the apply before anything is written.
+fn forget_live_counts(vocab: &mut DbVocab) {
+    for c in vocab.classes.values_mut() {
+        c.live_memberships = None;
+        c.live_entities = None;
+    }
 }
 
 /// Apply one span's renames/moves/merges/drops to the in-memory snapshot so
@@ -1386,6 +1492,9 @@ fn simulate_span(
     warnings: &mut Vec<String>,
     blocked: &mut Vec<String>,
 ) {
+    if m.steps.iter().any(step_is_opaque_to_counts) {
+        forget_live_counts(vocab);
+    }
     for step in &m.steps {
         match step {
             MigrationStep::RenameClass { from, to, .. } => {
@@ -1773,6 +1882,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                     active_by_default: c.active_by_default,
                     required: c.required,
                     display_order: c.display_order,
+                    role: c.role,
                 });
                 if !c.dimensions.is_empty() {
                     p.actions.push(Action::CreateClassDims {
@@ -1810,10 +1920,54 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                     ));
                     continue;
                 }
+                // The template owns the declared classes' fields, the role
+                // included (as `active_by_default`). Moving a class with
+                // membership away from `group` blocks; with an unknown count
+                // (a migration chain runs first) the apply re-diffs after it.
+                if db.role == ClassRole::Group && c.role != ClassRole::Group {
+                    match db.live_memberships {
+                        Some(n) if n > 0 => {
+                            p.blocked.push(format!(
+                                "class {:?}: the template declares role {}, but it is a group \
+                                 class with {n} current membership row(s) — declare role: group, \
+                                 or close its membership first (a migration step or the API)",
+                                c.name, c.role
+                            ));
+                            continue;
+                        }
+                        Some(_) => {}
+                        None => p.notes.push(format!(
+                            "class {:?}: leaves role group; its membership is checked after \
+                             the migration steps",
+                            c.name
+                        )),
+                    }
+                }
+                if db.role == ClassRole::Refinement && c.role != ClassRole::Refinement {
+                    match db.live_entities {
+                        Some(n) if n > 0 => {
+                            p.blocked.push(format!(
+                                "class {:?}: the template declares role {}, but it is a \
+                                 refinement class with {n} current entit(y/ies) (links) — \
+                                 declare role: refinement, or delete its entities first (a \
+                                 migration step or the API)",
+                                c.name, c.role
+                            ));
+                            continue;
+                        }
+                        Some(_) => {}
+                        None => p.notes.push(format!(
+                            "class {:?}: leaves role refinement; its entities are checked \
+                             after the migration steps",
+                            c.name
+                        )),
+                    }
+                }
                 if db.description != c.description
                     || db.active_by_default != c.active_by_default
                     || db.required != c.required
                     || db.display_order != c.display_order
+                    || db.role != c.role
                 {
                     p.actions.push(Action::UpdateClass {
                         name: c.name.clone(),
@@ -1821,6 +1975,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         active_by_default: c.active_by_default,
                         required: c.required,
                         display_order: c.display_order,
+                        role: c.role,
                     });
                 }
             }
@@ -2847,30 +3002,45 @@ pub(crate) struct EcRow {
     pub(crate) active_by_default: bool,
     pub(crate) required: bool,
     pub(crate) display_order: Option<i64>,
+    pub(crate) role: ClassRole,
     pub(crate) version: i64,
     /// The current row's `valid_from_commit`.
     pub(crate) valid_from: i64,
 }
 
+/// A stored `entity_class.role` tag (the DDL CHECKs the three values).
+pub(crate) fn stored_role(tag: &str) -> Result<ClassRole, DbError> {
+    ClassRole::parse(tag)
+        .ok_or_else(|| DbError::Internal(format!("entity_class.role {tag:?} is not a role")))
+}
+
 pub(crate) fn read_ec_row(conn: &Connection, id: i64) -> Result<EcRow, DbError> {
-    Ok(conn.query_row(
+    let (row, role) = conn.query_row(
         "SELECT id, name, description, active_by_default, required, display_order, version, \
-                valid_from_commit \
+                valid_from_commit, role \
          FROM entity_class WHERE cur_id = ?",
         params![id],
         |r| {
-            Ok(EcRow {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                active_by_default: r.get(3)?,
-                required: r.get(4)?,
-                display_order: r.get(5)?,
-                version: r.get(6)?,
-                valid_from: r.get(7)?,
-            })
+            Ok((
+                EcRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    active_by_default: r.get(3)?,
+                    required: r.get(4)?,
+                    display_order: r.get(5)?,
+                    role: ClassRole::Plain,
+                    version: r.get(6)?,
+                    valid_from: r.get(7)?,
+                },
+                r.get::<_, String>(8)?,
+            ))
         },
-    )?)
+    )?;
+    Ok(EcRow {
+        role: stored_role(&role)?,
+        ..row
+    })
 }
 
 /// The one `entity_class` revision site: close the current row, insert the
@@ -2881,7 +3051,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
     if row.valid_from == c {
         conn.execute(
             "UPDATE entity_class SET name = ?, description = ?, active_by_default = ?, \
-                    required = ?, display_order = ? \
+                    required = ?, display_order = ?, role = ? \
              WHERE id = ? AND valid_to_commit IS NULL",
             params![
                 row.name,
@@ -2889,6 +3059,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
                 row.active_by_default,
                 row.required,
                 row.display_order,
+                row.role.tag(),
                 row.id
             ],
         )?;
@@ -2897,9 +3068,9 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
     close_row(conn, c, "entity_class", row.id)?;
     conn.execute(
         "INSERT INTO entity_class \
-           (id, name, description, active_by_default, required, display_order, \
+           (id, name, description, active_by_default, required, display_order, role, \
             valid_from_commit, version) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params![
             row.id,
             row.name,
@@ -2907,6 +3078,7 @@ pub(crate) fn revise_ec_row(conn: &Connection, c: i64, row: &EcRow) -> Result<()
             row.active_by_default,
             row.required,
             row.display_order,
+            row.role.tag(),
             c,
             row.version + 1
         ],
@@ -3018,6 +3190,11 @@ fn revise_identity_row(
 /// alternative-scoped rows both insert here. The loader's seed base row
 /// (`Action::CreateSeedMembership`, via [`insert_base_membership_row`]) and the
 /// structural `SetMembership` applier share this one site.
+///
+/// The group-class gate lives here, so it covers every membership writer:
+/// a row whose group is not of a group class is refused unless the gate is
+/// `Allowed` (`structural::check_group_class`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_membership_row(
     conn: &Connection,
     c: i64,
@@ -3026,7 +3203,9 @@ pub(crate) fn insert_membership_row(
     alternative_id: Option<i64>,
     included: bool,
     version: i64,
+    gate: crate::structural::MembershipGate<'_>,
 ) -> Result<(), DbError> {
+    crate::structural::check_group_class(conn, gate)?;
     conn.execute(
         "INSERT INTO membership \
            (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
@@ -3038,13 +3217,29 @@ pub(crate) fn insert_membership_row(
 
 /// The base seed row (`alternative_id NULL`, `included TRUE`, version 1) — the
 /// loader's `CreateSeedMembership` path, over the one [`insert_membership_row`].
+/// A template seeds membership only into its declared group classes (the
+/// template check), registered before the seeds run, so no allowance.
 pub(crate) fn insert_base_membership_row(
     conn: &Connection,
     c: i64,
+    group_class_id: i64,
+    group: &str,
     group_entity_id: i64,
     member_entity_id: i64,
 ) -> Result<(), DbError> {
-    insert_membership_row(conn, c, group_entity_id, member_entity_id, None, true, 1)
+    insert_membership_row(
+        conn,
+        c,
+        group_entity_id,
+        member_entity_id,
+        None,
+        true,
+        1,
+        crate::structural::MembershipGate::Check {
+            class_id: group_class_id,
+            group,
+        },
+    )
 }
 
 struct ListRow {
@@ -3194,6 +3389,7 @@ fn rank0_member_id(conn: &Connection, pd_id: i64, kind: &str) -> Result<Option<i
 
 /// The one `entity_class` create site (loader `CreateClass` + G8
 /// `ensure_class`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_class_row(
     conn: &Connection,
     c: i64,
@@ -3202,18 +3398,20 @@ pub(crate) fn insert_class_row(
     active_by_default: bool,
     required: bool,
     display_order: Option<i64>,
+    role: ClassRole,
 ) -> Result<i64, DbError> {
     Ok(conn.query_row(
         "INSERT INTO entity_class \
-           (name, description, active_by_default, required, display_order, \
+           (name, description, active_by_default, required, display_order, role, \
             valid_from_commit) \
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
         params![
             name,
             stored_description(description),
             active_by_default,
             required,
             display_order,
+            role.tag(),
             c
         ],
         |r| r.get(0),
@@ -3466,7 +3664,10 @@ fn execute_action(
             active_by_default,
             required,
             display_order,
+            role,
         } => {
+            // The template check ties the role to the declared dimensions,
+            // which are written by `CreateClassDims` later in this commit.
             let id = insert_class_row(
                 conn,
                 c,
@@ -3475,6 +3676,7 @@ fn execute_action(
                 *active_by_default,
                 *required,
                 *display_order,
+                *role,
             )?;
             ctx.ids.class.insert(fold(name), id);
         }
@@ -3484,13 +3686,18 @@ fn execute_action(
             active_by_default,
             required,
             display_order,
+            role,
         } => {
             let id = ctx.ids.class(conn, name)?;
             let mut row = read_ec_row(conn, id)?;
+            // The membership check runs on the state after the migration
+            // steps (this commit), with no allowance on the template path.
+            crate::structural::check_role_change(conn, id, name, row.role, *role, false)?;
             row.description = description.clone();
             row.active_by_default = *active_by_default;
             row.required = *required;
             row.display_order = *display_order;
+            row.role = *role;
             revise_ec_row(conn, c, &row)?;
         }
         Action::CreateClassDims { class, dims } => {
@@ -3761,7 +3968,7 @@ fn execute_action(
                      overridden"
                 )),
                 None => {
-                    insert_base_membership_row(conn, c, gid, mid)?;
+                    insert_base_membership_row(conn, c, gc, group, gid, mid)?;
                 }
             }
         }
@@ -4680,7 +4887,6 @@ fn execute_step(
                 },
                 fx,
             )?;
-            crate::verbs::prune_refinement_classes(conn, c)?;
         }
         MigrationStep::DropValueList { list } => {
             let step_name = format!("drop_value_list {list}");

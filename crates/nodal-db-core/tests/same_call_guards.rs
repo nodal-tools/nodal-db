@@ -165,15 +165,24 @@ fn base_db(dir: &Path, file: &str) -> PathBuf {
                     name: "node".into(),
                     dims: vec![],
                     description: None,
+                    role: None,
                 },
                 SC::CreateClass {
                     name: "link".into(),
                     dims: vec!["node".into(), "node".into()],
                     description: None,
+                    role: None,
                 },
                 entity("node", "a", &[]),
                 entity("node", "b", &[]),
                 entity("link", "ab", &["a", "b"]),
+                SC::CreateClass {
+                    name: "group".into(),
+                    dims: vec![],
+                    description: None,
+                    role: Some(nodal_db_core::types::ClassRole::Group),
+                },
+                entity("group", "g", &[]),
                 SC::CreateAlternative {
                     name: "alt2".into(),
                     description: None,
@@ -215,12 +224,16 @@ fn deactivate(class: &str, entity: &str) -> SC {
     }
 }
 
-fn include_b_in_ab() -> SC {
+/// Group `g` (of the group class `group`) gets link `ab` as a member: a
+/// row that references `ab`, which a delete of node `a` or class `link`
+/// reaches by cascade.
+fn include_ab_in_g() -> SC {
     SC::SetMembership {
-        group: addr("link", "ab"),
-        member: addr("node", "b"),
+        group: addr("group", "g"),
+        member: addr("link", "ab"),
         alternative: None,
         included: Some(true),
+        allow_role_mismatch: false,
     }
 }
 
@@ -251,13 +264,13 @@ fn activation_or_membership_under_a_cascading_delete_is_refused() {
             ),
         ),
         (
-            "membership link.ab > node.b + delete class link",
-            include_b_in_ab(),
+            "membership group.g > link.ab + delete class link",
+            include_ab_in_g(),
             okey(ObjectKind::Class, None, name("link")),
         ),
         (
-            "membership link.ab > node.b + delete element node.a",
-            include_b_in_ab(),
+            "membership group.g > link.ab + delete element node.a",
+            include_ab_in_g(),
             okey(ObjectKind::Entity, Some("node"), name("a")),
         ),
     ];
@@ -314,7 +327,7 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
     run(
         &db,
         ChangeSet {
-            structural: vec![deactivate("link", "ab"), include_b_in_ab()],
+            structural: vec![deactivate("link", "ab"), include_ab_in_g()],
             ..Default::default()
         },
         WriteOptions::default(),
@@ -326,10 +339,11 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
             structural: vec![
                 deactivate("link", "ab"),
                 SC::SetMembership {
-                    group: addr("link", "ab"),
-                    member: addr("node", "b"),
+                    group: addr("group", "g"),
+                    member: addr("link", "ab"),
                     alternative: None,
                     included: None,
+                    allow_role_mismatch: false,
                 },
             ],
             object_deletes: vec![(

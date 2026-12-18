@@ -47,6 +47,7 @@ fn class_d(name: &str, description: Option<&str>) -> SC {
         name: name.into(),
         dims: vec![],
         description: description.map(Into::into),
+        role: None,
     }
 }
 
@@ -181,6 +182,7 @@ fn nd_class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 

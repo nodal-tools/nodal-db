@@ -613,13 +613,109 @@ parameter's default applies then is your application's choice:
 nodal-db never applies defaults (`db.parameter_defaults()` lists them).
 See [Cleared values](features.md#cleared-values-no-value-here).
 
+#### Class roles
+
+Every class has a **role**, the `role` column of `entity_class_current`:
+
+| Role | Shape | Meaning |
+|---|---|---|
+| `plain` (the default) | any | no special role |
+| `group` | 0-D | its entities are groups: membership rows may name only a group of a `group` class |
+| `refinement` | 2-D | its entities are [refinement links](#refinement-links) |
+
+Set the role when the class is created, or change it later:
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "create_class", "name": "region", "role": "group"},
+        {"op": "create_entity", "class": "region", "name": "north"},
+        {"op": "set_membership", "group": ("region", "north"),
+         "member": ("node", "n1"), "included": True},
+    ], user="alice")
+    db.set_class_role("plant_generator", "refinement", user="alice")
+    ```
+
+=== "Rust"
+
+    `StructuralChange::CreateClass { role: Some(ClassRole::Group), .. }`,
+    `StructuralChange::SetClassRole { class, role, allow_role_mismatch }`,
+    or the own-commit verb
+    `verbs::set_class_role(db_path, "region", ClassRole::Group, false, "alice")`.
+
+=== "CLI"
+
+    `nodal-db class set-role model.duckdb region group`
+
+The items of one save apply in order, so a class created as a group (or
+given the role by an earlier `set_class_role` item) can get members in the
+same save. The role is a versioned column of the class row: it follows
+renames and goes with the class when it is deleted. A class's role is
+checked against its shape whenever it is set: `group` needs a 0-D class,
+`refinement` a 2-D one, so no class is both. A template declares a class's
+role with `role:` (see below).
+
+#### Groups and group classes
+
+A group is an entity with members: `membership` rows say that an entity
+is a member of a group, in the base or in one alternative
+(`SetMembership`, Python op `set_membership`). A group's explicit
+deactivation switches its members off too (see
+[Activation](dev/read_surface.md#activation)).
+
+Groups live in **group classes**: 0-D classes with role `group`, named for
+their purpose (`region`, `zone`, `portfolio`, or a generic `group`). A
+client offers membership editing on the entities of these classes, and
+shows each of them as a group, also an empty one.
+
+Rules:
+
+- A membership write that adds a row (a new row, or a change of
+  `included`) with a group of a class whose role is not `group` is refused,
+  so a `node` cannot become a group by a scripting slip. The write can set
+  `allow_role_mismatch` (Python dict key, Rust field) to allow it; such
+  rows are reported by the advisory view `audit_membership_non_group_class`.
+- Closing a membership row (`included: None`) is always allowed.
+- Changing the role of a class that still has membership (current rows
+  with a group of the class) away from `group` is refused unless the call
+  sets `allow_role_mismatch` (CLI `--allow-role-mismatch`); the
+  membership then stays, and the audit reports it. Close it first (or
+  `purge` scope `memberships`) to change the role cleanly.
+- **The role is the switch.** The resolution views
+  (`membership_resolved`, `membership_flat`, `membership_base_flat`,
+  `scenario_contents`, `scenario_diff`, and the propagation of a group's
+  deactivation) read only membership whose group is of a class with role
+  `group`. Rows with any other group (written with the flag, or left by a
+  role change with it) are kept and reported, but they have no effect
+  until the class is a group class again.
+- **Templates own the roles of the classes they declare**, as they own
+  `active_by_default`: a template declares `role: group` (or
+  `refinement`), and a class it declares without `role:` is `plain`. A
+  changed template's apply sets the role of every class it declares to the
+  declared one, so a role you set by hand on a template class is undone
+  unless the template declares it too. An apply that would move a class
+  with membership away from `group` is refused (the plan lists it as
+  blocked): declare `role: group`, or close the membership first; the same
+  holds for moving a class with entities away from `refinement`. A
+  template's seed memberships must use groups of classes it declares
+  `role: group`. Classes the template does not declare are never touched.
+
+**`allow_role_mismatch`** is the one override for data that does not
+match its class's role: a membership row whose group is not of a group
+class, a group class that leaves `group` while it has membership, and a
+refinement class that leaves `refinement` while it has entities. It is a
+field of `SetMembership` and `SetClassRole` (Python dict key), a keyword of
+`set_class_role`, and `--allow-role-mismatch` on `nodal-db class set-role`.
+Templates have no override.
+
 #### Refinement links
 
 A refinement link says that two entities are the same real thing at two
 resolutions, for example a power plant of an energy-system model and the
 generator that represents it in a grid model. The link is an ordinary
 entity of a 2-D class whose element 1 is the coarse entity and element 2
-the fine one, and the class is marked as a **refinement class**. Then an
+the fine one, and the class has role **`refinement`**. Then an
 explicit deactivation of the coarse entity (its own `entity_alternative`
 row) also switches off the fine one, in every scenario, unless the fine
 entity has its own row: `entity_activation_resolved` reports it as
@@ -628,25 +724,12 @@ entity has its own row: `entity_activation_resolved` reports it as
 entity with an inactive element; see
 [Activation](dev/read_surface.md#activation)).
 
-A class is a refinement class only when it is marked; its name has no
-meaning. Mark or unmark one with:
-
-=== "Python"
-
-    ```python
-    db.set_class_refinement("plant_generator", True, user="alice")
-    ```
-
-=== "Rust"
-
-    `verbs::set_class_refinement(db_path, "plant_generator", true, "alice")`.
-
-The class must have exactly two dimensions. The marks are stored in the
-core property `refinement_classes`, a JSON array of class ids
-(`[12,40]`), so they follow class renames; deleting or purging a marked
-class removes its id in the same commit. Templates do not carry the mark
-yet: a template can declare the class, and a program or the API marks it
-after the load (a template export does not include it either).
+A class is a refinement class only by its role; its name has no meaning.
+Set it as any role ([Class roles](#class-roles)); a template declares
+`role: refinement`. Moving a refinement class that has entities (links)
+away from `refinement` is refused unless the call sets
+`allow_role_mismatch`; the links then stay as plain 2-D entities and stop
+propagating.
 
 ### Renaming objects and editing descriptions
 
@@ -1197,7 +1280,6 @@ current value per key:
     - the template stamp (`template_name`, `template_version`,
       `template_content_hash`, `template_migration_step`,
       `template_applied_commit`);
-    - `refinement_classes` (see [Refinement links](#refinement-links));
     - `presentation` and `audit_rules`: JSON documents the core and the
       editor share (parameter groups; conditional requirements). Their
       shape is internal to nodal-db and may change in 0.x; each carries a

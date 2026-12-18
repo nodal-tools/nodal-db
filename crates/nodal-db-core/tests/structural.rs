@@ -577,6 +577,7 @@ fn class(name: &str) -> SC {
         name: name.into(),
         dims: vec![],
         description: None,
+        role: None,
     }
 }
 
@@ -690,6 +691,14 @@ fn same_commit_membership_create_then_close() {
         &db,
         vec![class("node"), entity("node", "g"), entity("node", "m")],
     );
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "node",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -699,6 +708,7 @@ fn same_commit_membership_create_then_close() {
         member: addr("m"),
         alternative: None,
         included,
+        allow_role_mismatch: false,
     };
     // Create then close the base row in ONE commit: uncommitted insert DELETEd.
     let r = cs(&db, vec![mem(Some(true)), mem(None)]);
@@ -749,6 +759,14 @@ fn set_membership_base_and_scoped() {
             create_alt("Base"),
         ],
     );
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "node",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     let addr = |n: &str| EntityAddr {
         class: "node".into(),
         name: n.into(),
@@ -762,6 +780,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: Some(true),
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Updated);
@@ -788,6 +807,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: Some("Base".into()),
             included: Some(false),
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(
@@ -806,6 +826,7 @@ fn set_membership_base_and_scoped() {
             member: addr("m"),
             alternative: None,
             included: None,
+            allow_role_mismatch: false,
         }],
     );
     assert_eq!(r.structural[0].effect, SE::Cleared);
@@ -1141,6 +1162,7 @@ fn link_class() -> SC {
         name: "link".into(),
         dims: vec!["node".into(), "unit".into()],
         description: None,
+        role: None,
     }
 }
 

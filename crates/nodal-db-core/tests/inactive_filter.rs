@@ -27,10 +27,10 @@ use duckdb::Connection;
 use nodal_db_core::api::{commit, read_parameter, ChangeSet, Segment};
 use nodal_db_core::extract::{extract, ExtractOpts};
 use nodal_db_core::schema_init::init_schema_with_default;
-use nodal_db_core::types::WriteOptions;
+use nodal_db_core::types::{ClassRole, WriteOptions};
 use nodal_db_core::verbs::{
-    ensure_alternative, ensure_class, ensure_entity, set_class_active_by_default,
-    set_class_refinement, set_entity_activation, set_scenario_alternatives,
+    ensure_alternative, ensure_class, ensure_entity, set_class_active_by_default, set_class_role,
+    set_entity_activation, set_scenario_alternatives,
 };
 
 const U: &str = "tester";
@@ -86,7 +86,7 @@ fn fixture(dir: &Path) -> PathBuf {
     ensure_class(&db, "unit__node", &["unit".into(), "node".into()], U).unwrap();
     ensure_class(&db, "link__node", &["unit__node".into(), "node".into()], U).unwrap();
     ensure_class(&db, "refines", &["node".into(), "node".into()], U).unwrap();
-    set_class_refinement(&db, "refines", true, U).unwrap();
+    set_class_role(&db, "refines", ClassRole::Refinement, false, U).unwrap();
     for u in ["u1", "u2"] {
         ensure_entity(&db, "unit", Some(u), &[], U).unwrap();
     }

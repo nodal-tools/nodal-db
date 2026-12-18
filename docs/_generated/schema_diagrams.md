@@ -199,6 +199,7 @@ erDiagram
         BOOLEAN active_by_default
         BOOLEAN required
         INTEGER display_order
+        VARCHAR role
     }
     entity_class_dimension {
         BIGINT entity_class_id FK
@@ -255,6 +256,7 @@ erDiagram
     | `entity_class` | `active_by_default` | `BOOLEAN` |  |  |
     | `entity_class` | `required` | `BOOLEAN` |  |  |
     | `entity_class` | `display_order` | `INTEGER` | yes |  |
+    | `entity_class` | `role` | `VARCHAR` |  |  |
     | `entity_class` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_class` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_class` | `version` | `INTEGER` |  |  |

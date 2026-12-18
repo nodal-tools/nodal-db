@@ -142,6 +142,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_plain(r: &crate::types::ClassRole) -> bool {
+    *r == crate::types::ClassRole::Plain
+}
+
 // ---------------------------------------------------------------------------
 // Object model (template_ir_plan §2.2)
 // ---------------------------------------------------------------------------
@@ -262,6 +266,12 @@ pub struct Class {
     /// Completeness marker (`audit_required_class_empty`).
     #[serde(default)]
     pub required: bool,
+    /// The class's role (`plain` when absent): `group` (0-D; its entities
+    /// are groups, the only groups membership may name; a seed membership's
+    /// group class must be one) or `refinement` (2-D; refinement links).
+    /// The template owns it for the classes it declares.
+    #[serde(default, skip_serializing_if = "is_plain")]
+    pub role: crate::types::ClassRole,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_order: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1577,6 +1587,16 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
     // --- classes: dimensions, parameters, types, defaults ---
     let mut effective_types: HashMap<(usize, usize), Vec<TypeDecl>> = HashMap::new();
     for (ci, c) in t.classes.iter().enumerate() {
+        if let Some(n) = c.role.required_dims() {
+            if c.dimensions.len() != n {
+                errs.push(format!(
+                    "class {:?}: role {} needs a class with {n} dimension(s) (it has {})",
+                    c.name,
+                    c.role,
+                    c.dimensions.len()
+                ));
+            }
+        }
         if c.dimensions.len() > 4 {
             errs.push(format!(
                 "class {:?}: {} dimensions exceeds the rank cap of 4",
@@ -2006,6 +2026,15 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
             }
         }
         for (mi, m) in seed.memberships.iter().enumerate() {
+            if let Some(&ci) = class_ix.get(&fold(&m.group.class)) {
+                if t.classes[ci].role != crate::types::ClassRole::Group {
+                    errs.push(format!(
+                        "seed.memberships[{mi}]: group class {:?} is not declared \
+                         role: group (membership needs a group of a group class)",
+                        m.group.class
+                    ));
+                }
+            }
             for (what, r) in [("group", &m.group), ("member", &m.member)] {
                 if !seeded.contains(&(fold(&r.class), fold(&r.entity))) {
                     errs.push(format!(
@@ -2364,6 +2393,10 @@ pub fn normalized_model(t: &Template) -> Value {
             opt(&mut m, "description", &c.description);
             m.insert("active_by_default".into(), json!(c.active_by_default));
             m.insert("required".into(), json!(c.required));
+            // Only when not plain: templates without roles keep their hash.
+            if c.role != crate::types::ClassRole::Plain {
+                m.insert("role".into(), json!(c.role.tag()));
+            }
             if let Some(o) = c.display_order {
                 m.insert("display_order".into(), json!(o));
             }

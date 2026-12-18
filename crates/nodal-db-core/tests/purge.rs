@@ -82,6 +82,7 @@ fn class(name: &str, dims: &[&str]) -> SC {
         name: name.into(),
         dims: dims.iter().map(|d| d.to_string()).collect(),
         description: None,
+        role: None,
     }
 }
 
@@ -131,6 +132,7 @@ fn membership(group: (&str, &str), member: (&str, &str), alt: Option<&str>) -> S
         },
         alternative: alt.map(Into::into),
         included: Some(true),
+        allow_role_mismatch: false,
     }
 }
 
@@ -160,6 +162,16 @@ fn purge1(db: &Path, scope: PS) -> WriteReport {
 fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
+    // `unit` holds the groups: a group class, registered in its own commit.
+    nodal_db_core::verbs::ensure_class(&db, "unit", &[], "t").unwrap();
+    nodal_db_core::verbs::set_class_role(
+        &db,
+        "unit",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
     call(
         &db,
         ChangeSet {

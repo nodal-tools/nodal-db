@@ -5,6 +5,74 @@ All notable changes to nodal-db are recorded here. The format follows
 version follows [Semantic Versioning](https://semver.org/). Each GitHub
 release copies its section of this file as its release notes.
 
+## [Unreleased] (0.2.0)
+
+**Breaking: schema version 9.** Files made by 0.1.0 (schema 8) cannot be
+written, compacted or extracted by this release: re-create them
+(`nodal-db init`, then import the data again). There is no migration
+before 1.0.0. Read-surface contract 1.10 (`contract_major` 1, `revision`
+10): the `entity_class` mirrors gain a column, which goes with the schema
+version.
+
+### Added
+
+- **Class roles.** `entity_class` has a `role` column: `plain` (the
+  default), `group` (a 0-D class whose entities are groups) or
+  `refinement` (a 2-D class whose entities are refinement links). It is
+  versioned with the class row, follows renames and is checked against the
+  class's shape on every path that sets it. Set it with
+  `CreateClass { role }` / `SetClassRole` structural changes (Python ops
+  `create_class` with `role`, `set_class_role`), so a class created as a
+  group can get members in the same save; with the verb
+  `verbs::set_class_role` / Python `db.set_class_role(class_name, role)`;
+  with the CLI `nodal-db class set-role DB CLASS ROLE`; and in templates
+  with a class's `role:` (templates own the roles of the classes they
+  declare; export writes them).
+- The advisory view `audit_membership_non_group_class` reports current
+  membership whose group is not of a group class.
+
+### Changed
+
+- **A membership write needs a group of a group class.** A `SetMembership`
+  (Python op `set_membership`) that adds a membership row whose group's
+  class role is not `group` is refused unless it sets
+  `allow_role_mismatch`; closing a row is always allowed. Moving a class
+  that has membership away from `group`, or a class that has entities
+  (links) away from `refinement`, needs the same flag (a template apply
+  that would do it is blocked). A template's seed memberships must use
+  groups of classes it declares `role: group`. `allow_role_mismatch` is the
+  one override for data that does not match its class's role.
+- **Resolution follows the role (behaviour change, read-surface revision
+  10).** `membership_resolved`, `membership_flat`, `membership_base_flat`,
+  `scenario_contents`, `scenario_diff`, `entity_activation_resolved` /
+  `entity_activation_in` (a group's deactivation propagating to its
+  members), `resolved_value_rows`, `audit_missing_required_value` (through
+  activation) and `audit_membership_cycle` (a cycle among membership of
+  non-group classes is no longer reported there; such rows show only in
+  `audit_membership_non_group_class`) read only membership whose group is a
+  current entity of a class with role `group`, as `realizes_edge` reads
+  only refinement classes. Other membership rows are kept, reported by
+  `audit_membership_non_group_class`, and ignored. A membership row whose
+  group entity is closed is no longer listed by `scenario_contents(…,
+  include_inactive := TRUE)`.
+- **Rust API (breaking for struct literals):** `StructuralChange::CreateClass`
+  gains `role: Option<ClassRole>`, `StructuralChange::SetMembership` gains
+  `allow_role_mismatch: bool`, and the template IR's `Class` gains
+  `role: ClassRole` (all serde-defaulted, so JSON/YAML inputs are
+  unaffected). New `StructuralChange::SetClassRole` and `types::ClassRole`.
+- `CreateClass` on an existing class now refuses a stated `role` that
+  differs from the class's role (before, a re-stated class was a NoOp);
+  without `role` it stays a NoOp.
+
+### Removed
+
+- The `refinement_classes` core database property (replaced by the
+  `refinement` role); `realizes_edge` reads the role. `refinement_classes`
+  is no longer a reserved key.
+- `verbs::set_class_refinement` / Python `db.set_class_refinement`
+  (replaced by `set_class_role`) and the constant
+  `verbs::REFINEMENT_CLASSES_KEY`.
+
 ## [0.1.0] - 2026-12-09
 
 The first public release, for test users.

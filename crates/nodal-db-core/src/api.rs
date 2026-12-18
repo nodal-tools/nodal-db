@@ -927,11 +927,6 @@ pub fn commit(
             &calls,
             purged_vocabulary || deleted_vocabulary,
         )?;
-        // A closed refinement class leaves the core's list in the same
-        // commit (one writer: the core).
-        if purged_vocabulary || deleted_vocabulary {
-            crate::verbs::prune_refinement_classes(conn, commit_id)?;
-        }
         // `tiers` lists the tiers written; the canonicalization noted every
         // value's tier, unchanged ones included.
         report.tiers.retain(|t| buffers.written_tiers.contains(t));
@@ -1005,6 +1000,7 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             n.nfc_in_place(name);
             dims.iter_mut().for_each(|d| n.nfc_in_place(d));
         }
+        StructuralChange::SetClassRole { class, .. } => n.nfc_in_place(class),
         StructuralChange::RenameClass {
             current, new_name, ..
         } => {

@@ -332,6 +332,8 @@ def activation_checks(workdir):
                     " valid_from_commit) VALUES (?, ?, ?, ?)", [sid, alt[a], rank, c])
 
     u = cls("u", True)
+    # u holds the groups (role 'group'); n stays plain
+    con.execute("UPDATE entity_class SET role = 'group' WHERE id = ?", [u[0]])
     n = cls("n", False)
     un = cls("u__n", True, (u[0], n[0]))
     uu = cls("u__u", True, (u[0], u[0]))
@@ -374,15 +376,21 @@ def activation_checks(workdir):
     for m in ("uM_member", "uM2_own_active"):
         con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
                     " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents["uG_group"], ents[m], c])
-    # an element-inactive entity is not a seed: make uX__uA a group of uC_norow
+    # an element-inactive entity is not a seed: uX__uA (2-D, so never a
+    # group) is the coarse end of a refinement link to uC_norow
+    uur = cls("uu_refines_u", True, (uu[0], u[0]))
+    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [uur[0]])
+    ent("uXuA_uC", uur, ("uX__uA", "uC_norow"))
+    # the role is the switch: membership whose group is of a plain class is
+    # ignored by resolution (nD is off in S by its own row; uX would be
+    # propagated off if this row counted)
     con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
                 " valid_from_commit) VALUES (?, ?, TRUE, ?)",
-                [ents["uX__uA"], ents["uC_norow"], c])
+                [ents["nD_act_lo_inact_hi"], ents["uX"], c])
     # refinement: class u__u is NOT a refinement class; add one
     ref = cls("u_refines_u", True, (u[0], u[0]))
     ent("uP__uF", ref, ("uP_coarse", "uF_fine"))
-    con.execute("INSERT INTO database_property (key, value, owner, valid_from_commit) VALUES"
-                " ('refinement_classes', ?, 'core', ?)", [f"[{ref[0]}]", c])
+    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [ref[0]])
 
     want = {  # entity -> (active, active_source) in S
         "uA_inact_hi": (False, "own"), "uB_act_hi_inact_lo": (True, "own"),
@@ -398,7 +406,7 @@ def activation_checks(workdir):
         "uX__uA": (False, "element"), "uX__uE": (False, "element"),
         "uX__uM": (False, "element"), "nB__nB": (False, "default"),
         "uX__nA__uX": (False, "element"), "uX__nB__uX": (True, "default"),
-        "uP__uF": (False, "element"),
+        "uP__uF": (False, "element"), "uXuA_uC": (False, "element"),
     }
     names = {v: k for k, v in ents.items()}
     got = {names[e]: (a, s) for e, a, s in q(
@@ -413,8 +421,17 @@ def activation_checks(workdir):
           " entity_activation_resolved (one rule)",
           inact == {k: s for k, (a, s) in want.items() if not a}, str(inact))
     check("activation: an element-inactive entity is not a propagation seed"
-          " (uC_norow, member of element-inactive uX__uA, stays active)",
+          " (uC_norow, refined from element-inactive uX__uA, stays active)",
           got.get("uC_norow") == (True, "default"))
+    check("activation: membership with a group of a plain class does not propagate"
+          " (uX, member of own-inactive nD of plain class n, stays active)",
+          got.get("uX") == (True, "default"))
+    check("membership views ignore groups of non-group classes; the audit reports them",
+          q("SELECT count(*) FROM membership_resolved WHERE group_entity_id = ?",
+            [ents["nD_act_lo_inact_hi"]]) == [(0,)]
+          and q("SELECT count(*) FROM membership_base_flat WHERE group_entity_id = ?",
+                [ents["nD_act_lo_inact_hi"]]) == [(0,)]
+          and q("SELECT count(*) FROM audit_membership_non_group_class") == [(1,)])
 
     rows = q("SELECT entity, active FROM resolved_value_rows('s')")  # case-insensitive
     check("resolved_value_rows: only the scenario's active entities, `active` TRUE",
@@ -447,7 +464,7 @@ def activation_checks(workdir):
           str(contents("")))
     check("scenario_contents(include_inactive := TRUE): every entity and membership",
           contents(", include_inactive := TRUE") == sorted(
-              [("uC_norow", "uX__uA", True), ("uG_group", None, False),
+              [("uC_norow", None, True), ("uG_group", None, False),
                ("uM2_own_active", "uG_group", True), ("uM_member", "uG_group", False),
                ("uX__uA", None, False)], key=str),
           str(contents(", include_inactive := TRUE")))
@@ -477,8 +494,9 @@ def activation_checks(workdir):
                ("mM", "gA", True), ("mM", "gB_off", True), ("mN", "gA", True),
                ("mN", "gC_on", True)], key=str),
           str(nested(", include_inactive := TRUE")))
-    # a current membership row whose group entity is closed out: include_inactive
-    # keeps the member's row with NULL group (as before), the default drops it
+    # a current membership row whose group entity is closed out: resolution
+    # reads only groups that are current entities of a group class, so the
+    # dangling row is ignored either way (audit_dangling_ref reports it)
     gx = ent("gX_closed", u)
     con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
                 " valid_from_commit) VALUES (?, ?, TRUE, ?)", [gx, ents["mN"], c])
@@ -487,8 +505,8 @@ def activation_checks(workdir):
     n_incl = q("SELECT count(*) FROM scenario_contents('S', include_inactive := TRUE)"
                " WHERE entity = 'mN'")[0][0]
     n_def = q("SELECT count(*) FROM scenario_contents('S') WHERE entity = 'mN'")[0][0]
-    check("scenario_contents: a membership in a closed-out group: include_inactive keeps the"
-          " row (NULL group), the default leaves it out", (n_incl, n_def) == (3, 2),
+    check("scenario_contents: a membership in a closed-out group is ignored",
+          (n_incl, n_def) == (2, 2),
           f"{n_incl}, {n_def}")
     # a second scenario without `hi`: uA active again, so its lo value is back
     s2 = nextval(con, "seq_scenario")
@@ -960,6 +978,21 @@ def main():
                 [west, node_b, high, c2])
     insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
            [west, high, False, c2])
+    # group classes: while node_group is plain, its three membership rows
+    # (two base, one alternative-scoped) are outside the group classes
+    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class"
+                    " WHERE group_entity_id = ? AND group_class_id = ?",
+                    [west, node_group]).fetchone()[0]
+    check("group classes: audit_membership_non_group_class reports membership of a"
+          " plain class (base + alternative rows)", n == 3, f"n={n}")
+    con.execute("UPDATE entity_class SET role = 'group' WHERE id = ?", [node_group])
+    roles = con.execute("SELECT role, count(*) FROM entity_class_current"
+                        " GROUP BY role ORDER BY role").fetchall()
+    check("class roles: the column defaults to 'plain'; node_group is the group class",
+          dict(roles).get("group") == 1 and dict(roles).get("plain", 0) > 0, str(roles))
+    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class").fetchone()[0]
+    check("group classes: audit clean once the class is a group class", n == 0, f"n={n}")
+
 
     # scalars
     write_scalar(con, c2, node_a, demand, base, "float", "v_float", 10.0)
@@ -1038,10 +1071,8 @@ def main():
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
                 " dimension_class_id, valid_from_commit) VALUES (?, 1, ?, ?), (?, 2, ?, ?)",
                 [realizes_cls, plant_cls, c2, realizes_cls, comp_cls, c2])
-    # a refinement class is one the core lists (never a name rule); the
-    # core writes the list in exactly this form
-    insert("database_property", "key, value, owner, valid_from_commit",
-           ["refinement_classes", f"[{realizes_cls}]", "core", c2])
+    # a refinement class is one whose role says so (never a name rule)
+    con.execute("UPDATE entity_class SET role = 'refinement' WHERE id = ?", [realizes_cls])
     # a class merely NAMED like the old marker prefix is not one
     decoy_cls = new_class("realizes_decoy")
     con.execute("INSERT INTO entity_class_dimension (entity_class_id, position,"
@@ -1325,6 +1356,7 @@ def main():
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
                  "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
         check(f"{view} clean", n == 0, f"n={n}")
@@ -2152,17 +2184,31 @@ def main():
           one("SELECT name FROM entity_class WHERE id = ?", hcls) == ("5week-invest",)
           and one("SELECT name FROM entity WHERE id = ?", hent) == ("gen-1 (wind)",))
 
+    # ---- class roles: the CHECK (autocommit: a refused statement is alone)
+    try:
+        con.execute("UPDATE entity_class SET role = 'grouping' WHERE id = ?", [node_group])
+        bad = False
+    except duckdb.ConstraintException:
+        bad = True
+    check("class roles: the CHECK refuses a role outside plain/group/refinement", bad)
+
     # ---- F10/M2: membership cycle surfaces, incl. the scenario-free base branch
+    # (a 2-cycle between two groups of the group class node_group)
     con.execute("BEGIN")
+    east = one("INSERT INTO entity (entity_class_id, name, valid_from_commit)"
+               " VALUES (?, 'east', ?) RETURNING id", node_group, c3)[0]
     con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                " valid_from_commit) VALUES (?, ?, TRUE, ?)", [node_a, west, c3])
+                " valid_from_commit) VALUES (?, ?, TRUE, ?), (?, ?, TRUE, ?)",
+                [east, west, c3, west, east, c3])
     con.execute("COMMIT")
     cyc = allrows("SELECT DISTINCT scenario_id IS NULL AS base_branch FROM audit_membership_cycle")
-    check("F10/M2: 2-cycle west<->node_a fires audit_membership_cycle in both branches",
+    check("F10/M2: 2-cycle west<->east fires audit_membership_cycle in both branches",
           sorted(x[0] for x in cyc) == [False, True], str(cyc))
     n = one("SELECT count(*) FROM membership_base_flat")[0]
     check("M2: base membership flattening not gated on scenarios", n > 0, f"n={n}")
-    con.execute("DELETE FROM membership WHERE group_entity_id = ?", [node_a])
+    con.execute("DELETE FROM membership WHERE group_entity_id = ? OR member_entity_id = ?",
+                [east, east])
+    con.execute("DELETE FROM entity WHERE id = ?", [east])
 
     # ---- M1: value_metadata_link dangling entity / dangling triple
     con.execute("BEGIN")
@@ -2583,6 +2629,7 @@ def main():
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
                  "audit_realizes_cycle", "audit_dangling_semantic_ref",
+                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:
         n = one(f"SELECT count(*) FROM {view}")[0]

@@ -77,26 +77,46 @@ QUALIFY n_candidates > 1;
 -- binds at creation, and it reads the activation rule.)
 
 -- ---------------------------------------------------------------------------
+-- The membership rows that resolution reads: current rows whose group
+-- entity is a current entity of a class with role 'group'. The role is the
+-- switch, as for refinement links (`realizes_edge`): membership whose group
+-- is of another class (written with `allow_role_mismatch`, or left by a
+-- role change with it) is ignored by every resolution view and reported by
+-- `audit_membership_non_group_class`. The group-class entities are found
+-- first (a scan of the few group classes' entities), then the membership
+-- rows by a hash semi-join: no per-row lookup.
+-- @surface: internal
+CREATE VIEW membership_in_group_class AS
+SELECT m.group_entity_id, m.member_entity_id, m.alternative_id, m.included
+FROM membership m
+WHERE m.valid_to_commit IS NULL
+  AND m.group_entity_id IN (
+    SELECT _mg_e.id FROM entity _mg_e
+    JOIN entity_class _mg_ec
+      ON _mg_ec.id = _mg_e.entity_class_id AND _mg_ec.valid_to_commit IS NULL
+     AND _mg_ec.role = 'group'
+    WHERE _mg_e.valid_to_commit IS NULL);
+
 -- Membership resolution, pass 1: base membership
 -- (alternative_id NULL, rank 0) overridden by the highest-ranked
--- alternative-scoped row per (scenario, group, member).
+-- alternative-scoped row per (scenario, group, member). Groups of group
+-- classes only (`membership_in_group_class`).
 -- @surface: stable
 CREATE VIEW membership_resolved AS
 WITH cand AS (
   SELECT s.id AS scenario_id, m.group_entity_id, m.member_entity_id, m.included, 0::INTEGER AS rank
-  FROM membership m
+  FROM membership_in_group_class m
   CROSS JOIN scenario s
-  WHERE m.alternative_id IS NULL AND m.valid_to_commit IS NULL AND s.valid_to_commit IS NULL
+  WHERE m.alternative_id IS NULL AND s.valid_to_commit IS NULL
   UNION ALL
   -- alternative-scoped rows require a current alternative and scenario
   -- (critique F1, same currency rule as value candidacy):
   SELECT sa.scenario_id, m.group_entity_id, m.member_entity_id, m.included, sa.rank
-  FROM membership m
+  FROM membership_in_group_class m
   JOIN scenario_alternative sa
     ON sa.alternative_id = m.alternative_id AND sa.valid_to_commit IS NULL
   JOIN alternative al ON al.id = m.alternative_id AND al.valid_to_commit IS NULL
   JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL
-  WHERE m.valid_to_commit IS NULL
 )
 SELECT scenario_id, group_entity_id, member_entity_id, included, rank
 FROM cand
@@ -127,19 +147,22 @@ SELECT * FROM flat;
 -- Base-only membership flattening, NOT gated on scenarios (a model must
 -- be definable "with everything on Base", and with
 -- zero scenarios the scenario-scoped views above are empty — base
--- membership and its cycles would be invisible). Rank-0 rows only.
+-- membership and its cycles would be invisible). Rank-0 rows only; groups of
+-- group classes only.
 -- @surface: stable
 CREATE VIEW membership_base_flat AS
-WITH RECURSIVE flat(group_entity_id, member_entity_id) AS (
+WITH RECURSIVE
+_mb_base AS (
   SELECT group_entity_id, member_entity_id
-  FROM membership
-  WHERE alternative_id IS NULL AND included AND valid_to_commit IS NULL
+  FROM membership_in_group_class
+  WHERE alternative_id IS NULL AND included
+),
+flat(group_entity_id, member_entity_id) AS (
+  SELECT group_entity_id, member_entity_id FROM _mb_base
   UNION
   SELECT f.group_entity_id, m.member_entity_id
   FROM flat f
-  JOIN membership m
-    ON m.group_entity_id = f.member_entity_id
-   AND m.alternative_id IS NULL AND m.included AND m.valid_to_commit IS NULL
+  JOIN _mb_base m ON m.group_entity_id = f.member_entity_id
 )
 SELECT * FROM flat;
 
@@ -147,17 +170,14 @@ SELECT * FROM flat;
 -- at two resolutions, from the links of the refinement classes. (Decision
 -- 13, multifidelity_entity_linking §7: an ESM plant -> its power-system
 -- components.) A refinement link is an ordinary 2-D relationship entity (position 1 =
--- coarse, position 2 = fine) of a REFINEMENT CLASS: a class listed in the
--- core property `refinement_classes` (a JSON array of entity_class ids,
--- ascending, e.g. `[12,40]`), which only the core writes
--- (`verbs::set_class_refinement`; Python `db.set_class_refinement`). A
--- class name means nothing here (0.x before the format freeze used the name
--- prefix `realizes`). Structural and scenario-independent (current rows
--- only): it does NOT read entity_activation_resolved, so there is no view
--- cycle. This is a structural resolution, never a value transform:
--- capacity->P_max stays tool-side (invariant 2).
--- The list is parsed without the json extension: the core writes it in
--- exactly this canonical form (digits and commas inside brackets).
+-- coarse, position 2 = fine) of a REFINEMENT CLASS: a class whose
+-- `entity_class.role` is 'refinement' (set by the core: `CreateClass` /
+-- `SetClassRole`, `verbs::set_class_role`, Python `db.set_class_role`, a
+-- template's `role:`). A class name means nothing here. Structural and
+-- scenario-independent (current rows only): it does NOT read
+-- entity_activation_resolved, so there is no view cycle. This is a
+-- structural resolution, never a value transform: capacity->P_max stays
+-- tool-side (invariant 2).
 -- @surface: stable
 CREATE VIEW realizes_edge AS
 SELECT ee1.element_entity_id AS coarse_id,
@@ -167,9 +187,7 @@ JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL
 JOIN entity_element ee1 ON ee1.entity_id = r.id AND ee1.position = 1 AND ee1.valid_to_commit IS NULL
 JOIN entity_element ee2 ON ee2.entity_id = r.id AND ee2.position = 2 AND ee2.valid_to_commit IS NULL
 WHERE r.valid_to_commit IS NULL
-  AND ec.id IN (SELECT TRY_CAST(unnest(string_split(trim(value, '[]'), ',')) AS BIGINT)
-                FROM database_property
-                WHERE lower(key) = 'refinement_classes' AND valid_to_commit IS NULL);
+  AND ec.role = 'refinement';
 
 -- Own activation rows: per (scenario, entity), the entity_alternative row of
 -- the highest-ranked current alternative of the scenario. `sid` NULL = every

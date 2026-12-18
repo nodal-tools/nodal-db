@@ -142,19 +142,70 @@ def test_deletes_and_refusals(db):
                                      "value": "x"}], user="t")
 
 
-def test_created_by_and_refinement_classes(db):
+def role(db, cls):
+    return one(db, f"SELECT role FROM entity_class_current WHERE name = '{cls}'")["role"]
+
+
+def test_created_by_and_refinement_role(db):
     created_by = db.database_property("created_by")
     assert created_by.startswith("nodal-db-core " + nodal_db.__version__), created_by
     db.ensure_class("plant", user="t")
     db.ensure_class("gen", user="t")
     db.ensure_class("plant_gen", ["plant", "gen"], user="t")
-    db.set_class_refinement("plant_gen", True, user="t")
-    cid = one(db, "SELECT id FROM entity_class_current WHERE name = 'plant_gen'")["id"]
-    assert db.database_property("refinement_classes") == f"[{cid}]"
-    with pytest.raises(nodal_db.ApiError, match="exactly two"):
-        db.set_class_refinement("plant", True, user="t")
-    db.set_class_refinement("plant_gen", False, user="t")
+    db.set_class_role("plant_gen", "refinement", user="t")
+    assert role(db, "plant_gen") == "refinement"
+    with pytest.raises(nodal_db.ApiError, match="role refinement needs 2"):
+        db.set_class_role("plant", "refinement", user="t")
+    with pytest.raises(ValueError, match="plain"):
+        db.set_class_role("plant", "grouping", user="t")
+    db.set_class_role("plant_gen", "plain", user="t")
+    assert role(db, "plant_gen") == "plain"
     assert db.database_property("refinement_classes") is None
+
+
+def test_group_role_gates_membership(db):
+    db.ensure_class("node", user="t")
+    db.ensure_class("region", user="t")
+    db.ensure_class("pair", ["node", "node"], user="t")
+    db.ensure_entity("node", "n1", user="t")
+    db.ensure_entity("node", "n2", user="t")
+    db.ensure_entity("region", "r1", user="t")
+    member = {"op": "set_membership", "group": ("region", "r1"), "member": ("node", "n1"),
+              "included": True}
+    with pytest.raises(nodal_db.ApiError, match="not a group class"):
+        db.commit_structural([member], user="t")
+    with pytest.raises(nodal_db.ApiError, match="role group needs 0"):
+        db.set_class_role("pair", "group", user="t")
+    db.set_class_role("region", "group", user="t")
+    assert role(db, "region") == "group"
+    db.commit_structural([member], user="t")
+    # A node group needs the flag, and the audit reports it.
+    node_group = {"op": "set_membership", "group": ("node", "n1"), "member": ("node", "n2"),
+                  "included": True}
+    with pytest.raises(nodal_db.ApiError, match="allow_role_mismatch"):
+        db.commit_structural([node_group], user="t")
+    db.commit_structural([dict(node_group, allow_role_mismatch=True)], user="t")
+    n = one(db, "SELECT count(*) AS n FROM audit_membership_non_group_class")["n"]
+    assert n == 1
+    # Leaving the group role with membership needs the flag too.
+    with pytest.raises(nodal_db.ApiError, match="current membership"):
+        db.set_class_role("region", "plain", user="t")
+    db.set_class_role("region", "plain", user="t", allow_role_mismatch=True)
+    assert role(db, "region") == "plain"
+
+
+def test_class_created_as_group_gets_members_in_one_save(db):
+    db.ensure_class("node", user="t")
+    db.ensure_entity("node", "n1", user="t")
+    report = db.commit_structural([
+        {"op": "create_class", "name": "zone", "role": "group"},
+        {"op": "create_entity", "class": "zone", "name": "z1"},
+        {"op": "set_membership", "group": ("zone", "z1"), "member": ("node", "n1"),
+         "included": True},
+        {"op": "set_class_role", "class": "node", "role": "group"},
+    ], user="t")
+    assert report["commit_id"] > 0
+    assert role(db, "zone") == "group" and role(db, "node") == "group"
 
 
 def test_misspelled_keys_are_refused(db):

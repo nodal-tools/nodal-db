@@ -4,7 +4,7 @@
 //!
 //! **The verbs**: [`ensure_alternative`], [`set_scenario_alternatives`],
 //! [`set_entity_activation`], [`set_class_active_by_default`],
-//! [`set_class_refinement`], [`ensure_class`],
+//! [`set_class_role`], [`ensure_class`],
 //! [`ensure_parameter`], [`ensure_entity`],
 //! [`stamp_template_identity`].
 //!
@@ -40,7 +40,7 @@ use crate::entity_tuple::TupleIndex;
 use crate::error::DbError;
 use crate::property;
 use crate::structural::{
-    apply_create_entity, apply_create_entity_class, apply_create_parameter,
+    apply_create_entity, apply_create_entity_class, apply_create_parameter, apply_set_class_role,
     apply_set_entity_activation, apply_set_scenario_alternatives, check_class_dims,
     effective_entity_name, entity_class_shape, validate_type_decls, verify_entity_elements,
 };
@@ -50,7 +50,7 @@ use crate::template::reconcile::{
 };
 use crate::text::nfc;
 use crate::text::NameFolds;
-use crate::types::{charset_ok, fold};
+use crate::types::{charset_ok, fold, ClassRole};
 
 /// Every name of `names` in NFC (the text rule, `text.rs`).
 fn nfc_all(names: &[String]) -> Vec<String> {
@@ -328,129 +328,46 @@ pub fn set_class_active_by_default(
     })
 }
 
-/// The core property that lists the refinement classes (read by the
-/// `realizes_edge` view): a JSON array of `entity_class` ids, ascending and
-/// without spaces (`[12,40]`); absent when there are none.
-pub const REFINEMENT_CLASSES_KEY: &str = "refinement_classes";
-
-/// Parse the stored [`REFINEMENT_CLASSES_KEY`] value (ids that do not parse
-/// are skipped, as the view's `TRY_CAST` skips them).
-fn parse_class_ids(value: &str) -> Vec<i64> {
-    value
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .filter_map(|s| s.trim().parse().ok())
-        .collect()
-}
-
-/// The canonical stored form of a refinement-class id set.
-fn format_class_ids(ids: &std::collections::BTreeSet<i64>) -> String {
-    let parts: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
-    format!("[{}]", parts.join(","))
-}
-
-/// The current refinement classes, by id.
-fn refinement_class_ids(conn: &Connection) -> Result<std::collections::BTreeSet<i64>, DbError> {
-    Ok(property::read(conn, REFINEMENT_CLASSES_KEY)?
-        .map(|v| parse_class_ids(&v).into_iter().collect())
-        .unwrap_or_default())
-}
-
-/// Drop the ids of closed classes from [`REFINEMENT_CLASSES_KEY`] at commit
-/// `c`, in the commit that closed them (object deletes, purges, the
-/// template's `drop_class`): the list names current classes only, so a
-/// deleted class leaves no trace a reader could mistake for a live one. A
-/// no-op when nothing changes.
-pub(crate) fn prune_refinement_classes(conn: &Connection, c: i64) -> Result<(), DbError> {
-    let ids = refinement_class_ids(conn)?;
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let mut live = std::collections::BTreeSet::new();
-    for id in &ids {
-        let n: i64 = conn.query_row(
-            "SELECT count(*) FROM entity_class WHERE id = ? AND valid_to_commit IS NULL",
-            params![id],
-            |r| r.get(0),
-        )?;
-        if n > 0 {
-            live.insert(*id);
-        }
-    }
-    if live == ids {
-        Ok(())
-    } else if live.is_empty() {
-        property::clear_core(conn, c, REFINEMENT_CLASSES_KEY)
-    } else {
-        property::set_core(conn, c, REFINEMENT_CLASSES_KEY, &format_class_ids(&live))
-    }
-}
-
-/// Mark (or with `refinement = false`, unmark) `class` as a refinement
-/// class. Every current entity of a refinement class is a refinement link:
-/// its element 1 is the coarse entity and element 2 the fine one, and an
-/// explicit deactivation of the coarse entity propagates to the fine one in
-/// every scenario (`realizes_edge`, `entity_activation_resolved`). The class
-/// must have exactly two dimensions. The marker is the core property
-/// [`REFINEMENT_CLASSES_KEY`], keyed by class id, so it follows renames; a
-/// class name has no meaning of its own. Idempotent: no change burns no
+/// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
+/// entities are groups; membership rows may name only a group of a `Group`
+/// class unless the write sets `allow_role_mismatch`), `Refinement` (a 2-D
+/// class whose entities are refinement links, `realizes_edge`) or `Plain`.
+/// The role is a versioned column of the class row
+/// (`entity_class.role`), so it follows renames and goes with the class.
+///
+/// Moving a class that has current membership rows (groups of the class)
+/// away from `Group`, or one that has current entities (links) away from
+/// `Refinement`, is refused unless `allow_role_mismatch`: the data then
+/// stays and no longer counts in resolution (the membership is reported by
+/// `audit_membership_non_group_class`). The own-commit
+/// form of [`StructuralChange::SetClassRole`] (one applier,
+/// `structural::apply_set_class_role`). Idempotent: an equal role burns no
 /// commit.
-pub fn set_class_refinement(
+///
+/// [`StructuralChange::SetClassRole`]: crate::types::StructuralChange::SetClassRole
+pub fn set_class_role(
     db: &Path,
     class: &str,
-    refinement: bool,
+    role: ClassRole,
+    allow_role_mismatch: bool,
     user: &str,
 ) -> Result<(), DbError> {
     // Names in NFC (the text rule, `text.rs`).
     let class = &*nfc(class);
     require_user(user)?;
     require_name("class", class)?;
-    // The class id, after checking a new refinement class's shape.
-    let class_id = |conn: &Connection| -> Result<i64, DbError> {
-        let cid = lookup_entity_class(conn, class)?.ok_or_else(|| {
-            DbError::Api(format!("set_class_refinement: class {class:?} not found"))
-        })?;
-        if refinement {
-            let dims: i64 = conn.query_row(
-                "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
-                params![cid],
-                |r| r.get(0),
-            )?;
-            if dims != 2 {
-                return Err(DbError::Api(format!(
-                    "set_class_refinement: class {class:?} has {dims} dimension(s); a \
-                     refinement class has exactly two (coarse, fine)"
-                )));
-            }
-        }
-        Ok(cid)
-    };
     let noop = with_read_plain(db, |conn| {
-        let cid = class_id(conn)?;
-        Ok(refinement_class_ids(conn)?.contains(&cid) == refinement)
+        let cid = lookup_entity_class(conn, class)?
+            .ok_or_else(|| DbError::Api(format!("set_class_role: class {class:?} not found")))?;
+        Ok(read_ec_row(conn, cid)?.role == role)
     })?;
     if noop {
         return Ok(());
     }
-    let msg = format!("set_class_refinement {class} = {refinement}");
+    let msg = format!("set_class_role {class} = {role}");
     core_write_txn_retrying(db, user, &msg, |conn, c| {
-        let cid = class_id(conn)?;
-        let mut ids = refinement_class_ids(conn)?;
-        let changed = if refinement {
-            ids.insert(cid)
-        } else {
-            ids.remove(&cid)
-        };
-        if !changed {
-            return Ok(()); // raced into the desired state
-        }
-        if ids.is_empty() {
-            property::clear_core(conn, c, REFINEMENT_CLASSES_KEY)
-        } else {
-            property::set_core(conn, c, REFINEMENT_CLASSES_KEY, &format_class_ids(&ids))
-        }
+        apply_set_class_role(conn, c, class, role, allow_role_mismatch, &mut no_report())
+            .map(|_| ())
     })
 }
 
@@ -538,7 +455,8 @@ pub fn ensure_class(db: &Path, name: &str, dims: &[String], user: &str) -> Resul
     let msg = format!("ensure_class {name} [{}]", dims.join(", "));
     // The shared applier is the one class-create body (invariant 2).
     core_write_txn_retrying(db, user, &msg, |conn, c| {
-        apply_create_entity_class(conn, c, name, dims, None, &mut no_report()).map(|(id, _)| id)
+        apply_create_entity_class(conn, c, name, dims, None, None, &mut no_report())
+            .map(|(id, _)| id)
     })
 }
 

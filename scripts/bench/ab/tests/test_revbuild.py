@@ -255,5 +255,44 @@ class CargoEnvTest(unittest.TestCase):
         self.assertNotIn("RUSTC_WRAPPER", env)
 
 
+
+class ClaimTargetTest(unittest.TestCase):
+    """A target directory shared between checkouts: switching checkouts
+    touches the new one (its units must not look fresh against the other
+    checkout's build); building the same checkout again touches nothing."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="revbuild-claim-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.target = os.path.join(self.dir, "target")
+        self.a = os.path.join(self.dir, "a")
+        self.b = os.path.join(self.dir, "b")
+        for root in (self.a, self.b):
+            write(os.path.join(root, "crates", "x", "src", "lib.rs"), "fn f() {}\n")
+            os.utime(os.path.join(root, "crates", "x", "src", "lib.rs"), (1000, 1000))
+
+    def mtime(self, root):
+        return os.path.getmtime(os.path.join(root, "crates", "x", "src", "lib.rs"))
+
+    def test_switching_checkouts_touches_the_new_one(self):
+        revbuild.claim_target(self.target, self.a)
+        self.assertGreater(self.mtime(self.a), 1000, "first claim: no marker yet")
+        revbuild.claim_target(self.target, self.b)
+        self.assertGreater(self.mtime(self.b), 1000)
+        os.utime(os.path.join(self.a, "crates", "x", "src", "lib.rs"), (1000, 1000))
+        revbuild.claim_target(self.target, self.a)
+        self.assertGreater(self.mtime(self.a), 1000, "back to a: touched again")
+
+    def test_the_same_checkout_is_left_alone(self):
+        revbuild.claim_target(self.target, self.a)
+        os.utime(os.path.join(self.a, "crates", "x", "src", "lib.rs"), (1000, 1000))
+        revbuild.claim_target(self.target, self.a)
+        self.assertEqual(self.mtime(self.a), 1000)
+
+    def test_no_source_root_is_a_no_op(self):
+        revbuild.claim_target(self.target, None)
+        self.assertFalse(os.path.exists(self.target))
+
+
 if __name__ == "__main__":
     unittest.main()

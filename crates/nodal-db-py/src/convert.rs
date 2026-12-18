@@ -20,12 +20,13 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, CoveredWrites, CoveringDelete, EntityAddr, LicenseFields,
-    LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
-    ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
-    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RoleSel, Scope,
-    SourceFields, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, Subject,
-    TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, EntityAddr,
+    LicenseFields, LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome,
+    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview,
+    ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest,
+    PurgeScope, Ref, RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect,
+    StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr,
+    ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -710,6 +711,15 @@ fn entity_addr_from_py(obj: &Bound<'_, PyAny>) -> PyResult<EntityAddr> {
     })
 }
 
+/// A class role tag: `"plain"`, `"group"` or `"refinement"`.
+pub(crate) fn class_role_from_str(s: &str) -> PyResult<ClassRole> {
+    ClassRole::parse(s).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "role must be \"plain\", \"group\" or \"refinement\", got {s:?}"
+        ))
+    })
+}
+
 /// Collect an optional iterable of `"op"`-keyed dicts into `StructuralChange`s.
 pub(crate) fn structural_changes_from_py(
     obj: Option<&Bound<'_, PyAny>>,
@@ -774,6 +784,14 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             name: req_str(obj, &op, "name")?,
             dims: str_list(obj, "dims")?,
             description: opt_str(obj, "description")?,
+            role: opt_str(obj, "role")?
+                .map(|r| class_role_from_str(&r))
+                .transpose()?,
+        },
+        "set_class_role" => StructuralChange::SetClassRole {
+            class: req_str(obj, &op, "class")?,
+            role: class_role_from_str(&req_str(obj, &op, "role")?)?,
+            allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,
@@ -815,6 +833,7 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 member,
                 alternative: opt_str(obj, "alternative")?,
                 included: opt_bool(obj, "included")?,
+                allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
             }
         }
         other => {

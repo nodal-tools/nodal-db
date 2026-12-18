@@ -30,7 +30,7 @@ as the object.
 | **stable** | The API: a documented name, parameters, columns (name, type, order) and semantics. | New columns appended at the end; new objects; speed-ups and bug fixes that keep the documented semantics. |
 | **mirror** | `<table>_current` and `<table>_asof(c)`: one base table's real (non-generated) columns under one validity predicate. | Columns follow the table, so they change only with a schema version. Select them by name. The mirror names are stable. |
 | **advisory** | The `audit_*` reports. A non-empty result is a finding, one row per finding (`audit_health` and `audit_erasure` are inventories). | Their columns may change in any revision: display or count them, never decode them by position. |
-| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`, `entity_activation_resolved_in`). | Anything, including removal. Not for outside readers. |
+| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `membership_in_group_class`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`, `entity_activation_resolved_in`). | Anything, including removal. Not for outside readers. |
 
 Read through stable and mirror objects, never through internal ones and
 never through the base tables. The [reference](#reference) below lists
@@ -104,6 +104,7 @@ other names, for example a prefix of your tool's.
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
+| Which classes hold groups (where to offer membership editing, empty groups included) | `entity_class_current WHERE role = 'group'` | Membership rows show only groups that have members; see [Class roles](../usage.md#class-roles). |
 | Past state | `<table>_asof(c)`, `value_array_asof_for(c, …)` | They fail loudly instead of answering when an erasure removed content of that commit. |
 | Every position of every axis | `axis_position` | For audits and exports only: it expands every axis of the file, so never join it in a read path. |
 
@@ -202,7 +203,7 @@ and the reason, `active_source`:
 | `active_source` | Meaning |
 |---|---|
 | `own` | the entity's own activation row (`entity_alternative`) in the highest-ranked alternative of the scenario that has one |
-| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership, also nested), or the coarse entity of a [refinement link](../usage.md#refinement-links), switches it off. Only an explicit deactivation propagates, and an own row stops it |
+| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or the coarse entity of a [refinement link](../usage.md#refinement-links), switches it off. Only an explicit deactivation propagates, and an own row stops it |
 | `default` | neither: the class's `active_by_default` |
 | `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements). This wins over the entity's own active row, and it does not propagate further |
 
@@ -218,7 +219,17 @@ Activation rows of alternatives outside the scenario play no part.
   not listed in A); an entity left with no active group appears with
   `in_group` NULL. This is what a model should get. `include_inactive := TRUE` lists every entity and membership with
   its activation, as an editor shows them. The membership views
-  (`membership_resolved`, `membership_flat`) are not filtered.
+  (`membership_resolved`, `membership_flat`) are not filtered by
+  activation.
+- Every membership reader (`membership_resolved`, `membership_flat`,
+  `membership_base_flat`, `scenario_contents`, `scenario_diff`, the
+  activation propagation and so `resolved_value_rows` and
+  `audit_missing_required_value`, and `audit_membership_cycle`, which no
+  longer sees cycles among such rows) reads only rows whose group is a current entity
+  of a class with role `group`; other rows (written with
+  `allow_role_mismatch`) are ignored and reported by
+  `audit_membership_non_group_class`. Likewise `realizes_edge` reads only
+  classes with role `refinement`. The role is the switch for both.
 - The id-level views (`scenario_value_candidate`,
   `scenario_value_resolved`, `scenario_value_conflict`) list every entity;
   join `entity_activation_resolved` on (`scenario_id`, `entity_id`) for
@@ -295,7 +306,10 @@ What nodal-db does with a file whose surface differs from its own:
   `ReadSurfaceStale` (`conn::with_read`). From 1.0.0 the objects of one
   contract major are compatible; **through 0.x a revision may change what
   an object returns** (revision 9: `resolved_value_rows` leaves out
-  inactive entities), so on an older file such a read returns the older
+  inactive entities; revision 10: the membership views, activation and
+  the audits built on them (`audit_membership_cycle`,
+  `audit_missing_required_value`) read only groups of classes with role
+  `group`), so on an older file such a read returns the older
   answer until the file is refreshed. A file of another contract major is always read
   through this build's objects. Do not `ATTACH` another nodal-db file
   inside such a read: the temporary copies would shadow its views too.

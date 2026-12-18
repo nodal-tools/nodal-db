@@ -44,8 +44,8 @@ use crate::template::reconcile::{
 };
 use crate::text::NameFolds;
 use crate::types::{
-    charset_ok, fold, EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef,
-    StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, WriteReport,
+    charset_ok, fold, ClassRole, EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind,
+    ObjectRef, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, WriteReport,
 };
 
 // ---------------------------------------------------------------------------
@@ -183,6 +183,7 @@ fn apply_one(
             member,
             alternative,
             included,
+            allow_role_mismatch,
         } => {
             let (id, e) = apply_set_membership(
                 conn,
@@ -191,6 +192,7 @@ fn apply_one(
                 member,
                 alternative.as_deref(),
                 *included,
+                *allow_role_mismatch,
                 folds,
             )?;
             (StructuralKind::Membership, id, e)
@@ -217,9 +219,25 @@ fn apply_one(
             name,
             dims,
             description,
+            role,
         } => {
-            let (id, e) =
-                apply_create_entity_class(conn, c, name, dims, description.as_deref(), folds)?;
+            let (id, e) = apply_create_entity_class(
+                conn,
+                c,
+                name,
+                dims,
+                description.as_deref(),
+                *role,
+                folds,
+            )?;
+            (StructuralKind::Class, id, e)
+        }
+        StructuralChange::SetClassRole {
+            class,
+            role,
+            allow_role_mismatch,
+        } => {
+            let (id, e) = apply_set_class_role(conn, c, class, *role, *allow_role_mismatch, folds)?;
             (StructuralKind::Class, id, e)
         }
         StructuralChange::RenameClass {
@@ -462,7 +480,9 @@ impl CallTouches {
             StructuralChange::CreateEntity { .. } | StructuralChange::RenameEntity { .. } => {
                 self.entities.insert(object_id);
             }
-            StructuralChange::CreateClass { .. } | StructuralChange::RenameClass { .. } => {
+            StructuralChange::CreateClass { .. }
+            | StructuralChange::RenameClass { .. }
+            | StructuralChange::SetClassRole { .. } => {
                 self.classes.insert(object_id);
             }
             StructuralChange::CreateParameter { .. } | StructuralChange::RenameParameter { .. } => {
@@ -1874,6 +1894,7 @@ fn insert_activation_row(
 // Membership — activation mirror with the base-row sentinel spelled out (M4)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_set_membership(
     conn: &Connection,
     c: i64,
@@ -1881,10 +1902,12 @@ pub(crate) fn apply_set_membership(
     member: &EntityAddr,
     alternative: Option<&str>,
     included: Option<bool>,
+    allow_role_mismatch: bool,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
-    let gid = resolve_entity_addr(conn, group, "group", folds)?;
-    let mid = resolve_entity_addr(conn, member, "member", folds)?;
+    let (gcid, gid) = resolve_entity_addr(conn, group, "group", folds)?;
+    let (_, mid) = resolve_entity_addr(conn, member, "member", folds)?;
+    let gate = MembershipGate::new(gcid, &group.name, allow_role_mismatch);
     let alt_id: Option<i64> = match alternative {
         Some(a) => Some(
             find_alternative(conn, a)?
@@ -1935,9 +1958,9 @@ pub(crate) fn apply_set_membership(
                          WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit < ?",
                         params![c, gid, mid, cur_a, c],
                     )?;
-                    insert_membership_row(conn, c, gid, mid, alt_id, b, v + 1)?;
+                    insert_membership_row(conn, c, gid, mid, alt_id, b, v + 1, gate)?;
                 }
-                None => insert_membership_row(conn, c, gid, mid, alt_id, b, 1)?,
+                None => insert_membership_row(conn, c, gid, mid, alt_id, b, 1, gate)?,
             }
             StructuralEffect::Updated
         }
@@ -1974,12 +1997,13 @@ fn membership_current(
     }
 }
 
+/// Resolve an entity address to `(class id, entity id)`.
 fn resolve_entity_addr(
     conn: &Connection,
     addr: &EntityAddr,
     role: &str,
     folds: &mut NameFolds,
-) -> Result<i64, DbError> {
+) -> Result<(i64, i64), DbError> {
     let cid = find_entity_class(conn, &addr.class)?
         .ok_or_else(|| {
             DbError::Api(format!(
@@ -1988,14 +2012,15 @@ fn resolve_entity_addr(
             ))
         })?
         .noted(folds, "entity_class", &addr.class);
-    Ok(find_entity(conn, cid, &addr.name)?
+    let eid = find_entity(conn, cid, &addr.name)?
         .ok_or_else(|| {
             DbError::Api(format!(
                 "set_membership: {role} entity {}:{} not found",
                 addr.class, addr.name
             ))
         })?
-        .noted(folds, "entity", &addr.name))
+        .noted(folds, "entity", &addr.name);
+    Ok((cid, eid))
 }
 
 /// A `(bool, i64, i64)` current-row read keyed on two ids (activation), or
@@ -2067,15 +2092,25 @@ pub(crate) fn apply_create_entity_class(
     name: &str,
     dims: &[String],
     description: Option<&str>,
+    role: Option<ClassRole>,
     folds: &mut NameFolds,
 ) -> Result<(i64, StructuralEffect), DbError> {
     if let Some(f) = find_entity_class(conn, name)? {
         let cid = f.noted(folds, "entity_class", name);
-        return Ok((
-            check_class_dims(conn, name, cid, dims)?,
-            StructuralEffect::NoOp,
-        ));
+        let cid = check_class_dims(conn, name, cid, dims)?;
+        if let Some(role) = role {
+            let have = read_ec_row(conn, cid)?.role;
+            if have != role {
+                return Err(DbError::Api(format!(
+                    "create_class: class {name:?} exists with role {have}, not {role}; \
+                     change it with set_class_role"
+                )));
+            }
+        }
+        return Ok((cid, StructuralEffect::NoOp));
     }
+    let role = role.unwrap_or_default();
+    check_role_dims(name, role, dims.len())?;
     // Resolve every dimension class BEFORE inserting anything.
     let mut dim_ids: Vec<i64> = Vec::with_capacity(dims.len());
     for d in dims {
@@ -2088,11 +2123,168 @@ pub(crate) fn apply_create_entity_class(
             .noted(folds, "entity_class", d);
         dim_ids.push(id);
     }
-    let cid = insert_class_row(conn, c, name, description, true, false, None)?;
+    let cid = insert_class_row(conn, c, name, description, true, false, None, role)?;
     for (i, did) in dim_ids.iter().enumerate() {
         insert_class_dim_row(conn, c, cid, (i + 1) as i64, Some(*did), None)?;
     }
     Ok((cid, StructuralEffect::Created))
+}
+
+// ---------------------------------------------------------------------------
+// Class roles (`entity_class.role`) and the membership gate
+// ---------------------------------------------------------------------------
+
+/// A class of `role` must have the role's number of dimensions: 0 for a
+/// group class, 2 for a refinement class.
+fn check_role_dims(class: &str, role: ClassRole, dims: usize) -> Result<(), DbError> {
+    match role.required_dims() {
+        Some(n) if n != dims => Err(DbError::Api(format!(
+            "class {class:?} has {dims} dimension(s); role {role} needs {n}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The number of current membership rows (base or alternative-scoped,
+/// included or excluded) whose group entity is a current entity of class
+/// `cid`.
+pub(crate) fn class_live_memberships(conn: &Connection, cid: i64) -> Result<i64, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM membership m \
+         JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL \
+         WHERE m.valid_to_commit IS NULL AND e.entity_class_id = ?",
+        params![cid],
+        |r| r.get(0),
+    )?)
+}
+
+/// The number of current entities of class `cid`.
+pub(crate) fn class_live_entities(conn: &Connection, cid: i64) -> Result<i64, DbError> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM entity WHERE entity_class_id = ? AND valid_to_commit IS NULL",
+        params![cid],
+        |r| r.get(0),
+    )?)
+}
+
+/// The checks of a role change of class `cid` (named `class`) from `old`
+/// to `new`, on every path that sets a role of an existing class (the
+/// structural `SetClassRole`, the template's `UpdateClass`): the new role's
+/// dimension count; leaving `Group`, no current membership with a group of
+/// the class, and leaving `Refinement`, no current entity (link) of the
+/// class, unless `allow_role_mismatch` (the data then stays and no longer
+/// matches the role).
+pub(crate) fn check_role_change(
+    conn: &Connection,
+    cid: i64,
+    class: &str,
+    old: ClassRole,
+    new: ClassRole,
+    allow_role_mismatch: bool,
+) -> Result<(), DbError> {
+    if old == new {
+        return Ok(());
+    }
+    let dims: i64 = conn.query_row(
+        "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
+        params![cid],
+        |r| r.get(0),
+    )?;
+    check_role_dims(class, new, dims as usize)?;
+    if old == ClassRole::Refinement && !allow_role_mismatch {
+        let n = class_live_entities(conn, cid)?;
+        if n > 0 {
+            return Err(DbError::Api(format!(
+                "set_class_role: class {class:?} is a refinement class with {n} current \
+                 entit(y/ies) (refinement links); delete them first, or set \
+                 allow_role_mismatch to keep them as plain 2-D entities"
+            )));
+        }
+    }
+    if old == ClassRole::Group && !allow_role_mismatch {
+        let n = class_live_memberships(conn, cid)?;
+        if n > 0 {
+            return Err(DbError::Api(format!(
+                "set_class_role: class {class:?} has {n} current membership row(s) with a \
+                 group of the class; close them first (set_membership with included = \
+                 None earlier in the save, or a purge of memberships in an earlier save: \
+                 purges run after the structural changes), or set allow_role_mismatch to \
+                 keep them as membership outside a group class"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The one applier of a role change (structural `SetClassRole`, the verb
+/// `verbs::set_class_role`): a versioned revision of the class row.
+pub(crate) fn apply_set_class_role(
+    conn: &Connection,
+    c: i64,
+    class: &str,
+    role: ClassRole,
+    allow_role_mismatch: bool,
+    folds: &mut NameFolds,
+) -> Result<(i64, StructuralEffect), DbError> {
+    let cid = find_entity_class(conn, class)?
+        .ok_or_else(|| DbError::Api(format!("set_class_role: class {class:?} not found")))?
+        .noted(folds, "entity_class", class);
+    let mut row = read_ec_row(conn, cid)?;
+    if row.role == role {
+        return Ok((cid, StructuralEffect::NoOp));
+    }
+    check_role_change(conn, cid, class, row.role, role, allow_role_mismatch)?;
+    row.role = role;
+    revise_ec_row(conn, c, &row)?;
+    Ok((cid, StructuralEffect::Updated))
+}
+
+/// How the one `membership` INSERT site gates a new row on its group's
+/// class role.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MembershipGate<'a> {
+    /// Check that the group's class (`class_id`, resolved by the caller;
+    /// `group` names the group entity for the message) has role `group`.
+    Check { class_id: i64, group: &'a str },
+    /// The write set `allow_role_mismatch`.
+    Allowed,
+}
+
+impl<'a> MembershipGate<'a> {
+    /// The gate of a write with or without `allow_role_mismatch`.
+    pub(crate) fn new(class_id: i64, group: &'a str, allow_role_mismatch: bool) -> Self {
+        if allow_role_mismatch {
+            MembershipGate::Allowed
+        } else {
+            MembershipGate::Check { class_id, group }
+        }
+    }
+}
+
+/// Refuse a new membership row whose group is not of a class with role
+/// `group`, unless the gate is [`MembershipGate::Allowed`]. Called by the
+/// one `membership` INSERT site
+/// (`template::reconcile::insert_membership_row`), so every writer of
+/// membership rows is gated. Reads the class row by id (an index lookup),
+/// never the entity table.
+pub(crate) fn check_group_class(
+    conn: &Connection,
+    gate: MembershipGate<'_>,
+) -> Result<(), DbError> {
+    let MembershipGate::Check { class_id, group } = gate else {
+        return Ok(());
+    };
+    let row = read_ec_row(conn, class_id)?;
+    if row.role == ClassRole::Group {
+        return Ok(());
+    }
+    Err(DbError::Api(format!(
+        "set_membership: group {group:?} is of class {:?}, which is not a group class \
+         (role {}); set the class's role to group first (set_class_role, or role on \
+         create_class, earlier in the save), or set allow_role_mismatch on the \
+         membership write",
+        row.name, row.role
+    )))
 }
 
 /// The class shape (`cid` + ordered `(position, dim_class, dim_set)`), shared by
@@ -2661,6 +2853,9 @@ pub(crate) fn prepare_structural(
             StructuralChange::CreateScenario { name, .. } if clash_scen(name) => {
                 return Err(orphan("scenario", name));
             }
+            StructuralChange::SetClassRole { class, .. } if clash_class(class) => {
+                return Err(orphan("class", class));
+            }
             StructuralChange::CreateClass { name, dims, .. } => {
                 if clash_class(name) {
                     return Err(orphan("class", name));
@@ -2783,6 +2978,7 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             }
             Ok(())
         }
+        StructuralChange::SetClassRole { class, .. } => require_nonempty("class", class),
         StructuralChange::CreateClass { name, dims, .. } => {
             require_charset("class", name)?;
             if dims.len() > 4 {

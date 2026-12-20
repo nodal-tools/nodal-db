@@ -25,6 +25,9 @@ rules that every save must satisfy.
 
 ### Added
 
+- `nodal_db.__build_commit__`: the git commit a stamped build was made
+  from (`None` for an unstamped dev build), and the `just skin` recipe that
+  rebuilds the skin in `.venv` from the checkout, stamped with HEAD.
 - **Class roles.** `entity_class` has a `role` column: `plain` (the
   default), `group` (a 0-D class whose entities are groups), `requires`
   or `excludes` (2-D link classes, below), `membership` or

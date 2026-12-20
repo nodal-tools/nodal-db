@@ -148,6 +148,16 @@ venv:
     python3 -m venv .venv
     .venv/bin/pip install -r dev-requirements.txt
 
+# Rebuild the Python skin in .venv from this checkout: release build, stamped
+# with HEAD (`nodal_db.__build_commit__`). nodal-db-flextool runs on this
+# .venv, so run it after every merge to main; its tests refuse a stale skin.
+skin:
+    cd crates/nodal-db-py && VIRTUAL_ENV="{{justfile_directory()}}/.venv" \
+        PATH="{{justfile_directory()}}/.venv/bin:$PATH" \
+        NODAL_DB_GIT_COMMIT="$(git rev-parse --short=12 HEAD)" \
+        maturin develop --release
+    @git diff --quiet HEAD -- crates schema || echo "warning: uncommitted changes in crates/ or schema/; the skin is stamped with HEAD but built from the working tree"
+
 # --- Documentation site (Zensical; published to GitHub Pages by .github/workflows/docs.yml)
 
 docs_py := ".venv-docs/bin/python"

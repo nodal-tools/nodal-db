@@ -149,6 +149,11 @@ def role(db, cls):
 def test_created_by_and_link_roles(db):
     created_by = db.database_property("created_by")
     assert created_by.startswith("nodal-db-core " + nodal_db.__version__), created_by
+    commit = nodal_db.__build_commit__
+    if commit is None:
+        assert created_by.endswith("(dev)"), created_by
+    else:
+        assert created_by.endswith(f"(git {commit})"), created_by
     db.ensure_class("plant", user="t")
     db.ensure_class("gen", user="t")
     db.ensure_class("gen_plant", ["gen", "plant"], user="t")

@@ -41,7 +41,13 @@ Building:
 cargo build --workspace                      # core, CLI, skin (as a cdylib)
 cargo run -p nodal-db-cli -- --help          # the CLI
 cd crates/nodal-db-py && maturin develop     # the skin, into the active venv
+just skin                                    # the skin into .venv, release, stamped with HEAD
 ```
+
+Sibling repos (nodal-db-flextool) run on this checkout's `.venv`, so after
+every merge to `main` run `just skin`: it rebuilds the skin from the checkout
+and stamps it with the commit (`nodal_db.__build_commit__`), which their tests
+compare against `git rev-parse --short=12 HEAD` here to refuse a stale skin.
 
 The first build compiles the bundled DuckDB: about 4 minutes on a
 32-core machine, considerably longer on a laptop. Later builds reuse it.

@@ -158,6 +158,12 @@ pub fn apply_schema_from(conn: &Connection, dir: &Path) -> Result<(), DbError> {
     Ok(())
 }
 
+/// The git commit this build was made from (`NODAL_DB_GIT_COMMIT`,
+/// `build.rs`), or `""` for a build that did not set it. The Python skin
+/// exposes it as `nodal_db.__build_commit__` so a client can tell a stale
+/// skin from the checkout it expects.
+pub const BUILD_COMMIT: &str = env!("NODAL_DB_GIT_COMMIT");
+
 /// The `created_by` core property of a file this build creates (init, and
 /// the history-free extract, which makes a new file): the core package and
 /// its version, and the git commit of a release build
@@ -166,7 +172,7 @@ pub fn apply_schema_from(conn: &Connection, dir: &Path) -> Result<(), DbError> {
 /// original's value: it rebuilds a file, it does not create one.
 pub fn created_by() -> String {
     let base = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
-    match env!("NODAL_DB_GIT_COMMIT") {
+    match BUILD_COMMIT {
         "" => format!("{base} (dev)"),
         commit => format!("{base} (git {commit})"),
     }

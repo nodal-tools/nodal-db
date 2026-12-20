@@ -1768,6 +1768,10 @@ fn fold_name(s: &str) -> String {
 #[pymodule]
 fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    // The checkout's git commit for a stamped build (`just skin`, releases),
+    // None for an unstamped dev build.
+    let commit = nodal_db_core::schema_init::BUILD_COMMIT;
+    m.add("__build_commit__", (!commit.is_empty()).then_some(commit))?;
     m.add_class::<Database>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;

@@ -21,6 +21,7 @@ opens a connection, does its work and closes it again.
 | `nodal_db.fold_name(s)` | The name fold nodal-db compares names with (DuckDB's `lower()`). |
 | `nodal_db.UNICODE_VERSION` | The Unicode version of the normalization tables, `"16.0.0"`. |
 | `nodal_db.__version__` | The package version. |
+| `nodal_db.__build_commit__` | The git commit id a stamped build was made from (`just skin`, release builds); `None` for an unstamped dev build. |
 
 ### Writing
 

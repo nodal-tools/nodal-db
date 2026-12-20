@@ -152,7 +152,7 @@ Two segments in one file must not target the same
 
 Missing referents are **created automatically** and reported as
 warnings: the entity class, the parameter definition, the alternative
-and each entity. Two exceptions:
+and each entity. Three exceptions:
 
 - An entity of a multi-dimensional class (such as `unit__node`) is not
   auto-created, because its identity is its member tuple, which the file
@@ -162,6 +162,11 @@ and each entity. Two exceptions:
   segment must match one of them: the same rank, the same index kind at
   each position and the same value kind. A segment of a new shape is
   rejected (E6); an import never widens a declared type.
+- A parameter definition is not auto-created on a class with the role
+  `membership`: such a class has no parameter definitions (the role
+  `membership_param` takes them). The import fails (E6), with the message
+  `class "region__node" has role membership: it cannot have parameter
+  definitions (set its role to membership_param first)`.
 
 ## Long form
 

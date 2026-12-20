@@ -1064,7 +1064,12 @@ written outside the writer (plain SQL). Rules refer to classes by id, so
 class and entity renames keep them. A class delete or purge closes the
 rules of the class and the sources that name it; the delete and purge
 counts list `relevance_rule`, and a delete without `cascade` names the
-rules as blockers.
+rules as blockers. A closed source still protects its dependents for
+that save: deleting or purging a rule's only source class is refused
+while the ruled class has entities it supported, and with
+`delete_dependents` those entities are closed too. A rule dropped or
+changed in the same save is judged as it stands at the save's end, so
+dropping the rule and deleting its source class in one save passes.
 
 ### Renaming objects and editing descriptions
 

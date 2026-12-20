@@ -116,7 +116,10 @@ rules that every save must satisfy.
   per source, versioned; class ids, so renames follow); a class delete or
   purge closes the rules of the class and the sources that name it (purge
   and delete counts list `relevance_rule`; a restricted class delete
-  names it as a blocker). Reads: stable `class_relevance (class_id, class,
+  names it as a blocker). A closed source still protects its dependents
+  for that save: deleting a rule's only source class is refused while
+  the entities it supported exist (with `delete_dependents` they are
+  closed too); a rule dropped in the same save protects nothing. Reads: stable `class_relevance (class_id, class,
   positions, target_class_id, target_class, target_positions)`, advisory
   `audit_relevance_violation (class_id, entity_id, positions,
   element_ids)` (violations written outside the writer), mirrors

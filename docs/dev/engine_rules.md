@@ -777,11 +777,12 @@ stays within 1.25x after 30 more scenarios are added (an unscoped edge
 set made it 4-7x). Results:
 [`resolution_equality.rs`](https://github.com/nodal-tools/nodal-db/blob/main/crates/nodal-db-core/tests/resolution_equality.rs)
 compares every scoped macro and view with the pre-change text, frozen in
-`tests/fixtures/resolution_oracle.sql`, on randomized files. The perf
-gate's model-scale activation metrics went with the membership table
-(0.2.0); their replacement (one scenario's activation with membership
-links as entities) is pending, so this rule has no model-scale perf
-guard until it lands.
+`tests/fixtures/resolution_oracle.sql`, on randomized files. At model
+scale, the perf gate's `rd_ml_scenario` (fixture `memlinks`: ~16 000
+entities, a tenth of them membership links, requires links, 10
+scenarios) times one scenario's `entity_activation_in` and
+`scenario_contents`; it replaces the `rd_mb_*` metrics of the membership
+table.
 
 ## 14. A fixpoint reads materialized edges, and only the edges it can follow
 
@@ -795,8 +796,9 @@ guard until it lands.
   (`_ia_mid`), then takes one last step over all edges. That gives the
   same pairs as one fixpoint over every edge (each path's intermediate
   entities have edges out, so every step but the last is a step between
-  them). The cycle audits (`audit_requires_cycle`) read their edges
-  MATERIALIZED and use the recursive `UNION` as the cycle guard.
+  them). The cycle audits (`audit_requires_cycle`, `audit_group_cycle`)
+  read their edges MATERIALIZED and use the recursive `UNION` as the cycle
+  guard.
 
 **Why.** DuckDB re-runs a recursive CTE's term once per iteration, one
 iteration per nesting level, and with the caching operators off (§5) it
@@ -819,9 +821,10 @@ of one scenario and of all of them, on files whose requires chain (and
 group-link chain) is 10 and 120 deep (20 000 other member links equal),
 stays within 2x the shallow work plus 10 rows per pair of the deep
 chain's own closure (reintroducing either bug makes it several-fold: ~5x
-for a fixpoint over every edge, up to ~9x for inlined edge CTEs). The
-equality test above. (No model-scale perf metric until the §13
-replacement lands.)
+for a fixpoint over every edge, up to ~9x for inlined edge CTEs); the
+group-link chain is a membership class, so `audit_group_cycle` walks it.
+The equality test above, and §13's `rd_ml_scenario` (its requires links
+are one level deep: depth is the scaling test's job).
 
 ## 15. An all-scenario recursive view is computed per scenario
 
@@ -850,5 +853,5 @@ not. Put every new per-scenario view in the guard.
 **Guards.** `resolution_scaling.rs` (`entity_activation_resolved`,
 `audit_excludes_violation` and `audit_requires_violation` filtered by a
 constant `scenario_id` are among the scoped reads of §13's guard) and
-`resolution_equality.rs`. (No model-scale perf metric until the §13
-replacement lands.)
+`resolution_equality.rs`. At model scale, §13's `rd_ml_scenario`
+(`entity_activation_in`, the scoped form).

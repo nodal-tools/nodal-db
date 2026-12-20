@@ -133,9 +133,14 @@ build = "build_synth_axes"
 scaled = true
 compact = true
 
-# (The `members` fixture of nested membership rows was retired with the
-# membership table, specs/membership_roles_2026-12-20.md; its replacement,
-# membership links as entities, comes with that branch's last slice.)
+# Membership links as entities (harness memlinks.rs; replaces the retired
+# `members` fixture of nested membership rows, specs/membership_roles_
+# 2026-12-20.md §16.5): ~16 200 entities, 1 600 of them member links of two
+# `membership` classes (~10 %), 500 requires links, 10 scenarios. One size
+# (the same at either scale), raw SQL in one commit, so not compacted.
+[fixture.memlinks]
+env = "NODAL_AB_MEMLINKS"
+build = "build_memlinks"
 
 # ----------------------------------------------------------------- reads
 # Synthetic-fixture reads (the criterion gate's point and bulk groups) on
@@ -321,6 +326,21 @@ scaled = true
 needs = ["read_value_macro"]
 check = "every execution returns 8 760 rows; digest of the rendered rows"
 note = "read_value of one stored-axis value: a point read must stay key-scoped (plan D12)"
+
+# Scenario resolution with membership links as entities (engine_rules §13 at
+# model scale), on `memlinks`: one scenario's activation and contents must
+# cost one scenario. 1 warm-up and the median of 3 executions on one warm RO
+# connection, each execution both reads; the digests are of the activation
+# joined to names and of the contents (untimed). Needs the membership roles
+# in both arms (the fixture declares them). No layout floor yet (no A/A
+# calibration).
+
+[metric.rd_ml_scenario]
+class = "hot"
+fixtures = ["memlinks"]
+needs = ["membership_roles"]
+check = "the activation returns one row per current entity, the contents some but not all; digests of (scenario, entity, active, active_source) and of the contents rows"
+note = "entity_activation_in('s_7') + scenario_contents('s_7'), ~10 % of the entities membership links"
 
 # ---------------------------------------------------------------- writes
 #

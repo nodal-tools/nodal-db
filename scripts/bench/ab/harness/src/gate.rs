@@ -399,6 +399,7 @@ pub fn run(mode: &str, dir: &Path) -> Option<Sample> {
         _ => {
             return crate::synth::run(mode, dir)
                 .or_else(|| crate::axes::run(mode))
+                .or_else(|| crate::memlinks::run(mode))
                 .or_else(|| crate::maint::run(mode, dir))
                 .or_else(|| metadata_run(mode, dir))
         }

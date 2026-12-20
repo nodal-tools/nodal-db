@@ -1456,7 +1456,12 @@ or import into a new file.
 closes template vocabulary. A row an earlier request of the call covers
 counts in that earlier request only, as in the commit. It writes
 nothing, so nothing is spared: its counts are upper bounds of a call
-that also writes.
+that also writes. It does not run the [relevance
+check](#relevance-rules) either: `relevance_rules` names the ruled
+classes whose support the request closes (a rule of a class that stays,
+whose source class loses entities). For those, the save refuses the
+purge if an entity loses its support, and with `delete_dependents` it
+closes those entities too; the preview's counts leave them out.
 
 ### Metadata and provenance
 

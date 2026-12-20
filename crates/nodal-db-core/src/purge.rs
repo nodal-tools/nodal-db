@@ -1415,6 +1415,7 @@ pub(crate) fn preview(
             i.classes + i.parameters + i.value_lists > 0
         };
         let cells = scope_cells(conn, r, scope)?;
+        let relevance_rules = relevance_reach(conn, r)?;
         out.push(PurgePreview {
             request_index: r,
             objects,
@@ -1423,10 +1424,39 @@ pub(crate) fn preview(
             cells,
             warnings: large_warning(r, cells).into_iter().collect(),
             template_stamped,
+            relevance_rules,
         });
     }
     drop_tables(conn)?;
     Ok(out)
+}
+
+/// The ruled classes whose relevance support request `r` closes (preview
+/// only, [`PurgePreview::relevance_rules`]): a current rule of a class the
+/// request does not close, with live entities the request does not close,
+/// and a source class with an entity the request closes. A read-only
+/// reach, not the check: whether an entity loses its support is decided by
+/// the save (`relevance::unsupported`), which needs the closes written.
+fn relevance_reach(conn: &Connection, r: usize) -> Result<Vec<String>, DbError> {
+    let ent = close_table(r, SetKind::Entity);
+    let cls = close_table(r, SetKind::Class);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT k.name FROM relevance_rule rr \
+         JOIN entity_class k ON k.id = rr.entity_class_id AND k.valid_to_commit IS NULL \
+         WHERE rr.valid_to_commit IS NULL \
+           AND rr.entity_class_id NOT IN (SELECT id FROM {cls}) \
+           AND EXISTS (SELECT 1 FROM entity e JOIN {ent} x ON x.id = e.id \
+                       WHERE e.entity_class_id = rr.target_class_id \
+                         AND e.valid_to_commit IS NULL) \
+           AND EXISTS (SELECT 1 FROM entity d WHERE d.entity_class_id = rr.entity_class_id \
+                         AND d.valid_to_commit IS NULL \
+                         AND d.id NOT IN (SELECT id FROM {ent})) \
+         ORDER BY 1"
+    ))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
 }
 
 /// Close the live, pre-call rows of `table` matching `pred` and not spared

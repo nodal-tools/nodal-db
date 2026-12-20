@@ -11,7 +11,9 @@ use duckdb::arrow::datatypes::{DataType, Field, Schema};
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::Connection;
 
-use nodal_db_core::api::{commit, commit_structural, delete_objects, purge, ChangeSet, Segment};
+use nodal_db_core::api::{
+    commit, commit_structural, delete_objects, preview_purge, purge, ChangeSet, Segment,
+};
 use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::{init_schema, init_schema_with_default};
 use nodal_db_core::types::{
@@ -736,4 +738,42 @@ fn a_rule_dropped_with_a_purged_source_class_enforces_nothing() {
         assert_eq!(current(&db, K), vec!["u1__n1", "u9__n1"]);
         assert_eq!(q_i64(&db, "SELECT count(*) FROM relevance_rule_current"), 0);
     }
+}
+
+/// Final review finding 3: the purge preview does not run the relevance
+/// check, but names the ruled classes whose support a request closes (the
+/// save checks their rules: refused, or widened with delete_dependents).
+#[test]
+fn the_purge_preview_names_the_rules_whose_support_it_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = review_fixture(dir.path());
+    let ents = |class: &str| {
+        PurgeRequest::new(PurgeScope::Entities {
+            class: Some(class.into()),
+        })
+    };
+    let classes = |except: &[&str]| {
+        PurgeRequest::new(PurgeScope::Classes {
+            except: except.iter().map(|c| c.to_string()).collect(),
+        })
+    };
+    let pv = preview_purge(
+        &db,
+        vec![
+            ents(ARC),
+            ents("unit__outputNode"),
+            classes(&["unit", "node", "unit__outputNode", K, "wrap"]),
+            // The ruled class closes too: its rule goes with it.
+            classes(&["unit", "node", "unit__outputNode"]),
+        ],
+    )
+    .unwrap();
+    let got: Vec<Vec<String>> = pv.iter().map(|p| p.relevance_rules.clone()).collect();
+    assert_eq!(
+        got,
+        vec![vec![K.to_string()], vec![], vec![K.to_string()], vec![]]
+    );
+    // The real purge of the first request: refused, as named.
+    let err = purge(&db, vec![ents(ARC)], U, "p", WriteOptions::default()).unwrap_err();
+    assert!(matches!(err, DbError::RelevanceViolation { .. }), "{err}");
 }

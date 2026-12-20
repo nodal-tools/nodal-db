@@ -851,6 +851,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         );
                     }
                 }
+                if !p.relevance_rules.is_empty() {
+                    say!(
+                        "  closes relevance support of: {} (not previewed: the save refuses \
+                         the purge if an entity of these classes loses its support; with \
+                         --delete-dependents it closes those entities too, not counted here)",
+                        p.relevance_rules.join(", ")
+                    );
+                }
                 say!("(an upper bound: nothing is written, so nothing is spared)");
                 return Ok(());
             }

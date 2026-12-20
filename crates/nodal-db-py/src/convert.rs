@@ -767,6 +767,7 @@ pub(crate) fn purge_previews_to_py<'py>(
         d.set_item("cascade", cascade_to_py(py, &p.cascade)?)?;
         d.set_item("outside_scope", blockers_to_py(py, &p.outside_scope)?)?;
         d.set_item("template_stamped", p.template_stamped)?;
+        d.set_item("relevance_rules", p.relevance_rules.clone())?;
         d.set_item("cells", p.cells)?;
         let warnings = PyList::empty(py);
         for w in &p.warnings {

@@ -1471,6 +1471,13 @@ pub struct PurgePreview {
     /// It would close vocabulary that exists on a template-stamped
     /// database (refused without `allow_on_template`).
     pub template_stamped: bool,
+    /// The ruled classes (sorted) whose relevance support the request
+    /// closes: a current rule of a class that stays, with a source class
+    /// whose entities the request closes. The save checks those rules
+    /// (refused with [`crate::error::DbError::RelevanceViolation`], or,
+    /// with `delete_dependents`, widened to the dependents); the preview
+    /// does not run that check, so its counts leave the dependents out.
+    pub relevance_rules: Vec<String>,
 }
 
 /// Read-only preview of ONE object delete.

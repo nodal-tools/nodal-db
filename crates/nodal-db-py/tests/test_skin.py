@@ -1435,6 +1435,7 @@ def test_purge_scope_dicts_report_and_preview(db):
     assert pv[4]["objects"] == 2
     assert pv[4]["outside_scope"] == []
     assert pv[5]["template_stamped"] is False
+    assert all(p["relevance_rules"] == [] for p in pv)
     assert pv[0]["cells"] == 0 and pv[0]["warnings"] == []
     rep = db.purge(requests, user="t", message="purge")
     out = rep["purges"]

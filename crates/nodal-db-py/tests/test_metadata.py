@@ -250,6 +250,10 @@ def test_relevance_rules(db):
     # delete_dependents: the rule back, then the arc goes with its member.
     db.set_relevance_rule("flowGroup__unit__node", [2, 3],
                           [("unit__inputNode", [1, 2])], user="t")
+    # The purge preview names the rules whose support it closes (not run).
+    pv = db.preview_purge([{"scope": "entities", "class": "unit__inputNode"},
+                           {"scope": "entities", "class": "flowGroup__unit__node"}])
+    assert [p["relevance_rules"] for p in pv] == [["flowGroup__unit__node"], []]
     r = db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
                                    "name": "u1__n1", "cascade": True}],
                   delete_dependents=True, user="t")

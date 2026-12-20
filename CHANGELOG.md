@@ -138,7 +138,10 @@ rules that every save must satisfy.
   object-delete guards and the save's strictest options (`cascade:
   false`, a purge without `allow_outside_scope`): a dependent they cannot
   close refuses the save. Entities created without support, or left
-  without it by a rule change, are refused either way.
+  without it by a rule change, are refused either way. The purge preview
+  does not run the check: its new `PurgePreview::relevance_rules`
+  (Python `"relevance_rules"`, a line of `purge --preview`) names the
+  ruled classes whose support a request closes.
 - **The Spine importer imports entity groups.** The `entity_group` rows of
   a 0-D class X become membership links: X gets the role `group` and a new
   class `X__X` (`[X, X]`, role `membership`) one entity (group, member)

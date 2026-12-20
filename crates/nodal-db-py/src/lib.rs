@@ -960,8 +960,12 @@ impl Database {
 
     /// Read-only preview of purge requests: per request `objects`,
     /// `cascade` (rows it would close, per table), `outside_scope` (its reach
-    /// outside every request's scope) and `template_stamped`. Nothing is
-    /// written, so nothing is spared: the counts are upper bounds.
+    /// outside every request's scope), `template_stamped` and
+    /// `relevance_rules` (the ruled classes whose relevance support it
+    /// closes). Nothing is written, so nothing is spared, and the relevance
+    /// check does not run: the save refuses a purge that leaves an entity
+    /// of those classes without support, and with `delete_dependents` also
+    /// closes the dependents, which these counts leave out.
     fn preview_purge<'py>(
         &self,
         py: Python<'py>,

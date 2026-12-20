@@ -87,7 +87,7 @@ support, or left without it by a rule change, is refused either way.
 | `db_identity()` | The database's identity UUID. |
 | `database_property(key)` / `database_properties()` | One / every current database property. |
 | `read_surface_status()` | The file's read-surface status (`current`, `missing`, `older`, `drift`, `newer`). |
-| `preview_purge(requests)` | What purge requests would close (upper bounds). |
+| `preview_purge(requests)` | What purge requests would close (upper bounds; relevance not checked, `relevance_rules` names the rules reached). |
 | `preview_object_deletes(keys)` | What object deletes would close or be blocked by. |
 | `preview_erase_alternative(alternative, *, expect_present)` | Row counts and a size estimate of an erase. |
 | `template_plan(template_path, *, recreate_removed=False)` | The plan a `template_apply` would run, as a dict. |

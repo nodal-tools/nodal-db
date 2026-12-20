@@ -17,8 +17,8 @@ use nodal_db_core::api::{commit, purge, ChangeSet, Segment};
 use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::init_schema;
 use nodal_db_core::types::{
-    EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
-    PurgeRequest, PurgeScope as PS, StructuralChange as SC, WriteOptions, WriteReport,
+    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef, PurgeRequest,
+    PurgeScope as PS, StructuralChange as SC, WriteOptions, WriteReport,
 };
 
 // ---------------------------------------------------------------------------
@@ -120,22 +120,6 @@ fn activation(class: &str, entity: &str, alt: &str, active: bool) -> SC {
     }
 }
 
-fn membership(group: (&str, &str), member: (&str, &str), alt: Option<&str>) -> SC {
-    SC::SetMembership {
-        group: EntityAddr {
-            class: group.0.into(),
-            name: group.1.into(),
-        },
-        member: EntityAddr {
-            class: member.0.into(),
-            name: member.1.into(),
-        },
-        alternative: alt.map(Into::into),
-        included: Some(true),
-        allow_role_mismatch: false,
-    }
-}
-
 fn ranking(scenario: &str, alts: &[&str]) -> SC {
     SC::SetScenarioAlternatives {
         scenario: scenario.into(),
@@ -157,21 +141,11 @@ fn purge1(db: &Path, scope: PS) -> WriteReport {
 
 /// node n1..n2, unit u1..u2, link(node, unit) n1__u1 and n2__u2;
 /// alternatives Base and high, scenario sc = [Base, high]; activations,
-/// memberships (u1 groups n1 at base and n2 in high), scalar values in
+/// scalar values in
 /// three classes and two alternatives, a node location and an array.
 fn fixture(dir: &tempfile::TempDir) -> PathBuf {
     let db = dir.path().join("t.duckdb");
     init_schema(&db).unwrap();
-    // `unit` holds the groups: a group class, registered in its own commit.
-    nodal_db_core::verbs::ensure_class(&db, "unit", &[], "t").unwrap();
-    nodal_db_core::verbs::set_class_role(
-        &db,
-        "unit",
-        nodal_db_core::types::ClassRole::Group,
-        false,
-        "t",
-    )
-    .unwrap();
     call(
         &db,
         ChangeSet {
@@ -190,8 +164,6 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
                 ranking("sc", &["Base", "high"]),
                 activation("node", "n1", "Base", true),
                 activation("node", "n2", "high", false),
-                membership(("unit", "u1"), ("node", "n1"), None),
-                membership(("unit", "u1"), ("node", "n2"), Some("high")),
             ],
             segments: vec![
                 seg(
@@ -264,7 +236,6 @@ fn all_rows(db: &Path) -> Vec<(String, i64)> {
         "entity",
         "entity_element",
         "entity_alternative",
-        "membership",
         "entity_location",
         "value_scalar",
         "value_array",
@@ -321,8 +292,7 @@ fn entities_of_a_class_close_with_the_full_cascade() {
     let p = &r.purges[0];
     assert_eq!(p.request_index, 0);
     assert_eq!(p.objects, 4); // u1, u2 and the two links
-                              // u1, u2, both links' values; membership rows grouped by u1; the links'
-                              // element rows (identity).
+                              // u1, u2, both links' values; the links' element rows (identity).
     let table = |t: &str| {
         p.closed_out
             .per_table
@@ -332,10 +302,8 @@ fn entities_of_a_class_close_with_the_full_cascade() {
             .unwrap_or(0)
     };
     assert_eq!(table("value_scalar"), 4);
-    assert_eq!(table("membership"), 2);
     assert_eq!(p.closed_out.object_rows, 4 + 4); // 4 entities + 4 element rows
-    assert_eq!(live(&db, "membership"), 0);
-    // Node values, activations and locations stay.
+                                                 // Node values, activations and locations stay.
     assert_eq!(live(&db, "value_scalar"), 3);
     assert_eq!(live(&db, "entity_alternative"), 2);
     assert_eq!(live(&db, "entity_location"), 2);
@@ -349,7 +317,7 @@ fn entities_of_a_class_close_with_the_full_cascade() {
 }
 
 #[test]
-fn entities_all_alternatives_scenarios_activations_memberships() {
+fn entities_all_alternatives_scenarios_activations() {
     let dir = tempfile::tempdir().unwrap();
 
     // Activations{class: node, alternative: high}: only n2@high.
@@ -374,16 +342,6 @@ fn entities_all_alternatives_scenarios_activations_memberships() {
     );
     assert_eq!(live(&db, "entity_alternative"), 0);
     assert_eq!(live_entities(&db).len(), 6, "rows only, never objects");
-
-    // Memberships{group_class: unit}.
-    let r = purge1(
-        &db,
-        PS::Memberships {
-            group_class: Some("unit".into()),
-        },
-    );
-    assert_eq!(r.purges[0].closed_out.total_rows, 2);
-    assert_eq!(live(&db, "membership"), 0);
 
     // Scenarios: the scenario row and its ranking.
     let r = purge1(&db, PS::Scenarios);
@@ -475,7 +433,7 @@ fn entities_purge_and_reimport_keeps_restated_closes_unstated() {
     // n1 survives (and its class with it); every other entity closes.
     assert_eq!(live_entities(&db), ["n1"]);
     // Its re-stated value and activation survive; its unstated values (the
-    // high demand, the profile array) and its membership close. Its
+    // high demand, the profile array) close. Its
     // location is an attachment of a spared entity: kept (owner ruling
     // 2026-11-19); n2's closes with n2.
     assert_eq!(live(&db, "value_scalar"), 1);
@@ -490,7 +448,6 @@ fn entities_purge_and_reimport_keeps_restated_closes_unstated() {
     assert_eq!(live(&db, "entity_alternative"), 1);
     assert_eq!(q(&db, "SELECT count(*) FROM value_array"), 0);
     assert_eq!(live(&db, "entity_location"), 1);
-    assert_eq!(live(&db, "membership"), 0);
     let p = &r.purges[0];
     assert_eq!(p.spared.object_rows, 1, "n1");
     assert!(p
@@ -522,7 +479,6 @@ fn noop_restatements_survive_unstated_close() {
         ChangeSet {
             structural: vec![
                 activation("node", "n1", "Base", true), // NoOp re-statement
-                membership(("unit", "u1"), ("node", "n1"), None), // NoOp
                 ranking("sc", &["Base", "high"]),       // NoOp
             ],
             purges: vec![
@@ -530,15 +486,14 @@ fn noop_restatements_survive_unstated_close() {
                     class: None,
                     alternative: None,
                 }),
-                req(PS::Memberships { group_class: None }),
                 req(PS::Scenarios),
             ],
             ..Default::default()
         },
     )
     .unwrap();
-    // The re-stated rows survive; n2@high (activation) and u1/n2@high
-    // (membership) close; the ranked scenario survives with its ranking.
+    // The re-stated rows survive; n2@high (activation) closes; the ranked
+    // scenario survives with its ranking.
     assert_eq!(
         names(
             &db,
@@ -546,11 +501,6 @@ fn noop_restatements_survive_unstated_close() {
              WHERE ea.valid_to_commit IS NULL"
         ),
         ["n1"]
-    );
-    assert_eq!(live(&db, "membership"), 1);
-    assert_eq!(
-        q(&db, "SELECT count(*) FROM membership WHERE valid_to_commit IS NULL AND alternative_id IS NULL"),
-        1
     );
     assert_eq!(live(&db, "scenario"), 1);
     assert_eq!(live(&db, "scenario_alternative"), 2);
@@ -1747,8 +1697,6 @@ fn purge_and_full_reimport_with_locations_is_a_noop() {
                 nd("link", &["n2", "u2"]),
                 activation("node", "n1", "Base", true),
                 activation("node", "n2", "high", false),
-                membership(("unit", "u1"), ("node", "n1"), None),
-                membership(("unit", "u1"), ("node", "n2"), Some("high")),
             ],
             segments: vec![
                 seg(
@@ -1969,7 +1917,7 @@ fn a_spared_class_does_not_close_the_classes_using_it() {
 fn preview_matches_the_commit_without_survivors() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(&dir);
-    // Group and member both in scope: the membership row counts once.
+    // Every entity in scope: each value row counts once.
     let reqs = vec![
         PurgeRequest {
             allow_outside_scope: true,
@@ -1999,7 +1947,7 @@ fn preview_matches_the_commit_without_survivors() {
         .cascade
         .per_table
         .iter()
-        .any(|t| t.table == "membership" && t.rows == 2));
+        .any(|t| t.table == "value_scalar" && t.rows == 7));
     // The preview's connection is closed: a write goes through.
     purge1(&db, PS::Alternatives { except: vec![] });
 }

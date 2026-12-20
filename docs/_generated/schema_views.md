@@ -26,7 +26,6 @@ From `schema/070_views_current.sql`.
 | `entity_parameter_unit_current` | view | Current rows of `entity_parameter_unit` |
 | `license_current` | view | Current rows of `license` |
 | `list_value_current` | view | Current rows of `list_value` |
-| `membership_current` | view | Current rows of `membership` |
 | `metadata_pair_current` | view | Current rows of `metadata_pair` |
 | `metadata_role_current` | view | Current rows of `metadata_role` |
 | `object_metadata_link_current` | view | Current rows of `object_metadata_link` |
@@ -82,7 +81,7 @@ From `schema/090_views_resolution.sql`.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `deact_edge` | view | Every current scenario's deactivation edges (deact_edge_in) |
-| `deact_edge_in(sid)` | macro | Candidate deactivation edges for the pass-2 fixpoint |
+| `deact_edge_in(sid)` | macro | Candidate deactivation edges for the propagation fixpoint |
 | `entity_activation_in(scenario_name)` | macro | Activation in ONE scenario, by name (case-insensitive, like resolved_value_rows) |
 | `entity_activation_own` | view | — |
 | `entity_activation_own_in(sid)` | macro | Own activation rows |
@@ -93,12 +92,6 @@ From `schema/090_views_resolution.sql`.
 | `excludes_edge` | view | The links of the 'excludes' classes |
 | `link_edge` | view | Links as edges |
 | `link_entity` | view | Link entities |
-| `membership_base_flat` | view | Base-only membership flattening, NOT gated on scenarios (a model must be definable "with everything on Base", and with zero scenarios the scenario-scoped … |
-| `membership_flat` | view | Transitive flattening of resolved membership (included rows only), per current scenario |
-| `membership_flat_in(sid)` | macro | The flattened membership of membership_flat for `sid` (NULL = every current scenario) |
-| `membership_in_group_class` | view | The membership rows that resolution reads |
-| `membership_resolved` | view | Membership resolution, pass 1 |
-| `membership_resolved_in(sid)` | macro | The resolved membership of membership_resolved for `sid` |
 | `requires_edge` | view | The links of the 'requires' classes |
 | `requires_edge_in(sid)` | macro | The requires links that APPLY in each selected scenario (`sid` NULL = every current scenario; a scenario id = that one, filtered before the own-row window, … |
 | `resolved_value_rows(scenario_name, include_inactive)` | macro | Resolved long-shape read for one scenario (macro because views take no parameters; joins the collapsed winner back to the canonical rows) |
@@ -146,7 +139,6 @@ From `schema/110_views_history.sql`.
 | `history_untrusted_span` | view | Untrusted/stubbed history spans (left by the recovery protocol or the retention policy) |
 | `license_asof(c)` | macro | Rows of `license` as of commit `c` |
 | `list_value_asof(c)` | macro | Rows of `list_value` as of commit `c` |
-| `membership_asof(c)` | macro | Rows of `membership` as of commit `c` |
 | `metadata_pair_asof(c)` | macro | Rows of `metadata_pair` as of commit `c` |
 | `metadata_role_asof(c)` | macro | Rows of `metadata_role` as of commit `c` |
 | `object_metadata_link_asof(c)` | macro | Rows of `object_metadata_link` as of commit `c` |
@@ -193,10 +185,8 @@ From `schema/120_views_audit.sql`.
 | `audit_index_accelerator` | view | Index-accelerator audit |
 | `audit_license_non_spdx` | view | Licenses not flagged as SPDX identifiers (free license names are allowed; this lists them for review) |
 | `audit_long_value_coherence` | view | Long-value coherence audit |
-| `audit_membership_cycle` | view | Membership cycles (an accepted residual risk, surfaced) |
-| `audit_membership_non_group_class` | view | Membership outside the group classes |
 | `audit_position_range` | view | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
-| `audit_requires_cycle` | view | Requires cycles (sibling of the membership-cycle audit) |
+| `audit_requires_cycle` | view | Requires cycles |
 | `audit_requires_violation` | view | Requires violations |
 | `audit_tier_intent` | view | Tier-intent audit |
 | `audit_type_conformance` | view | Type-conformance |

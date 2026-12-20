@@ -1,47 +1,43 @@
 //! The drift guard of membership_resolution_perf (invariant 2: one
 //! resolution, identical results).
 //!
-//! The value, membership, activation and contents resolution was
-//! rewritten for cost (engine_rules §13-§15): scenario-scoped macros
+//! The value, activation and contents resolution was rewritten for cost
+//! (engine_rules §13-§15): scenario-scoped macros
 //! (`scenario_value_candidate_in`, `scenario_value_resolved_in`,
-//! `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`) that
-//! filter before the window, MATERIALIZED edge sets, and fixpoints that run
-//! over the group-to-group edges only, with one last step to the leaves.
-//! This test compares every rewritten object, row for row, against the
-//! pre-change text frozen in `tests/fixtures/resolution_oracle.sql`
-//! (installed as `*_old` temp objects), on randomized files:
+//! `deact_edge_in`) that filter before the window, MATERIALIZED edge sets,
+//! and fixpoints that run over the edges into entities with edges out only,
+//! with one last step to the leaves. This test compares every rewritten
+//! object, row for row, against the pre-change text frozen in
+//! `tests/fixtures/resolution_oracle.sql` (installed as `*_old` temp
+//! objects; the membership legs were removed from both with the membership
+//! table, `specs/membership_roles_2026-12-20.md`), on randomized files:
 //!
-//! - nested groups of three group classes (one of them 2-D), membership
-//!   whose group is of a plain class (ignored by resolution), closed-out
-//!   group entities;
-//! - cycles (self-membership, two-cycles, a cycle closed in one
-//!   alternative only), deep chains;
-//! - base rows included and excluded, alternative excludes and
-//!   re-includes, alternative-only memberships, closed-out rows and a
-//!   closed-out alternative and scenario;
+//! - groups of three group classes (one of them 2-D, raw SQL) with
+//!   membership links (N-D entities over a group, nested, cycles included,
+//!   closed out, switched off and on by their own rows), closed-out group
+//!   entities, deep chains;
+//! - closed-out rows and a closed-out alternative and scenario;
 //! - own activation rows active and inactive (seeds and barriers), classes
 //!   inactive by default, requires chains and cycles (unit, node,
-//!   group -> group and node -> group requires links, so propagation mixes
-//!   membership and requires edges, also between two membership steps),
-//!   requires links switched off and on by their own rows, a
-//!   default-inactive requires class, links as group members, a requires
-//!   link whose `a` is a link, a plain class over a link class, and
-//!   excludes links (the audit),
+//!   group -> group and node -> group requires links), requires links
+//!   switched off and on by their own rows, a default-inactive requires
+//!   class, links as members, a requires link whose `a` is a link, a plain
+//!   class over a link class, and excludes links (the audit),
 //!   2-D and nested 3-D entities (the element rule);
 //! - values (scalar, some cleared; written through the core), required
 //!   parameters and classes (the completeness audits).
 //!
 //! The structure is written with raw SQL (the core refuses some of these
-//! shapes, such as membership cycles, on purpose; resolution must still
-//! read them); values go through the core (CONTRIBUTING testing rule 4).
+//! shapes on purpose; resolution must still read them); values go through
+//! the core (CONTRIBUTING testing rule 4).
 //!
 //! Every view whole and filtered by each scenario id, every scoped macro
 //! by each id (plus NULL and an unknown id), every by-name macro by each
 //! name (another case, plus an unknown name) and both `include_inactive`
 //! modes, `scenario_diff` of each name against
-//! itself and the next one, the four audits that read the activation and
-//! membership views, and correlated (LATERAL) calls of the scoped and
-//! by-name macros. Five hand-written adversarial fixtures (below) run in
+//! itself and the next one, the audits that read the activation views,
+//! and correlated (LATERAL) calls of the scoped and
+//! by-name macros. Six hand-written adversarial fixtures (below) run in
 //! the quick tier too, on the core's connection and on a plain DuckDB
 //! connection with caching operators on. Rows are compared as
 //! multisets (`EXCEPT ALL` both ways, plus the counts; no floats are
@@ -108,6 +104,8 @@ const EXCL: i64 = 13;
 const LTAG: i64 = 14;
 const LREQ: i64 = 15;
 const RNU: i64 = 16;
+const GRP_NODE: i64 = 17;
+const GRP_GRP: i64 = 18;
 
 #[derive(Clone, Copy)]
 struct Ent {
@@ -154,6 +152,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         (LTAG, "ltag", true, "plain", false),
         (LREQ, "lreq", true, "requires", false),
         (RNU, "node_needs_un", true, "requires", false),
+        (GRP_NODE, "grp__node", r.chance(80), "plain", false),
+        (GRP_GRP, "grp__grp", true, "plain", false),
     ];
     for (id, name, abd, role, req) in classes {
         writeln!(
@@ -169,7 +169,7 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
          (9, 1, 6, 2), (9, 2, 1, 2), (9, 3, 3, 2), (10, 1, 3, 2), (10, 2, 3, 2), \
          (11, 1, 1, 2), (11, 2, 3, 2), (12, 1, 2, 2), (12, 2, 1, 2), \
          (13, 1, 1, 2), (13, 2, 2, 2), (14, 1, 7, 2), (14, 2, 1, 2), (15, 1, 7, 2), (15, 2, 1, 2), \
-         (16, 1, 1, 2), (16, 2, 6, 2);\n",
+         (16, 1, 1, 2), (16, 2, 6, 2), (17, 1, 3, 2), (17, 2, 1, 2), (18, 1, 3, 2), (18, 2, 3, 2);\n",
     );
 
     // 0-D entities
@@ -233,9 +233,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
             nd.push((REF_UNIT, e));
         }
     }
-    // requires between groups (group -> requires -> group: a step of the
-    // propagation between two membership steps) and node -> group; and
-    // groups of an N-D group class
+    // requires between groups (group -> requires -> group) and node ->
+    // group; and groups of an N-D group class
     let grps0 = of(&ents, GRP);
     for _ in 0..(grps0.len() / 3 + 1) {
         let e = vec![r.pick(&grps0), r.pick(&grps0)];
@@ -251,6 +250,27 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         let e = vec![r.pick(&units), r.pick(&nodes)];
         if seen.insert((NGRP, e.clone())) {
             nd.push((NGRP, e));
+        }
+    }
+    // membership links: entities over a group (grp__node, and nested
+    // grp__grp along a chain and at random, cycles included); they follow
+    // the element rule like any N-D entity
+    for _ in 0..(grps0.len() * 2) {
+        let e = vec![r.pick(&grps0), r.pick(&nodes)];
+        if seen.insert((GRP_NODE, e.clone())) {
+            nd.push((GRP_NODE, e));
+        }
+        if r.chance(40) {
+            let e = vec![r.pick(&grps0), r.pick(&grps0)];
+            if seen.insert((GRP_GRP, e.clone())) {
+                nd.push((GRP_GRP, e));
+            }
+        }
+    }
+    for w in chain.windows(2) {
+        let e = vec![w[0], w[1]];
+        if seen.insert((GRP_GRP, e.clone())) {
+            nd.push((GRP_GRP, e));
         }
     }
     // excludes links (node, unit): the audit only
@@ -414,89 +434,11 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         }
     }
 
-    // membership: (group, member, alternative) current-unique
-    let groups: Vec<i64> = ents
-        .iter()
-        .filter(|e| matches!(e.class, GRP | GRP2 | TAG | NGRP))
-        .map(|e| e.id)
-        .collect();
-    let all: Vec<i64> = ents.iter().map(|e| e.id).collect();
-    let mut keys: HashSet<(i64, i64, i64)> = HashSet::new();
-    let mut member_row = |sql: &mut String,
-                          g: i64,
-                          m: i64,
-                          alt: Option<i64>,
-                          inc: bool,
-                          cl: bool| {
-        if !cl && !keys.insert((g, m, alt.unwrap_or(0))) {
-            return;
-        }
-        writeln!(
-            sql,
-            "INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, valid_to_commit) \
-             VALUES ({g}, {m}, {}, {inc}, 2, {});",
-            alt.map_or("NULL".to_string(), |a| a.to_string()),
-            closed(cl)
-        )
-        .unwrap();
-    };
-    let n_mem = groups.len() * (3 + r.below(4));
-    for _ in 0..n_mem {
-        let g = r.pick(&groups);
-        let m = if r.chance(45) {
-            r.pick(&groups)
-        } else {
-            r.pick(&all)
-        };
-        let base = r.chance(60);
-        let alt = if base { None } else { Some(r.pick(&alts)) };
-        let inc = if base { r.chance(88) } else { r.chance(50) };
-        member_row(&mut sql, g, m, alt, inc, r.chance(7));
-        if base && r.chance(25) {
-            // an alternative override of the same pair (exclude or re-include)
-            member_row(&mut sql, g, m, Some(r.pick(&alts)), r.chance(40), false);
-        }
-    }
-    for w in chain.windows(2) {
-        member_row(&mut sql, w[0], w[1], None, true, false);
-    }
-    for c in &chain {
-        for _ in 0..(1 + r.below(2)) {
-            member_row(&mut sql, *c, r.pick(&nodes), None, true, false);
-        }
-    }
-    if chain.len() > 4 {
-        // a cycle closed in one alternative only, and an excluded link
-        let k = r.below(chain.len() - 1);
-        member_row(
-            &mut sql,
-            chain[chain.len() - 1],
-            chain[k],
-            Some(r.pick(&alts)),
-            true,
-            false,
-        );
-        let j = r.below(chain.len() - 1);
-        member_row(
-            &mut sql,
-            chain[j],
-            chain[j + 1],
-            Some(r.pick(&alts)),
-            false,
-            false,
-        );
-    }
-    // a self-membership now and then
-    if r.chance(30) {
-        let g = r.pick(&groups);
-        member_row(&mut sql, g, g, None, true, false);
-    }
-
     // own activation rows
     let mut ea: HashSet<(i64, i64)> = HashSet::new();
     for e in &ents {
         let pct = match e.class {
-            GRP | GRP2 => 30,
+            GRP | GRP2 | GRP_NODE | GRP_GRP => 30,
             REF_NODE | REF_UNIT | REF_GG | REF_NG | EXCL | LREQ | RNU => 35,
             _ => 15,
         };
@@ -689,14 +631,12 @@ fn same(conn: &Connection, label: &str, new: &str, old: &str) -> i64 {
 }
 
 /// Each new scoped macro and the old view it scopes.
-const SCOPED_VIEWS: [(&str, &str); 8] = [
+const SCOPED_VIEWS: [(&str, &str); 6] = [
     (
         "scenario_value_candidate_in",
         "scenario_value_candidate_old",
     ),
     ("scenario_value_resolved_in", "scenario_value_resolved_old"),
-    ("membership_resolved_in", "membership_resolved_old"),
-    ("membership_flat_in", "membership_flat_old"),
     ("deact_edge_in", "deact_edge_old"),
     ("requires_edge_in", "requires_edge_applies_old"),
     ("excludes_violation_in", "audit_excludes_violation_old"),
@@ -728,13 +668,9 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
         "scenario_value_candidate",
         "scenario_value_resolved",
         "scenario_value_conflict",
-        "membership_resolved",
-        "membership_flat",
-        "membership_base_flat",
         "deact_edge",
         "entity_element_closure",
         "entity_activation_resolved",
-        "audit_membership_cycle",
         "audit_requires_cycle",
         "audit_excludes_violation",
         "audit_requires_violation",
@@ -759,8 +695,6 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
         for v in [
             "scenario_value_candidate",
             "scenario_value_resolved",
-            "membership_resolved",
-            "membership_flat",
             "deact_edge",
             "entity_activation_resolved",
             "audit_excludes_violation",
@@ -833,10 +767,6 @@ fn check_conn(conn: &Connection, label: &str) -> i64 {
         "SELECT s.id AS sid, a.* FROM scenario s, LATERAL entity_activation_in_old(s.name) a"
             .into(),
     );
-    eq(
-        "SELECT s.id AS sid, f.* FROM scenario s, LATERAL membership_flat_in(s.id) f".into(),
-        "SELECT s.id AS sid, f.* FROM scenario s JOIN membership_flat_old f ON f.scenario_id = s.id".into(),
-    );
     for m in ["scenario_contents", "resolved_value_rows"] {
         for inc in ["FALSE", "TRUE"] {
             eq(
@@ -898,7 +828,7 @@ fn run_seeds(seeds: std::ops::Range<u64>) {
 // operators on, as a user's own reader runs).
 
 /// A fixture built by name: classes, entities, alternatives, scenarios,
-/// membership and own activation rows as raw SQL (commit 2 creates, commit
+/// membership links and own activation rows as raw SQL (commit 2 creates, commit
 /// 3 closes), plus node values written through the core.
 struct Adv {
     name: &'static str,
@@ -908,6 +838,7 @@ struct Adv {
     alts: HashMap<&'static str, i64>,
     n_scen: i64,
     values: Vec<Val>,
+    closed: HashSet<String>,
 }
 
 impl Adv {
@@ -921,6 +852,7 @@ impl Adv {
             alts: HashMap::new(),
             n_scen: 0,
             values: vec![],
+            closed: HashSet::new(),
         }
     }
     fn class(&mut self, name: &'static str, role: &str, abd: bool, dims: &[&str], cl: bool) {
@@ -1004,18 +936,35 @@ impl Adv {
             .unwrap();
         }
     }
-    /// A membership row: `alt` None = base; `cl` = closed out.
+    /// A membership link (g, m): an entity of the 2-D class `member_of`
+    /// (created on first use, no dimension rows: raw SQL), named `g>m`.
+    /// `alt` None: the link itself (`cl` = closed out); `alt` Some: the
+    /// link's own activation row `inc` in that alternative (the link is
+    /// created first if it does not exist, or exists only closed).
     fn mem(&mut self, g: &str, m: &str, alt: Option<&str>, inc: bool, cl: bool) {
-        writeln!(
-            self.sql,
-            "INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, \
-             valid_from_commit, valid_to_commit) VALUES ({}, {}, {}, {inc}, 2, {});",
-            self.ent[g],
-            self.ent[m],
-            alt.map_or("NULL".to_string(), |a| self.alts[a].to_string()),
-            closed(cl)
-        )
-        .unwrap();
+        if !self.cls.contains_key("member_of") {
+            self.class("member_of", "plain", true, &[], false);
+        }
+        let mut name = format!("{g}>{m}");
+        while self.ent.contains_key(name.as_str()) && (alt.is_none() || self.closed.contains(&name))
+        {
+            name.push('#');
+        }
+        let name: &'static str = Box::leak(name.into_boxed_str());
+        if !self.ent.contains_key(name) {
+            let (g, m): (&'static str, &'static str) = (
+                self.ent.get_key_value(g).unwrap().0,
+                self.ent.get_key_value(m).unwrap().0,
+            );
+            let cl = alt.is_none() && cl;
+            self.entity(name, "member_of", &[g, m], cl);
+            if cl {
+                self.closed.insert(name.to_string());
+            }
+        }
+        if let Some(a) = alt {
+            self.act(name, a, inc);
+        }
     }
     fn m(&mut self, g: &str, m: &str) {
         self.mem(g, m, None, true, false);

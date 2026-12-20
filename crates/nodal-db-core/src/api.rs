@@ -201,7 +201,7 @@ pub struct ChangeSet {
     /// Value writes: one [`Segment`] per `(class, parameter, alternative)`.
     pub segments: Vec<Segment>,
     /// Structural changes: creates, renames, scenario rankings,
-    /// activations, memberships (applied first).
+    /// activations (applied first).
     pub structural: Vec<StructuralChange>,
     /// Value deletes, by name.
     pub deletes: Vec<DeleteKey>,
@@ -624,7 +624,7 @@ pub fn commit(
                 };
                 // A rename or description revision writes a successor row
                 // (valid_from = this commit), entities included
-                // (`RenameEntity`). Activation, membership and ranking
+                // (`RenameEntity`). Activation and ranking
                 // outcomes carry their own kinds: what their rows reference
                 // is added below from `touches.row_refs`.
                 let wrote_row = matches!(
@@ -636,8 +636,8 @@ pub fn commit(
                 wrote_row.then_some((kind, o.id))
             })
             .collect();
-        // An activation, membership or ranking row this call wrote points
-        // at its entity (group and member), scenario and alternative; a
+        // An activation or ranking row this call wrote points at its
+        // entity, scenario and alternative; a
         // delete whose cascade reaches one of them (a class delete, an
         // element entity cascading into its N-D container, a delete by
         // element tuple) would leave that row live over a closed object.
@@ -647,7 +647,7 @@ pub fn commit(
                 return Err(DbError::Api(format!(
                     "object-delete key {} ({} {}) reaches the {} id {id} that a \
                      structural change of this call creates or revises (or sets \
-                     an activation, membership or scenario ranking on): create, \
+                     an activation or scenario ranking on): create, \
                      rename, revise or set an object and delete it in separate calls",
                     p.key_index,
                     p.key.kind.tag(),
@@ -1035,20 +1035,6 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             crate::template::ir::nfc_dim_names(types, |d| n.nfc_in_place(d));
             if let Some(list) = value_list {
                 n.nfc_in_place(list);
-            }
-        }
-        StructuralChange::SetMembership {
-            group,
-            member,
-            alternative,
-            ..
-        } => {
-            for addr in [group, member] {
-                n.nfc_in_place(&mut addr.class);
-                n.nfc_in_place(&mut addr.name);
-            }
-            if let Some(a) = alternative {
-                n.nfc_in_place(a);
             }
         }
     }
@@ -2097,10 +2083,9 @@ pub fn clear_values(
     )
 }
 
-/// Apply one or more structural (create/rename/set-ranks/activation/membership)
-/// changes in ONE atomic, conflict-retried commit — the structural-only wrapper
-/// over [`commit`]. Per-item outcomes
-/// land in `report.structural`.
+/// Apply one or more structural (create/rename/set-ranks/activation)
+/// changes in ONE atomic, conflict-retried commit — the structural-only
+/// wrapper over [`commit`]. Per-item outcomes land in `report.structural`.
 pub fn commit_structural(
     db: &Path,
     changes: Vec<StructuralChange>,
@@ -4665,7 +4650,7 @@ fn resolve_entities(
                 first_missing: m,
                 err: DbError::Api(format!(
                     "cannot auto-create entity {name:?} in {ndims}-dimensional class {class:?}: \
-                     an N-D entity needs explicit membership (entity_element rows); create it first"
+                     an N-D entity needs explicit elements (entity_element rows); create it first"
                 )),
             });
         }

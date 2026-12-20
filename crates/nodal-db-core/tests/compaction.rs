@@ -113,7 +113,6 @@ const ALL_TABLES: &[&str] = &[
     "scenario",
     "scenario_alternative",
     "entity_alternative",
-    "membership",
     "axis_datetime",
     "axis_period",
     "axis_label",

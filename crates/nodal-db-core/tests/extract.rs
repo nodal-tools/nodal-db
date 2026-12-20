@@ -5,7 +5,7 @@
 //! erase-by-alternative, template identity restamps, a scenario rename) plus
 //! raw-planted structure the API does not cover (a `run` row whose result
 //! alternative is later erased and whose tool entity is later deleted,
-//! definition values on the scalar and array shapes, membership).
+//! definition values on the scalar and array shapes).
 //!
 //! Comparisons between two files go through `ATTACH` only for VIEWS, which
 //! bind to their own catalog. Table macros are always called on a connection
@@ -431,16 +431,13 @@ fn churned_source_with(dir: &Path, erase: bool) -> Fixture {
     )
     .expect("activation");
 
-    // Raw-planted structure: membership, a run (tool n4, result runA), a
+    // Raw-planted structure: a run (tool n4, result runA), a
     // metadata note, definition values on the scalar and array shapes (the
     // array one references the 12-cell axis, which n1's profile later
     // abandons, so it survives only through the definition value).
     let conn = Connection::open(&db).unwrap();
     conn.execute_batch(
         "INSERT INTO commit (user, message) VALUES ('tester', 'fixture structure');
-         INSERT INTO membership (group_entity_id, member_entity_id, included, valid_from_commit)
-           SELECT e1.id, e2.id, TRUE, currval('seq_commit')
-           FROM entity e1, entity e2 WHERE e1.cur_name = 'n1' AND e2.cur_name = 'n2';
          INSERT INTO metadata_pair (name, value, valid_from_commit)
            VALUES ('note_key', 'note_val', currval('seq_commit'));
          INSERT INTO run (id, tool_entity_id, result_alternative_id, input_commit_id, status)
@@ -819,7 +816,7 @@ fn t3_asof_before_e_fails_loudly_and_is_exact_at_e() {
     let r = extract(&fx.db, &dest, &opts("tester")).expect("extract");
     let e = r.extract_commit;
     let macros = asof_macros(&dest);
-    assert_eq!(macros.len(), 36);
+    assert_eq!(macros.len(), 35);
 
     let conn = Connection::open(&dest).unwrap();
     for m in &macros {

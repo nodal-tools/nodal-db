@@ -447,7 +447,7 @@ _ASOF_MIRRORS = (
     "metadata_role", "object_metadata_link", "value_metadata_link", "entity_class",
     "class_set", "class_set_member", "entity_class_dimension", "entity",
     "entity_location", "entity_element", "alternative", "scenario",
-    "scenario_alternative", "entity_alternative", "membership",
+    "scenario_alternative", "entity_alternative",
     "units_of_measure", "parameter_value_list", "list_value",
     "parameter_definition", "entity_parameter_unit", "parameter_type",
     "parameter_type_dimension", "display_mode", "entity_class_display_mode",

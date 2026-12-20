@@ -1,7 +1,10 @@
 -- 090_views_resolution.sql — scenario resolution in SQL (SDP Part 2
 -- "Scenario and alternative resolution": rank-ordered deterministic
--- last-wins #2409, pre-collapse conflict exposure, two-pass membership
--- resolution with the binding scenario-contents and scenario-diff surfaces).
+-- last-wins #2409, pre-collapse conflict exposure, entity activation with
+-- the binding scenario-contents and scenario-diff surfaces). Group
+-- membership is stored as N-D entities of membership-role classes and
+-- resolves as their activation (element rule); there is no membership
+-- resolution of its own.
 
 -- ---------------------------------------------------------------------------
 -- Value resolution (whole-value granularity: uniqueness is the key triple,
@@ -100,164 +103,6 @@ QUALIFY n_candidates > 1;
 
 -- (resolved_value_rows is defined after entity_activation_resolved: a macro
 -- binds at creation, and it reads the activation rule.)
-
--- ---------------------------------------------------------------------------
--- The membership rows that resolution reads: current rows whose group
--- entity is a current entity of a class with role 'group'. The role is the
--- switch, as for links (`link_edge`): membership whose group
--- is of another class (written with `allow_role_mismatch`, or left by a
--- role change with it) is ignored by every resolution view and reported by
--- `audit_membership_non_group_class`. The group-class entities are found
--- first (a scan of the few group classes' entities), then the membership
--- rows by a hash semi-join: no per-row lookup.
--- @surface: internal
-CREATE VIEW membership_in_group_class AS
-SELECT m.group_entity_id, m.member_entity_id, m.alternative_id, m.included
-FROM membership m
-WHERE m.valid_to_commit IS NULL
-  AND m.group_entity_id IN (
-    SELECT _mg_e.id FROM entity _mg_e
-    JOIN entity_class _mg_ec
-      ON _mg_ec.id = _mg_e.entity_class_id AND _mg_ec.valid_to_commit IS NULL
-     AND _mg_ec.role = 'group'
-    WHERE _mg_e.valid_to_commit IS NULL);
-
--- The resolved membership of membership_resolved for `sid`: NULL = every
--- current scenario; a scenario id restricts both candidate legs to that
--- scenario BEFORE the window (a scenario joined to the view's output does
--- not reach through the window, so every scoped reader calls this macro;
--- engine_rules §13). Aliases prefixed `_mri_` (hygiene: see
--- entity_activation_own_in).
--- @surface: internal
-CREATE MACRO membership_resolved_in(sid) AS TABLE
-WITH _mri_sel AS (
-  SELECT _mri_s0.id FROM scenario _mri_s0
-  WHERE _mri_s0.valid_to_commit IS NULL AND (sid IS NULL OR _mri_s0.id = sid)
-),
-_mri_cand AS (
-  SELECT _mri_s1.id AS scenario_id, _mri_m1.group_entity_id, _mri_m1.member_entity_id,
-         _mri_m1.included, 0::INTEGER AS rank
-  FROM membership_in_group_class _mri_m1
-  CROSS JOIN _mri_sel _mri_s1
-  WHERE _mri_m1.alternative_id IS NULL
-  UNION ALL
-  -- alternative-scoped rows require a current alternative and scenario
-  -- (critique F1, same currency rule as value candidacy):
-  SELECT _mri_sa.scenario_id, _mri_m2.group_entity_id, _mri_m2.member_entity_id,
-         _mri_m2.included, _mri_sa.rank
-  FROM membership_in_group_class _mri_m2
-  JOIN scenario_alternative _mri_sa
-    ON _mri_sa.alternative_id = _mri_m2.alternative_id AND _mri_sa.valid_to_commit IS NULL
-  JOIN alternative _mri_al
-    ON _mri_al.id = _mri_m2.alternative_id AND _mri_al.valid_to_commit IS NULL
-  JOIN _mri_sel _mri_s2 ON _mri_s2.id = _mri_sa.scenario_id
-)
-SELECT _mri_c.scenario_id, _mri_c.group_entity_id, _mri_c.member_entity_id,
-       _mri_c.included, _mri_c.rank
-FROM _mri_cand _mri_c
-QUALIFY row_number() OVER (
-  PARTITION BY _mri_c.scenario_id, _mri_c.group_entity_id, _mri_c.member_entity_id
-  ORDER BY _mri_c.rank DESC) = 1;
-
--- Membership resolution, pass 1: base membership
--- (alternative_id NULL, rank 0) overridden by the highest-ranked
--- alternative-scoped row per (scenario, group, member). Groups of group
--- classes only (`membership_in_group_class`). Defined by
--- membership_resolved_in (every scenario).
--- @surface: stable
-CREATE VIEW membership_resolved AS
-SELECT scenario_id, group_entity_id, member_entity_id, included, rank
-FROM membership_resolved_in(NULL);
-
--- The flattened membership of membership_flat for `sid` (NULL = every
--- current scenario): every (scenario, group, member) pair joined by a path
--- of included edges. Computed in two stages
--- (engine_rules §14): the fixpoint runs over the group-to-group edges only
--- (`_mfi_mid`: edges whose member is itself the group of some edge, the
--- only entities a path can pass through), and the result is the direct
--- edges plus that closure followed by one last edge. The same pairs as
--- the plain fixpoint over all edges, but an iteration (one per nesting
--- level) no longer re-reads every edge. Cycle guard: the recursive UNION
--- (distinct) computes a fixpoint over a finite pair set, so cycles
--- terminate instead of recursing forever (the accepted-residual-risk
--- guard, SDP Part 2); cycles themselves are surfaced by
--- audit_membership_cycle (120). The edge sets are MATERIALIZED (a CTE read
--- only inside the recursive term is otherwise inlined into it and
--- recomputed on every iteration). Aliases and CTE names prefixed `_mfi_`.
--- @surface: internal
-CREATE MACRO membership_flat_in(sid) AS TABLE
-WITH RECURSIVE
-_mfi_edge AS MATERIALIZED (
-  SELECT _mfi_m.scenario_id, _mfi_m.group_entity_id, _mfi_m.member_entity_id
-  FROM membership_resolved_in(sid) _mfi_m
-  WHERE _mfi_m.included
-),
-_mfi_mid AS MATERIALIZED (
-  SELECT _mfi_e2.scenario_id, _mfi_e2.group_entity_id, _mfi_e2.member_entity_id
-  FROM _mfi_edge _mfi_e2
-  WHERE _mfi_e2.member_entity_id IN (SELECT _mfi_e3.group_entity_id FROM _mfi_edge _mfi_e3)
-),
-_mfi_gg(scenario_id, group_entity_id, member_entity_id) AS (
-  SELECT _mfi_e0.scenario_id, _mfi_e0.group_entity_id, _mfi_e0.member_entity_id
-  FROM _mfi_mid _mfi_e0
-  UNION   -- distinct fixpoint = cycle guard
-  SELECT _mfi_f.scenario_id, _mfi_f.group_entity_id, _mfi_e1.member_entity_id
-  FROM _mfi_gg _mfi_f
-  JOIN _mfi_mid _mfi_e1
-    ON _mfi_e1.scenario_id = _mfi_f.scenario_id
-   AND _mfi_e1.group_entity_id = _mfi_f.member_entity_id
-)
-SELECT _mfi_r.scenario_id, _mfi_r.group_entity_id, _mfi_r.member_entity_id
-FROM _mfi_edge _mfi_r
-UNION
-SELECT _mfi_g.scenario_id, _mfi_g.group_entity_id, _mfi_e4.member_entity_id
-FROM _mfi_gg _mfi_g
-JOIN _mfi_edge _mfi_e4
-  ON _mfi_e4.scenario_id = _mfi_g.scenario_id
- AND _mfi_e4.group_entity_id = _mfi_g.member_entity_id;
-
--- Transitive flattening of resolved membership (included rows only), per
--- current scenario. Cycles terminate (see membership_flat_in) and are
--- surfaced by audit_membership_cycle (120). Computed per scenario (LATERAL
--- over the current scenarios, as entity_activation_resolved), so a filter
--- on scenario_id reaches the per-scenario computation: `WHERE scenario_id
--- = k` costs one scenario (engine_rules §15).
--- @surface: stable
-CREATE VIEW membership_flat AS
-SELECT _mf_s.id AS scenario_id, _mf_f.group_entity_id, _mf_f.member_entity_id
-FROM scenario _mf_s,
-     LATERAL membership_flat_in(_mf_s.id) _mf_f
-WHERE _mf_s.valid_to_commit IS NULL;
-
--- Base-only membership flattening, NOT gated on scenarios (a model must
--- be definable "with everything on Base", and with
--- zero scenarios the scenario-scoped views above are empty — base
--- membership and its cycles would be invisible). Rank-0 rows only; groups of
--- group classes only. Two stages, as membership_flat_in (engine_rules §14).
--- @surface: stable
-CREATE VIEW membership_base_flat AS
-WITH RECURSIVE
-_mb_base AS MATERIALIZED (
-  SELECT group_entity_id, member_entity_id
-  FROM membership_in_group_class
-  WHERE alternative_id IS NULL AND included
-),
-_mb_mid AS MATERIALIZED (
-  SELECT group_entity_id, member_entity_id FROM _mb_base
-  WHERE member_entity_id IN (SELECT group_entity_id FROM _mb_base)
-),
-_mb_gg(group_entity_id, member_entity_id) AS (
-  SELECT group_entity_id, member_entity_id FROM _mb_mid
-  UNION   -- distinct fixpoint = cycle guard
-  SELECT f.group_entity_id, m.member_entity_id
-  FROM _mb_gg f
-  JOIN _mb_mid m ON m.group_entity_id = f.member_entity_id
-)
-SELECT group_entity_id, member_entity_id FROM _mb_base
-UNION
-SELECT g.group_entity_id, m.member_entity_id
-FROM _mb_gg g
-JOIN _mb_base m ON m.group_entity_id = g.member_entity_id;
 
 -- Link entities: the current entities of the link classes, the classes
 -- whose `entity_class.role` is 'requires' or 'excludes' (set by the core:
@@ -371,26 +216,17 @@ LEFT JOIN entity_activation_own_in(sid) _rei_o
 WHERE _rei_l.role = 'requires'
   AND coalesce(_rei_o.active, _rei_l.active_by_default);
 
--- Candidate deactivation edges for the pass-2 fixpoint: the ONE directed
--- "deactivates" graph, unifying two edge kinds so the recursive CTE needs
--- a single recursive term (DuckDB allows only one): membership (group ->
--- member) and requires (required -> requiring entity). Both are the same
--- edge type in the same graph (multifidelity_entity_linking §7.2), so
--- chains mixing group and requires steps propagate through each other. A
--- requires edge carries its `link_id` and the class default
--- (`link_default`): entity_inactive_in keeps it only in the scenarios where
--- the link applies (by its own rows), and drops every edge into a link
--- entity (a link's activation is its own rows only); membership edges have
--- NULL there. `sid` NULL = every current scenario; a scenario id = that
--- one, both legs filtered before their windows (engine_rules §13). Aliases
--- prefixed `_dei_`.
+-- Candidate deactivation edges for the propagation fixpoint: the requires
+-- links (required -> requiring entity), the one edge kind that propagates.
+-- An edge carries its `link_id` and the class default (`link_default`):
+-- entity_inactive_in keeps it only in the scenarios where the link applies
+-- (by its own rows), and drops every edge into a link entity (a link's
+-- activation is its own rows only). `sid` NULL = every current scenario; a
+-- scenario id = that one (engine_rules §13). Aliases prefixed `_dei_`.
 -- @surface: internal
 CREATE MACRO deact_edge_in(sid) AS TABLE
-SELECT _dei_m.scenario_id, _dei_m.group_entity_id AS from_id, _dei_m.member_entity_id AS to_id,
-       NULL::BIGINT AS link_id, NULL::BOOLEAN AS link_default
-FROM membership_resolved_in(sid) _dei_m WHERE _dei_m.included
-UNION ALL
-SELECT _dei_s.id, _dei_l.b_id, _dei_l.a_id, _dei_l.link_id, _dei_l.active_by_default
+SELECT _dei_s.id AS scenario_id, _dei_l.b_id AS from_id, _dei_l.a_id AS to_id,
+       _dei_l.link_id, _dei_l.active_by_default AS link_default
 FROM link_edge _dei_l
 CROSS JOIN (SELECT _dei_s0.id FROM scenario _dei_s0
             WHERE _dei_s0.valid_to_commit IS NULL AND (sid IS NULL OR _dei_s0.id = sid)) _dei_s
@@ -435,9 +271,9 @@ SELECT entity_id, element_id FROM elem;
 -- inactive in a scenario when:
 --   'own'        its own resolved entity_alternative row says inactive;
 --   'propagated' (no own row, not a link) an own-inactive entity reaches
---                it over resolved membership (group -> member) or requires
---                (required -> requiring, links that apply in the scenario)
---                edges through entities without an own row. Only an
+--                it over requires edges (required -> requiring, links that
+--                apply in the scenario) through entities without an own
+--                row. Only an
 --                explicit deactivation propagates: a default-inactive
 --                entity is NOT a seed (#3010), and an own row is a barrier
 --                (own wins);
@@ -456,8 +292,10 @@ SELECT entity_id, element_id FROM elem;
 -- selected scenarios only (`deact_edge_in(sid)`), MATERIALIZED once, and
 -- the propagation runs in two stages: the fixpoint (`_ia_reach`, one
 -- iteration per level of nesting) follows only the edges into entities
--- that have outgoing edges themselves (`_ia_mid`: groups, required
--- entities; the only ones propagation can pass through), then one last
+-- that have outgoing edges themselves (`_ia_mid`: required entities that
+-- are themselves required-by; the only ones propagation can pass through;
+-- on a file without requires links the edge set is empty and the recursion
+-- does no work), then one last
 -- step over all edges reaches the leaves. The same set as one fixpoint
 -- over all edges. Aliases and CTE names are prefixed `_ia_` (hygiene: see
 -- entity_activation_own_in).
@@ -472,15 +310,15 @@ _ia_own AS MATERIALIZED (
   SELECT _ia_o0.scenario_id, _ia_o0.entity_id, _ia_o0.active
   FROM entity_activation_own_in(sid) _ia_o0
 ),
--- the edges that count: membership edges, and requires edges whose link
--- applies (its own row, else its class default: requires_edge_in's test,
--- on the own rows above); never into a link entity
+-- the edges that count: requires edges whose link applies (its own row,
+-- else its class default: requires_edge_in's test, on the own rows above);
+-- never into a link entity
 _ia_edge AS MATERIALIZED (
   SELECT _ia_de0.scenario_id, _ia_de0.from_id, _ia_de0.to_id
   FROM deact_edge_in(sid) _ia_de0
   LEFT JOIN _ia_own _ia_lo
          ON _ia_lo.scenario_id = _ia_de0.scenario_id AND _ia_lo.entity_id = _ia_de0.link_id
-  WHERE (_ia_de0.link_id IS NULL OR coalesce(_ia_lo.active, _ia_de0.link_default))
+  WHERE coalesce(_ia_lo.active, _ia_de0.link_default)
     AND _ia_de0.to_id NOT IN (SELECT _ia_lk.link_id FROM link_entity _ia_lk)
 ),
 -- edges into entities that have edges out and no own row (an own row is
@@ -495,7 +333,7 @@ _ia_mid AS MATERIALIZED (
 ),
 _ia_reach(scenario_id, entity_id) AS (
   SELECT _ia_o1.scenario_id, _ia_o1.entity_id FROM _ia_own _ia_o1 WHERE NOT _ia_o1.active
-  UNION   -- distinct fixpoint = cycle guard (terminates membership AND requires cycles)
+  UNION   -- distinct fixpoint = cycle guard (terminates requires cycles)
   SELECT _ia_de.scenario_id, _ia_de.to_id
   FROM _ia_reach _ia_d
   JOIN _ia_mid _ia_de
@@ -567,13 +405,13 @@ WHERE _iar_e.valid_to_commit IS NULL;
 -- Activation per (current scenario, current entity), from the one rule
 -- (entity_inactive_in): `active_source` is 'own', 'propagated', 'default'
 -- or 'element' (see there). An entity's own entity_alternative row wins over
--- propagation (deactivation-wins on overlap of groups); absent both, the
--- class's active_by_default applies (which is why clients must not write
--- rows restating the default, #3010); an N-D entity with an inactive element
--- is inactive whatever its own row says. Differences from spinedb_api's
--- scenario filter: a group's explicit deactivation also switches off its
--- members, requires links propagate, and links are exempt from the
--- element rule (nodal-db concepts).
+-- propagation; absent both, the class's active_by_default applies (which is
+-- why clients must not write rows restating the default, #3010); an N-D
+-- entity with an inactive element is inactive whatever its own row says
+-- (membership links included: a group switched off drops its links, not
+-- its members). Differences from spinedb_api's scenario filter: requires
+-- links propagate, and links are exempt from the element rule (nodal-db
+-- concepts).
 -- Computed per scenario (LATERAL over the current scenarios), with
 -- scenario_id taken from the outer scenario row, so a filter on scenario_id
 -- reaches the per-scenario computation.
@@ -661,86 +499,42 @@ SELECT _rvr_v.* EXCLUDE (_rvr_eid),
 FROM _rvr_v) _rvr_q WHERE include_inactive OR _rvr_q.active;
 
 -- ---------------------------------------------------------------------------
--- The two binding views of Decision 3 ("they are what makes
--- alternative-scoped membership acceptable"), as parameterized macros.
+-- The two binding scenario views of Decision 3, as parameterized macros.
 
--- Resolved-scenario-contents: full flattened membership plus activation for
--- one scenario. One row per (entity, containing-group); ungrouped entities
--- appear with NULL group. Model-facing by default (owner decision
--- 2026-12-04, item 3: a model is never handed inactive structure):
--- entities inactive in the scenario are left out; so is a membership in an
--- inactive group; and membership is flattened only through ACTIVE
--- intermediate groups (A ⊃ B ⊃ m with B inactive does not list m in A). An
--- entity left with no active group appears once with NULL group.
--- `include_inactive := TRUE` lists every entity and every flattened
--- membership with its activation, as before (the editor's view). Storage
--- and the membership views (membership_resolved, membership_flat) are
--- unchanged. Activation is computed for this one scenario only
--- (entity_activation_resolved_in). Aliases are prefixed `_sc_`.
+-- Resolved-scenario-contents: every current entity with its activation in
+-- one scenario. Membership links (entities of membership-role classes)
+-- appear as entities of their class, like any entity. Model-facing by
+-- default (owner decision 2026-12-04, item 3: a model is never handed
+-- inactive structure): entities inactive in the scenario are left out;
+-- `include_inactive := TRUE` lists every entity with its activation (the
+-- editor's view). Activation is computed for this one scenario only
+-- (entity_activation_resolved_in), MATERIALIZED: a correlated call
+-- (`LATERAL scenario_contents(s.name)`) with the activation inlined hits
+-- a DuckDB 2.0 binder error. Aliases are prefixed `_sc_`.
 -- @surface: stable
 CREATE MACRO scenario_contents(scenario_name, include_inactive := FALSE) AS TABLE
-WITH RECURSIVE
-_sc_sel AS (
+WITH _sc_sel AS (
   SELECT _sc_s.id FROM scenario _sc_s
   WHERE _sc_s.valid_to_commit IS NULL AND lower(_sc_s.name) = lower(scenario_name)
 ),
 _sc_act AS MATERIALIZED (
   SELECT _sc_a.entity_id, _sc_a.active, _sc_a.active_source
   FROM entity_activation_resolved_in(coalesce((SELECT _sc_s1.id FROM _sc_sel _sc_s1), -1)) _sc_a
-),
-_sc_edge AS MATERIALIZED (
-  SELECT _sc_m.group_entity_id, _sc_m.member_entity_id
-  FROM membership_resolved_in(coalesce((SELECT _sc_s2.id FROM _sc_sel _sc_s2), -1)) _sc_m
-  WHERE _sc_m.included
-),
--- membership_flat for this scenario; by default a path passes only
--- through active intermediate groups. Two stages, as membership_flat_in:
--- the fixpoint over the edges into groups a path may pass through
--- (`_sc_mid`: the member is the group of some edge, and active unless
--- include_inactive), then the direct edges plus that closure followed by
--- one last edge.
-_sc_mid AS MATERIALIZED (
-  SELECT _sc_e2.group_entity_id, _sc_e2.member_entity_id
-  FROM _sc_edge _sc_e2
-  WHERE _sc_e2.member_entity_id IN (SELECT _sc_e3.group_entity_id FROM _sc_edge _sc_e3)
-    AND (include_inactive
-         OR EXISTS (SELECT 1 FROM _sc_act _sc_ga0
-                    WHERE _sc_ga0.entity_id = _sc_e2.member_entity_id AND _sc_ga0.active))
-),
-_sc_gg(group_entity_id, member_entity_id) AS (
-  SELECT _sc_e0.group_entity_id, _sc_e0.member_entity_id FROM _sc_mid _sc_e0
-  UNION   -- distinct fixpoint = cycle guard
-  SELECT _sc_f.group_entity_id, _sc_e1.member_entity_id
-  FROM _sc_gg _sc_f
-  JOIN _sc_mid _sc_e1 ON _sc_e1.group_entity_id = _sc_f.member_entity_id
-),
-_sc_flat AS (
-  SELECT _sc_e4.group_entity_id, _sc_e4.member_entity_id FROM _sc_edge _sc_e4
-  UNION
-  SELECT _sc_g.group_entity_id, _sc_e5.member_entity_id
-  FROM _sc_gg _sc_g
-  JOIN _sc_edge _sc_e5 ON _sc_e5.group_entity_id = _sc_g.member_entity_id
 )
 SELECT _sc_e.name AS entity, _sc_ec.name AS entity_class,
-       _sc_act.active, _sc_act.active_source,
-       _sc_ge.name AS in_group
+       _sc_act.active, _sc_act.active_source
 FROM _sc_act
 JOIN entity _sc_e ON _sc_e.id = _sc_act.entity_id AND _sc_e.valid_to_commit IS NULL
 JOIN entity_class _sc_ec ON _sc_ec.id = _sc_e.entity_class_id AND _sc_ec.valid_to_commit IS NULL
-LEFT JOIN (SELECT _sc_f2.member_entity_id, _sc_f2.group_entity_id,
-                  _sc_ga.active AS group_active
-           FROM _sc_flat _sc_f2
-           LEFT JOIN _sc_act _sc_ga ON _sc_ga.entity_id = _sc_f2.group_entity_id) _sc_mf
-       ON _sc_mf.member_entity_id = _sc_e.id AND (include_inactive OR _sc_mf.group_active)
-LEFT JOIN entity _sc_ge ON _sc_ge.id = _sc_mf.group_entity_id AND _sc_ge.valid_to_commit IS NULL
 WHERE include_inactive OR _sc_act.active;
 
--- Scenario-diff: membership/activation delta between two scenarios
--- (Decision 3 rider). Both names must resolve to a current scenario
--- (critique F8): a NULL sid previously made one side empty and rendered a
--- typo as a plausible "everything removed" diff; now a nonexistent name
--- yields the empty result, matching scenario_contents. Activation is
--- computed for the two scenarios only (entity_activation_resolved_in).
+-- Scenario-diff: the activation delta between two scenarios (Decision 3
+-- rider): one row per current entity whose activation differs. The class
+-- is listed because derived link names repeat across classes; membership
+-- changes show as activation changes of membership links. Both names must
+-- resolve to a current scenario (critique F8): a nonexistent name yields
+-- the empty result, matching scenario_contents. Activation is computed for
+-- the two scenarios only (entity_activation_resolved_in).
 -- @surface: stable
 CREATE MACRO scenario_diff(scenario_a, scenario_b) AS TABLE
 WITH sid AS (
@@ -749,14 +543,6 @@ WITH sid AS (
     (SELECT id FROM scenario WHERE valid_to_commit IS NULL AND lower(name) = lower(scenario_b)) AS b
 ),
 ok AS (SELECT 1 AS ok FROM sid WHERE sid.a IS NOT NULL AND sid.b IS NOT NULL),
-ma AS (SELECT _sd_fa.group_entity_id, _sd_fa.member_entity_id
-       FROM membership_flat_in(coalesce(
-              (SELECT _sd_sfa.id FROM scenario _sd_sfa WHERE _sd_sfa.valid_to_commit IS NULL
-                 AND lower(_sd_sfa.name) = lower(scenario_a)), -1)) _sd_fa, ok),
-mb AS (SELECT _sd_fb.group_entity_id, _sd_fb.member_entity_id
-       FROM membership_flat_in(coalesce(
-              (SELECT _sd_sfb.id FROM scenario _sd_sfb WHERE _sd_sfb.valid_to_commit IS NULL
-                 AND lower(_sd_sfb.name) = lower(scenario_b)), -1)) _sd_fb, ok),
 aa AS (SELECT _sd_a.entity_id, _sd_a.active
        FROM entity_activation_resolved_in(coalesce(
               (SELECT _sd_sa.id FROM scenario _sd_sa WHERE _sd_sa.valid_to_commit IS NULL
@@ -765,20 +551,9 @@ ab AS (SELECT _sd_b.entity_id, _sd_b.active
        FROM entity_activation_resolved_in(coalesce(
               (SELECT _sd_sb.id FROM scenario _sd_sb WHERE _sd_sb.valid_to_commit IS NULL
                  AND lower(_sd_sb.name) = lower(scenario_b)), -1)) _sd_b, ok)
-SELECT 'membership' AS kind,
-       ge.name AS group_name, me.name AS entity_name,
-       (ma.member_entity_id IS NOT NULL) AS in_a,
-       (mb.member_entity_id IS NOT NULL) AS in_b,
-       NULL::BOOLEAN AS active_a, NULL::BOOLEAN AS active_b
-FROM ma
-FULL OUTER JOIN mb ON ma.group_entity_id = mb.group_entity_id
-                  AND ma.member_entity_id = mb.member_entity_id
-JOIN entity ge ON ge.id = coalesce(ma.group_entity_id, mb.group_entity_id) AND ge.valid_to_commit IS NULL
-JOIN entity me ON me.id = coalesce(ma.member_entity_id, mb.member_entity_id) AND me.valid_to_commit IS NULL
-WHERE ma.member_entity_id IS NULL OR mb.member_entity_id IS NULL
-UNION ALL
-SELECT 'activation', NULL, e.name, NULL, NULL, aa.active, ab.active
+SELECT ec.name AS entity_class, e.name AS entity, aa.active AS active_a, ab.active AS active_b
 FROM aa
 JOIN ab ON aa.entity_id = ab.entity_id
 JOIN entity e ON e.id = aa.entity_id AND e.valid_to_commit IS NULL
+JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 WHERE aa.active <> ab.active;

@@ -19,8 +19,7 @@ CREATE TABLE entity_class (
   required          BOOLEAN NOT NULL DEFAULT FALSE,  -- completeness marker (#3133)
   display_order     INTEGER,                         -- authored template order (#691)
   -- The class's role (the core checks the shape on every write that sets it):
-  -- 'plain'; 'group' (0-D; its entities are groups: membership rows may
-  -- name only a group of a 'group' class unless the write allows otherwise);
+  -- 'plain'; 'group' (0-D; its entities are groups);
   -- the link roles, 2-D, whose entities are links between element 1 (a) and
   -- element 2 (b) that apply per their own activation rows only:
   -- 'requires' (a requires b: b deactivated => a inactive; `requires_edge`)

@@ -6,7 +6,7 @@
 //! normalized).
 //!
 //! Scope notes (v1, flagged in the phase report):
-//! - **Seed block = every current entity + base membership.** The store does
+//! - **Seed block = every current entity.** The store does
 //!   not mark which entities were vocabulary seed vs user data, so export of
 //!   a *populated* DB pulls user entities into the `seed:` block; on a
 //!   freshly loaded DB (the round-trip acceptance case) the two coincide
@@ -27,9 +27,8 @@ use crate::types::{fold, ScalarValue};
 
 use super::dbvocab::{read_vocab, DbVocab};
 use super::ir::{
-    AuditRules, Class, ClassSet, DefaultSpec, DefaultValue, DimRef, DimSpec, EntityRef, Identity,
-    ListMember, Lit, Parameter, ParameterGroup, Seed, SeedEntity, SeedMembership, Template,
-    TypeDecl, Unit, ValueList,
+    AuditRules, Class, ClassSet, DefaultSpec, DefaultValue, DimRef, DimSpec, Identity, ListMember,
+    Lit, Parameter, ParameterGroup, Seed, SeedEntity, Template, TypeDecl, Unit, ValueList,
 };
 
 fn lit_of(v: &ScalarValue) -> Option<(Lit, &'static str)> {
@@ -377,7 +376,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
         },
     };
 
-    // Seed: every current entity + base membership (module docs). Two live
+    // Seed: every current entity (module docs). Two live
     // entities of one class over one element tuple would export two seeds
     // the loader refuses (an N-D entity's identity is its tuple): refuse
     // the export, listing them.
@@ -397,68 +396,19 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
         })
         .collect();
     entities.sort_by_key(|e| (fold(&e.class), fold(&e.effective_name())));
-    // A template seeds membership only into group classes: base rows whose
-    // group is of another class (written with `allow_role_mismatch`) are
-    // not representable, so they are left out, loudly.
-    let is_group = |class: &str| {
-        v.classes
-            .get(&fold(class))
-            .is_some_and(|c| c.role == crate::types::ClassRole::Group)
-    };
-    let non_group = v
-        .memberships
-        .iter()
-        .filter(|m| m.included && !is_group(&m.group_class))
-        .count();
-    if non_group > 0 {
-        warnings.push(format!(
-            "{non_group} base membership row(s) with a group outside the group classes \
-             (written with allow_role_mismatch) are not exported: a template seeds \
-             membership only into classes of role group"
-        ));
-    }
-    let mut memberships: Vec<SeedMembership> = v
-        .memberships
-        .iter()
-        // Excluded base rows (included = FALSE) are user overrides, never
-        // template content.
-        .filter(|m| m.included && is_group(&m.group_class))
-        .map(|m| SeedMembership {
-            group: EntityRef {
-                class: m.group_class.clone(),
-                entity: m.group.clone(),
-            },
-            member: EntityRef {
-                class: m.member_class.clone(),
-                entity: m.member.clone(),
-            },
-        })
-        .collect();
-    memberships.sort_by_key(|m| {
-        (
-            fold(&m.group.class),
-            fold(&m.group.entity),
-            fold(&m.member.class),
-            fold(&m.member.entity),
-        )
-    });
-    let seed = if entities.is_empty() && memberships.is_empty() {
+    let seed = if entities.is_empty() {
         None
     } else {
         // Runtime-visible honesty (review item 15): the store cannot tell
         // vocabulary seed from user data, so this is loud, not a doc footnote.
         warnings.push(format!(
-            "seed block carries ALL {} current entities and {} base memberships — the \
+            "seed block carries ALL {} current entities — the \
              store has no vocabulary-seed marker, so exporting a POPULATED database \
              pulls user entities into the template (on a freshly loaded DB the two \
              coincide exactly; a seed marker is a deferred door)",
-            entities.len(),
-            memberships.len()
+            entities.len()
         ));
-        Some(Seed {
-            entities,
-            memberships,
-        })
+        Some(Seed { entities })
     };
 
     Ok(Template {

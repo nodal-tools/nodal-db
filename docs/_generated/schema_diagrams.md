@@ -282,9 +282,9 @@ erDiagram
     | `entity_location` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_location` | `version` | `INTEGER` |  |  |
 
-### Alternatives, scenarios, entity activation, and the generalized group-membership relation
+### Alternatives, scenarios and entity activation
 
-From `schema/020_alternatives.sql`: `alternative`, `entity_alternative`, `membership`, `scenario`, `scenario_alternative`.
+From `schema/020_alternatives.sql`: `alternative`, `entity_alternative`, `scenario`, `scenario_alternative`.
 
 ```mermaid
 erDiagram
@@ -298,12 +298,6 @@ erDiagram
         BIGINT alternative_id FK
         BOOLEAN active
     }
-    membership {
-        BIGINT group_entity_id FK
-        BIGINT member_entity_id FK
-        BIGINT alternative_id FK
-        BOOLEAN included
-    }
     scenario {
         BIGINT id
         VARCHAR name
@@ -316,13 +310,11 @@ erDiagram
     }
     entity_alternative }o..|| alternative : "alternative_id"
     entity_alternative }o..|| entity : "entity_id"
-    membership }o..o| alternative : "alternative_id"
-    membership }o..|| entity : "group_entity_id, member_entity_id"
     scenario_alternative }o..|| alternative : "alternative_id"
     scenario_alternative }o..|| scenario : "scenario_id"
 ```
 
-??? info "Columns: alternative, entity_alternative, membership, scenario, scenario_alternative"
+??? info "Columns: alternative, entity_alternative, scenario, scenario_alternative"
 
     | Table | Column | Type | Null | Key |
     | --- | --- | --- | --- | --- |
@@ -338,13 +330,6 @@ erDiagram
     | `entity_alternative` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_alternative` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_alternative` | `version` | `INTEGER` |  |  |
-    | `membership` | `group_entity_id` | `BIGINT` |  | FK |
-    | `membership` | `member_entity_id` | `BIGINT` |  | FK |
-    | `membership` | `alternative_id` | `BIGINT` | yes | FK |
-    | `membership` | `included` | `BOOLEAN` |  |  |
-    | `membership` | `valid_from_commit` | `BIGINT` |  | FK |
-    | `membership` | `valid_to_commit` | `BIGINT` | yes | FK |
-    | `membership` | `version` | `INTEGER` |  |  |
     | `scenario` | `id` | `BIGINT` |  |  |
     | `scenario` | `name` | `VARCHAR` |  |  |
     | `scenario` | `description` | `VARCHAR` | yes |  |

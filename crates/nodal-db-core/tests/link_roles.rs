@@ -30,8 +30,8 @@ use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::template::{apply, export, parse_str, plan, ApplyOptions, MigrationRegistry};
 use nodal_db_core::types::{
-    ClassRole, EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef,
-    StructuralChange as SC, WriteOptions,
+    ClassRole, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, StructuralChange as SC,
+    WriteOptions,
 };
 use nodal_db_core::verbs::{
     ensure_alternative, ensure_class, ensure_entity, set_class_active_by_default, set_class_role,
@@ -152,13 +152,6 @@ fn write_p(db: &Path, class: &str, alternative: &str, entities: &[&str]) {
         WriteOptions::default(),
     )
     .unwrap();
-}
-
-fn addr(class: &str, name: &str) -> EntityAddr {
-    EntityAddr {
-        class: class.into(),
-        name: name.into(),
-    }
 }
 
 fn save(db: &Path, changes: Vec<SC>) {
@@ -293,7 +286,9 @@ fn link_parameters_stay_readable_while_an_endpoint_is_inactive() {
 }
 
 /// Link entities take their activation from their own rows only: a group
-/// that contains a link does not switch it off, nor does a requires link
+/// switched off does not switch off a link that is its member (only the
+/// membership entity over the link goes, by the element rule), nor does a
+/// requires link
 /// whose `a` is a link. An entity with a link as an element looks at the
 /// link's activation, not at the link's endpoints.
 #[test]
@@ -312,16 +307,21 @@ fn links_are_never_switched_off_by_propagation_or_through_their_endpoints() {
         }],
     );
     ensure_entity(&db, "links", Some("L"), &[], U).unwrap();
-    save(
+    ensure_class(
         &db,
-        vec![SC::SetMembership {
-            group: addr("links", "L"),
-            member: addr("gen_plant", "g1__p1"),
-            alternative: None,
-            included: Some(true),
-            allow_role_mismatch: false,
-        }],
-    );
+        "links__gen_plant",
+        &["links".into(), "gen_plant".into()],
+        U,
+    )
+    .unwrap();
+    ensure_entity(
+        &db,
+        "links__gen_plant",
+        None,
+        &["L".into(), "g1__p1".into()],
+        U,
+    )
+    .unwrap();
     set_entity_activation(&db, "links", "L", "off", Some(false), U).unwrap();
     // a link class whose `a` is a gen_plant link: (gen_plant, plant)
     ensure_class(&db, "meta", &["gen_plant".into(), "plant".into()], U).unwrap();
@@ -332,6 +332,7 @@ fn links_are_never_switched_off_by_propagation_or_through_their_endpoints() {
     ensure_entity(&db, "tag", None, &["g1__p1".into(), "g2".into()], U).unwrap();
 
     assert_eq!(act(&db, "off", "L"), "off/own");
+    assert_eq!(act(&db, "off", "L__g1__p1"), "off/element");
     assert_eq!(act(&db, "off", "g1__p1"), "on/default");
     assert_eq!(act(&db, "off", "g1"), "off/propagated");
     assert_eq!(
@@ -494,11 +495,11 @@ fn requires_cycles_terminate_and_are_reported() {
     assert_eq!(q_i64(&db, "SELECT count(*) FROM requires_edge"), 5);
 }
 
-/// Membership and requires edges are one graph: a group's deactivation
-/// reaches a member, a requires link carries it to an entity that is a
-/// group itself, whose members follow.
+/// A group's deactivation does not propagate to its members (a member is
+/// an N-D entity over the group, inactive by the element rule); requires
+/// links still propagate an explicit deactivation.
 #[test]
-fn group_and_requires_steps_propagate_through_each_other() {
+fn a_group_does_not_propagate_but_requires_does() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     save(
@@ -511,6 +512,12 @@ fn group_and_requires_steps_propagate_through_each_other() {
                 role: Some(ClassRole::Group),
             },
             SC::CreateClass {
+                name: "region__plant".into(),
+                dims: vec!["region".into(), "plant".into()],
+                description: None,
+                role: None,
+            },
+            SC::CreateClass {
                 name: "region_plant".into(),
                 dims: vec!["region".into(), "plant".into()],
                 description: None,
@@ -521,30 +528,31 @@ fn group_and_requires_steps_propagate_through_each_other() {
     for r in ["R1", "R2"] {
         ensure_entity(&db, "region", Some(r), &[], U).unwrap();
     }
-    let mem = |g: &str, gc: &str, m: &str, mc: &str| SC::SetMembership {
-        group: addr(gc, g),
-        member: addr(mc, m),
-        alternative: None,
-        included: Some(true),
-        allow_role_mismatch: false,
-    };
-    // R1 ⊃ p2; R2 requires p2; R2 ⊃ g2
-    save(
+    // R1 ⊃ p2 (a member link); R2 requires p2
+    ensure_entity(&db, "region__plant", None, &["R1".into(), "p2".into()], U).unwrap();
+    ensure_entity(
         &db,
-        vec![
-            mem("R1", "region", "p2", "plant"),
-            mem("R2", "region", "g2", "gen"),
-        ],
-    );
-    ensure_entity(&db, "region_plant", None, &["R2".into(), "p2".into()], U).unwrap();
+        "region_plant",
+        Some("R2 needs p2"),
+        &["R2".into(), "p2".into()],
+        U,
+    )
+    .unwrap();
     ensure_alternative(&db, "r1off", None, U).unwrap();
     set_entity_activation(&db, "region", "R1", "r1off", Some(false), U).unwrap();
     set_scenario_alternatives(&db, "s", &["Base".into(), "r1off".into()], U).unwrap();
     assert_eq!(act(&db, "s", "R1"), "off/own");
-    assert_eq!(act(&db, "s", "p2"), "off/propagated");
+    assert_eq!(act(&db, "s", "R1__p2"), "off/element");
+    assert_eq!(
+        act(&db, "s", "p2"),
+        "on/default",
+        "no propagation to members"
+    );
+    assert_eq!(act(&db, "s", "R2"), "on/default");
+    // p2 switched off explicitly: the requires link carries it to R2
+    set_entity_activation(&db, "plant", "p2", "r1off", Some(false), U).unwrap();
     assert_eq!(act(&db, "s", "R2"), "off/propagated");
-    assert_eq!(act(&db, "s", "g2"), "off/propagated");
-    assert_eq!(act(&db, "s", "R2__p2"), "on/default");
+    assert_eq!(act(&db, "s", "R2 needs p2"), "on/default");
 }
 
 #[test]

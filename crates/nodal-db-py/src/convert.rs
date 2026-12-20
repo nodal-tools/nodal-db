@@ -20,13 +20,12 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, EntityAddr,
-    LicenseFields, LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome,
-    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview,
-    ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest,
-    PurgeScope, Ref, RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect,
-    StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr,
-    ValueLinkCounts, Warning, WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
+    LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
+    ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
+    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RoleSel, Scope,
+    SourceFields, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, Subject,
+    TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -588,18 +587,17 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
     let scope_name = req_str(obj, "purge", "scope")?;
     // The scope name first (an unknown scope is named as such), then: a key
     // the scope does not take is refused, since ignoring it would silently
-    // widen the purge (e.g. memberships with "class" purges every group).
+    // widen the purge (e.g. scenarios with "class" purges every scenario).
     let filters: &[&str] = match scope_name.as_str() {
         "values" => &["class", "parameter", "alternative"],
         "entities" | "parameters" => &["class"],
         "activations" => &["class", "alternative"],
-        "memberships" => &["group_class"],
         "alternatives" | "classes" | "value_lists" => &["except"],
         "scenarios" => &[],
         other => {
             return Err(ApiError::new_err(format!(
                 "unknown purge scope {other:?} (expected values, entities, activations, \
-                 memberships, alternatives, scenarios, classes, parameters or value_lists)"
+                 alternatives, scenarios, classes, parameters or value_lists)"
             )))
         }
     };
@@ -630,9 +628,6 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
             class: opt_str(obj, "class")?,
             alternative: opt_str(obj, "alternative")?,
         },
-        "memberships" => PurgeScope::Memberships {
-            group_class: opt_str(obj, "group_class")?,
-        },
         "alternatives" => PurgeScope::Alternatives { except: except()? },
         "scenarios" => PurgeScope::Scenarios,
         "classes" => PurgeScope::Classes { except: except()? },
@@ -643,7 +638,7 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         other => {
             return Err(ApiError::new_err(format!(
                 "unknown purge scope {other:?} (expected values, entities, activations, \
-                 memberships, alternatives, scenarios, classes, parameters or value_lists)"
+                 alternatives, scenarios, classes, parameters or value_lists)"
             )))
         }
     };
@@ -697,18 +692,6 @@ pub(crate) fn purge_previews_to_py<'py>(
         out.append(d)?;
     }
     Ok(out)
-}
-
-/// An entity address: a dict `{"class": str, "name": str}` or a `(class, name)`
-/// 2-tuple.
-fn entity_addr_from_py(obj: &Bound<'_, PyAny>) -> PyResult<EntityAddr> {
-    if let Ok((class, name)) = obj.extract::<(String, String)>() {
-        return Ok(EntityAddr { class, name });
-    }
-    Ok(EntityAddr {
-        class: req_str(obj, "entity_addr", "class")?,
-        name: req_str(obj, "entity_addr", "name")?,
-    })
 }
 
 /// A class role tag: `"plain"`, `"group"`, `"requires"` or `"excludes"`.
@@ -817,23 +800,6 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 types: type_decls_from_py(types)?,
                 value_list: opt_str(obj, "value_list")?,
                 description: opt_str(obj, "description")?,
-            }
-        }
-        "set_membership" => {
-            let group = entity_addr_from_py(
-                &obj.get_item("group")
-                    .map_err(|_| ApiError::new_err("set_membership is missing key \"group\""))?,
-            )?;
-            let member = entity_addr_from_py(
-                &obj.get_item("member")
-                    .map_err(|_| ApiError::new_err("set_membership is missing key \"member\""))?,
-            )?;
-            StructuralChange::SetMembership {
-                group,
-                member,
-                alternative: opt_str(obj, "alternative")?,
-                included: opt_bool(obj, "included")?,
-                allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
             }
         }
         other => {

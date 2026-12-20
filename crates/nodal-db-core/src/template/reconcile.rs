@@ -49,7 +49,7 @@
 //!
 //! ## Partial-apply honesty
 //! When anything the template declares could not be applied (a narrowed type
-//! member kept because values bind it, a seed membership the user excluded, a
+//! member kept because values bind it, a
 //! default withheld because a non-scalar default occupies the slot, a seed
 //! entity that cannot be created because its name or element tuple is taken
 //! after a user's entity rename, and what depends on such a seed), the
@@ -82,8 +82,8 @@ use duckdb::{params, Connection};
 use serde_json::{json, Map, Value};
 
 use crate::api::{
-    create_parameter_type, lookup_class_set, lookup_entity, lookup_entity_class, lookup_parameter,
-    lookup_unit, lookup_value_list, parse_index_kind,
+    create_parameter_type, lookup_class_set, lookup_entity_class, lookup_parameter, lookup_unit,
+    lookup_value_list, parse_index_kind,
 };
 use crate::conn::{
     core_write_txn_retrying, core_write_txn_retrying_opts, head_on, with_read_plain, TxnOptions,
@@ -246,8 +246,8 @@ pub enum Action {
         display_order: Option<i64>,
         role: ClassRole,
     },
-    /// Revise a declared class's fields. A `role` change away from `Group`
-    /// over current membership is a plan blocker, and is re-checked (and
+    /// Revise a declared class's fields. A `role` change away from a link
+    /// role over current links is a plan blocker, and is re-checked (and
     /// refused) when it runs.
     UpdateClass {
         name: String,
@@ -324,16 +324,6 @@ pub enum Action {
         name: String,
         description: Option<String>,
         elements: Vec<String>,
-    },
-    /// Insert a base membership row — unless one already exists: an
-    /// `included = TRUE` row is a benign no-op, an `included = FALSE` row is
-    /// a USER EXCLUSION the loader respects (skip + convergence withheld;
-    /// review item 10 — the loader never overrides user data).
-    CreateSeedMembership {
-        group_class: String,
-        group: String,
-        member_class: String,
-        member: String,
     },
     /// Replace the template-owned keys of the Decision-7 `presentation`
     /// document; `doc` is the full merged document to store.
@@ -461,17 +451,6 @@ impl fmt::Display for Action {
                     write!(f, "seed entity {class}: {name} = ({})", elements.join(", "))
                 }
             }
-            Action::CreateSeedMembership {
-                group_class,
-                group,
-                member_class,
-                member,
-            } => {
-                write!(
-                    f,
-                    "seed membership {group_class}:{group} <- {member_class}:{member}"
-                )
-            }
             Action::SetPresentation { .. } => {
                 write!(f, "store parameter groups (presentation document)")
             }
@@ -518,7 +497,7 @@ pub struct ReconcilePlan {
     pub actions: Vec<Action>,
     pub blocked: Vec<String>,
     /// Declared template state that will be skipped, not applied (narrow
-    /// kept, membership excluded, non-scalar default in the way). Non-empty
+    /// kept, non-scalar default in the way). Non-empty
     /// skips withhold `template_content_hash` (module docs).
     pub skipped: Vec<String>,
     pub warnings: Vec<String>,
@@ -1336,7 +1315,7 @@ fn pending_spans(vocab: &DbVocab, t: &Template) -> Vec<Migration> {
 
 /// Remove a class from the snapshot along with everything a DB-side class
 /// cascade would take: dependent dimension classes (B2, recursive), class-set
-/// memberships, entities, and memberships of the removed classes — so the
+/// memberships and entities of the removed classes — so the
 /// plan's diff sees the post-drop vocabulary.
 fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     let mut doomed: HashSet<String> = HashSet::new();
@@ -1372,8 +1351,7 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     // (`object_delete::cascade_edges`): every entity of a doomed class, then,
     // transitively, every entity with a closed element (edge B1), whatever
     // its class — this reaches surviving classes whose dimension is a class
-    // set containing a doomed class. Membership rows with a closed group or
-    // member close with them.
+    // set containing a doomed class.
     let doomed_ids: HashSet<i64> = vocab
         .classes
         .iter()
@@ -1401,22 +1379,10 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
         }
         closed_ents.extend(more);
     }
-    vocab
-        .membership_rows
-        .retain(|(g, m, _)| !closed_ents.contains(g) && !closed_ents.contains(m));
     vocab.entities.retain(|_, e| !closed_ents.contains(&e.id));
     vocab.classes.retain(|k, _| !doomed.contains(k));
     // Recount what the role-change blockers read (known counts only).
     for c in vocab.classes.values_mut() {
-        if c.live_memberships.is_some() {
-            c.live_memberships = Some(
-                vocab
-                    .membership_rows
-                    .iter()
-                    .filter(|(_, _, gc)| *gc == c.id)
-                    .count() as i64,
-            );
-        }
         if c.live_entities.is_some() {
             c.live_entities = Some(
                 vocab
@@ -1430,23 +1396,14 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     for s in vocab.class_sets.values_mut() {
         s.members.retain(|m| !doomed.contains(&fold(m)));
     }
-    let live_key =
-        |class: &str, name: &str| vocab.entities.contains_key(&(fold(class), fold(name)));
-    let keep: Vec<bool> = vocab
-        .memberships
-        .iter()
-        .map(|m| live_key(&m.group_class, &m.group) && live_key(&m.member_class, &m.member))
-        .collect();
-    let mut keep = keep.into_iter();
-    vocab.memberships.retain(|_| keep.next().unwrap_or(false));
 }
 
 /// Can `step` change the counts the role-change blockers read (current
-/// membership per group class, current entities per class) in a way the
-/// simulation does not follow? A `run:` program is opaque. `drop_class`
-/// closes entities and their membership, which `simulate_drop_class`
-/// recomputes by running the entity cascade on the snapshot. Renames, moves,
-/// merges and the parameter / list drops touch no entity or membership row.
+/// entities per class) in a way the simulation does not follow? A `run:`
+/// program is opaque. `drop_class` closes entities, which
+/// `simulate_drop_class` recomputes by running the entity cascade on the
+/// snapshot. Renames, moves, merges and the parameter / list drops touch no
+/// entity.
 /// Exhaustive on purpose: a new step kind must answer.
 fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
     match step {
@@ -1467,14 +1424,13 @@ fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
 
 /// After a simulated span with a step the simulation cannot follow
 /// ([`step_is_opaque_to_counts`]: a `run:` program) the counts the
-/// role-change blockers read are unknown: current membership per group
-/// class (leaving `group`) and current entities per class (leaving a link
-/// role, `requires` or `excludes`). The diff then defers those checks to the apply's re-diff
+/// role-change blockers read are unknown: current entities per class
+/// (leaving a link role, `requires` or `excludes`). The diff then defers
+/// those checks to the apply's re-diff
 /// after the chain; every other span keeps exact counts, so a blocker
 /// refuses the apply before anything is written.
 fn forget_live_counts(vocab: &mut DbVocab) {
     for c in vocab.classes.values_mut() {
-        c.live_memberships = None;
         c.live_entities = None;
     }
 }
@@ -1922,27 +1878,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                 }
                 // The template owns the declared classes' fields, the role
                 // included (as `active_by_default`). Moving a class with
-                // membership away from `group` blocks; with an unknown count
+                // links away from its link role blocks; with an unknown count
                 // (a migration chain runs first) the apply re-diffs after it.
-                if db.role == ClassRole::Group && c.role != ClassRole::Group {
-                    match db.live_memberships {
-                        Some(n) if n > 0 => {
-                            p.blocked.push(format!(
-                                "class {:?}: the template declares role {}, but it is a group \
-                                 class with {n} current membership row(s) — declare role: group, \
-                                 or close its membership first (a migration step or the API)",
-                                c.name, c.role
-                            ));
-                            continue;
-                        }
-                        Some(_) => {}
-                        None => p.notes.push(format!(
-                            "class {:?}: leaves role group; its membership is checked after \
-                             the migration steps",
-                            c.name
-                        )),
-                    }
-                }
                 if db.role.is_link() && c.role != db.role {
                     match db.live_entities {
                         Some(n) if n > 0 => {
@@ -2087,8 +2024,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
     // content hash (the apply is partial until the user resolves it): an
     // N-D seed whose name is taken by an entity over another tuple, an N-D
     // seed whose tuple a database entity already holds (one entity per
-    // tuple, E2), a seed whose element is a skipped seed, and a membership
-    // of a skipped seed. No rename is recognized: a 0-D seed the user
+    // tuple, E2), and a seed whose element is a skipped seed. No rename is recognized: a 0-D seed the user
     // renamed away is created again under its declared name.
     if let Some(seed) = &t.seed {
         let mut available: HashSet<(String, String)> = vocab.entities.keys().cloned().collect();
@@ -2268,62 +2204,6 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                 pending.remove(i);
             }
         }
-        // Memberships: an included=TRUE row is converged; an included=FALSE
-        // row is a user exclusion — respected at execution (item 10); absence
-        // gets a create action.
-        let existing: HashMap<(String, String, String, String), bool> = vocab
-            .memberships
-            .iter()
-            .map(|m| {
-                (
-                    (
-                        fold(&m.group_class),
-                        fold(&m.group),
-                        fold(&m.member_class),
-                        fold(&m.member),
-                    ),
-                    m.included,
-                )
-            })
-            .collect();
-        for m in &seed.memberships {
-            let key = (
-                fold(&m.group.class),
-                fold(&m.group.entity),
-                fold(&m.member.class),
-                fold(&m.member.entity),
-            );
-            let gone = [(&m.group, "group"), (&m.member, "member")]
-                .into_iter()
-                .find(|(r, _)| skipped_seeds.contains(&(fold(&r.class), fold(&r.entity))));
-            if let Some((r, role)) = gone {
-                p.skipped.push(format!(
-                    "seed membership {}:{} <- {}:{} not created: its {role} seed {}:{} was \
-                     skipped",
-                    m.group.class,
-                    m.group.entity,
-                    m.member.class,
-                    m.member.entity,
-                    r.class,
-                    r.entity
-                ));
-                continue;
-            }
-            match existing.get(&key) {
-                Some(true) => {}
-                Some(false) => p.skipped.push(format!(
-                    "seed membership {}:{} <- {}:{} is EXCLUDED by a user base row \
-                     (included = FALSE) — the loader never overrides user data",
-                    m.group.class, m.group.entity, m.member.class, m.member.entity
-                )),
-                None => p.actions.push(Action::CreateSeedMembership {
-                    group_class: m.group.class.clone(),
-                    group: m.group.entity.clone(),
-                    member_class: m.member.class.clone(),
-                    member: m.member.entity.clone(),
-                }),
-            }
-        }
     }
 
     // --- presentation document (groups, D8) ---
@@ -2383,7 +2263,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
     // Execution-order pass: STABLE sort by kind precedence so every action's
     // referents exist when it runs (units/lists first, class headers before
     // sets, sets before set-typed dimension rows, definitions before
-    // defaults, entities before memberships, identity stamps last). Within a
+    // defaults, identity stamps last). Within a
     // kind, template/diff order is preserved (incl. the seed fixpoint order).
     p.actions.sort_by_key(action_rank);
     p.no_op = p.actions.is_empty() && p.blocked.is_empty();
@@ -2525,7 +2405,6 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
-        Action::CreateSeedMembership { .. } => 8,
         Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
         Action::StampIdentity { .. } => 10,
     }
@@ -3185,63 +3064,6 @@ fn revise_identity_row(
     )?;
     Ok(())
 }
-/// The one `membership` INSERT site: base
-/// and
-/// alternative-scoped rows both insert here. The loader's seed base row
-/// (`Action::CreateSeedMembership`, via [`insert_base_membership_row`]) and the
-/// structural `SetMembership` applier share this one site.
-///
-/// The group-class gate lives here, so it covers every membership writer:
-/// a row whose group is not of a group class is refused unless the gate is
-/// `Allowed` (`structural::check_group_class`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn insert_membership_row(
-    conn: &Connection,
-    c: i64,
-    group_entity_id: i64,
-    member_entity_id: i64,
-    alternative_id: Option<i64>,
-    included: bool,
-    version: i64,
-    gate: crate::structural::MembershipGate<'_>,
-) -> Result<(), DbError> {
-    crate::structural::check_group_class(conn, gate)?;
-    conn.execute(
-        "INSERT INTO membership \
-           (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
-         VALUES (?, ?, ?, ?, ?, ?)",
-        params![group_entity_id, member_entity_id, alternative_id, included, c, version],
-    )?;
-    Ok(())
-}
-
-/// The base seed row (`alternative_id NULL`, `included TRUE`, version 1) — the
-/// loader's `CreateSeedMembership` path, over the one [`insert_membership_row`].
-/// A template seeds membership only into its declared group classes (the
-/// template check), registered before the seeds run, so no allowance.
-pub(crate) fn insert_base_membership_row(
-    conn: &Connection,
-    c: i64,
-    group_class_id: i64,
-    group: &str,
-    group_entity_id: i64,
-    member_entity_id: i64,
-) -> Result<(), DbError> {
-    insert_membership_row(
-        conn,
-        c,
-        group_entity_id,
-        member_entity_id,
-        None,
-        true,
-        1,
-        crate::structural::MembershipGate::Check {
-            class_id: group_class_id,
-            group,
-        },
-    )
-}
-
 struct ListRow {
     id: i64,
     name: String,
@@ -3690,7 +3512,7 @@ fn execute_action(
         } => {
             let id = ctx.ids.class(conn, name)?;
             let mut row = read_ec_row(conn, id)?;
-            // The membership check runs on the state after the migration
+            // The role-change check runs on the state after the migration
             // steps (this commit), with no allowance on the template path.
             crate::structural::check_role_change(conn, id, name, row.role, *role, false)?;
             row.description = description.clone();
@@ -3927,49 +3749,6 @@ fn execute_action(
             }
             if !el_ids.is_empty() {
                 ctx.tuples.add(cid, eid, name, el_ids);
-            }
-        }
-        Action::CreateSeedMembership {
-            group_class,
-            group,
-            member_class,
-            member,
-        } => {
-            let gc = ctx.ids.class(conn, group_class)?;
-            let mc = ctx.ids.class(conn, member_class)?;
-            let gid = require(
-                lookup_entity(conn, gc, group)?,
-                "seed membership group entity",
-                &format!("{group_class}:{group}"),
-            )?;
-            let mid = require(
-                lookup_entity(conn, mc, member)?,
-                "seed membership member entity",
-                &format!("{member_class}:{member}"),
-            )?;
-            // Item 10: consult ANY existing current base row first. TRUE ⇒
-            // converged no-op; FALSE ⇒ a user exclusion, respected (skip);
-            // absent ⇒ insert (never a second current row into the
-            // (group, member, alt) one-current index).
-            let existing: Option<bool> = match conn.query_row(
-                "SELECT included FROM membership WHERE cur_g = ? AND cur_m = ? AND cur_a = 0",
-                params![gid, mid],
-                |r| r.get(0),
-            ) {
-                Ok(v) => Some(v),
-                Err(duckdb::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e.into()),
-            };
-            match existing {
-                Some(true) => {}
-                Some(false) => ctx.skipped.push(format!(
-                    "seed membership {group_class}:{group} <- {member_class}:{member} is \
-                     EXCLUDED by a user base row (included = FALSE) — respected, not \
-                     overridden"
-                )),
-                None => {
-                    insert_base_membership_row(conn, c, gc, group, gid, mid)?;
-                }
             }
         }
         Action::SetPresentation { doc } => {

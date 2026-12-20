@@ -626,12 +626,8 @@ impl Database {
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
-    ///   `allow_role_mismatch`?) and `set_membership` (`group`, `member`,
-    ///   `alternative`?, `included`?, `allow_role_mismatch`?: a row with a
-    ///   group whose class's role is not `"group"` is refused without it).
-    ///   `create_class` takes `role`? (`"plain"`, `"group"`, `"requires"`,
-    ///   `"excludes"`), so a class created as a group can get members in
-    ///   the same call. A rename keeps the id;
+    ///   `allow_role_mismatch`?). `create_class` takes `role`? (`"plain"`,
+    ///   `"group"`, `"requires"`, `"excludes"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
     ///   Within one call a rename may not take a name an earlier rename
@@ -641,11 +637,11 @@ impl Database {
     ///   `"allow_on_template": True`, else `TemplateStampedRename` lists the
     ///   refused items.
     /// * `purges`: list of dicts `{"scope": "values"|"entities"|"activations"|
-    ///   "memberships"|"alternatives"|"scenarios"|"classes"|"parameters"|
+    ///   "alternatives"|"scenarios"|"classes"|"parameters"|
     ///   "value_lists", <filters>, "allow_outside_scope"?,
     ///   "allow_on_template"?}`; filters: `class`, `parameter`, `alternative`
     ///   (values), `class` (entities, parameters), `class`, `alternative`
-    ///   (activations), `group_class` (memberships), `except` (alternatives,
+    ///   (activations), `except` (alternatives,
     ///   classes, value_lists). Run last, under the same commit: each closes
     ///   everything in its scope except exactly what the same call writes
     ///   (true replace). Outcomes land in the report's `"purges"` list.
@@ -775,7 +771,7 @@ impl Database {
         report_to_py(py, &report)
     }
 
-    /// Apply structural (create/rename/set-ranks/activation/membership) changes
+    /// Apply structural (create/rename/set-ranks/activation) changes
     /// in one atomic commit — the structural-only convenience over
     /// `commit`. `changes` is a list of
     /// `"op"`-keyed dicts.
@@ -1199,17 +1195,14 @@ impl Database {
     }
 
     /// Set the role of `class_name`: `"group"` (a 0-D class whose entities
-    /// are groups; a `set_membership` with a group of another class is
-    /// refused unless it sets `allow_role_mismatch`), `"requires"` or
+    /// are groups), `"requires"` or
     /// `"excludes"` (a 2-D link class: a link (a, b) reads "a requires b",
     /// an explicit deactivation of b making a inactive, or "a excludes b",
     /// reported by `audit_excludes_violation` when both are active; a link
     /// applies per its own activation rows only) or `"plain"`. Moving a
-    /// class with current membership away from `"group"`, or one with
-    /// entities away from its link role, is refused unless
-    /// `allow_role_mismatch=True` (the data
-    /// then stays and no longer counts; `audit_membership_non_group_class`
-    /// reports the membership). The role is the
+    /// class with entities away from its link role is refused unless
+    /// `allow_role_mismatch=True` (the entities then stay and no longer
+    /// count as links). The role is the
     /// `role` column of `entity_class_current`. Idempotent.
     #[pyo3(signature = (class_name, role, *, user, allow_role_mismatch = false))]
     fn set_class_role(

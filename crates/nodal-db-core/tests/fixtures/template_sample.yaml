@@ -49,7 +49,7 @@ class_sets:
 classes:
   - name: node
     active_by_default: false
-    role: group                # the seed membership's groups are nodes
+    role: group                # a group class (0-D)
     parameters:
       - name: demand
         types: &float_or_t          # anchor: parse-time only, never survives re-emission
@@ -127,5 +127,3 @@ seed:
       name: flowpair                                       #   via the class-set (§8.2.2)
       elements: [n1__u1, u1__n1]
     - {class: reserve__upDown__unit__node, elements: [fcr, up, u1, n1]}
-  memberships:
-    - {group: {class: node, entity: n1}, member: {class: unit, entity: u1}}

@@ -76,9 +76,6 @@ CREATE VIEW scenario_alternative_current AS
 CREATE VIEW entity_alternative_current AS
   SELECT * EXCLUDE (cur_e, cur_a) FROM entity_alternative WHERE valid_to_commit IS NULL;
 -- @surface: mirror
-CREATE VIEW membership_current AS
-  SELECT * EXCLUDE (cur_g, cur_m, cur_a) FROM membership WHERE valid_to_commit IS NULL;
--- @surface: mirror
 CREATE VIEW units_of_measure_current AS
   SELECT * EXCLUDE (cur_id, cur_name) FROM units_of_measure WHERE valid_to_commit IS NULL;
 -- @surface: mirror

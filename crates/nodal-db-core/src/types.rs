@@ -657,8 +657,8 @@ pub struct WriteReport {
     /// structured result, not a warning, so the CLI's exhaustive `WarningKind`
     /// match is untouched.
     pub object_deletes: Vec<ObjectDeleteOutcome>,
-    /// Per-item outcomes of any structural (create/rename/set-ranks/activation/
-    /// membership) changes in this commit.
+    /// Per-item outcomes of any structural (create/rename/set-ranks/activation)
+    /// changes in this commit.
     /// Empty for pure value work. Additive, like `object_deletes`.
     pub structural: Vec<StructuralOutcome>,
     /// Per-request outcomes of any purges in this commit.
@@ -879,14 +879,6 @@ pub struct ObjectDeleteOutcome {
 // the `Create*` ops and the scenario auto-create inside SetScenarioAlternatives.
 // ---------------------------------------------------------------------------
 
-/// One `(class, name)` entity address — a group/member endpoint for membership,
-/// resolved strictly. Mirrors the delete side's `(class, ObjectRef::Name)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct EntityAddr {
-    pub class: String,
-    pub name: String,
-}
-
 /// A sanctioned create/update of a structural (non-value) object, applied inside
 /// `api::commit`' atomic commit. Removal is
 /// NOT here — it rides `object_deletes` ([`ObjectKind`]).
@@ -958,7 +950,7 @@ pub enum StructuralChange {
     /// this point of the call, with [`StructuralChange::RenameAlternative`]'s
     /// rules (effects, description, swaps, old-name references). The id is
     /// preserved, so elements, N-D entities that use it, activations,
-    /// memberships, values, locations and metadata follow; nothing else is
+    /// values, locations and metadata follow; nothing else is
     /// rewritten. Names are unique per class, and a class's entity names
     /// must also stay unique across every class set the class belongs to.
     ///
@@ -976,8 +968,7 @@ pub enum StructuralChange {
     /// ignores it); `Some("")` stores no description. `role` (default
     /// [`ClassRole::Plain`]) is the new class's role, checked against `dims`;
     /// on an existing class a stated role must equal its role (change it
-    /// with [`StructuralChange::SetClassRole`]). A class created with
-    /// [`ClassRole::Group`] can get members later in the same call.
+    /// with [`StructuralChange::SetClassRole`]).
     CreateClass {
         name: String,
         dims: Vec<String>,
@@ -987,13 +978,11 @@ pub enum StructuralChange {
     },
     /// Versioned change of an existing class's role ([`ClassRole`]):
     /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one.
-    /// Moving a class that has current membership rows (groups of the
-    /// class) away from `Group`, or a class that has current entities
-    /// (links) away from its link role (to any other role, the other link
-    /// role included), is refused unless `allow_role_mismatch`: the data then
-    /// stays and no longer counts (resolution reads membership of group
-    /// classes and links of link classes only; the membership is reported
-    /// by `audit_membership_non_group_class`). An equal role is a NoOp.
+    /// Moving a class that has current entities (links) away from its link
+    /// role (to any other role, the other link role included) is refused
+    /// unless `allow_role_mismatch`: the entities then stay and no longer
+    /// count as links (resolution reads links of link classes only). An
+    /// equal role is a NoOp.
     SetClassRole {
         class: String,
         role: ClassRole,
@@ -1041,23 +1030,6 @@ pub enum StructuralChange {
         value_list: Option<String>,
         description: Option<String>,
     },
-    /// Per-edge membership of `member` in group `group`. `alternative: None`
-    /// writes/updates the base row; Some(a) the alternative-scoped override.
-    /// `included: None` closes the current row; Some(b) sets `included = b`.
-    ///
-    /// A write that adds a row (`included: Some`) needs `group` to be of a
-    /// class with [`ClassRole::Group`], and is refused otherwise unless
-    /// `allow_role_mismatch` is true; such membership is ignored by the
-    /// resolution views and reported by `audit_membership_non_group_class`.
-    /// Closing a row is always allowed.
-    SetMembership {
-        group: EntityAddr,
-        member: EntityAddr,
-        alternative: Option<String>,
-        included: Option<bool>,
-        #[serde(default)]
-        allow_role_mismatch: bool,
-    },
 }
 
 /// The role of an entity class (`entity_class.role`).
@@ -1067,8 +1039,7 @@ pub enum ClassRole {
     /// No special role.
     #[default]
     Plain,
-    /// A 0-D class whose entities are groups: membership rows may name only
-    /// a group of a `Group` class (unless the write allows otherwise).
+    /// A 0-D class whose entities are groups.
     Group,
     /// A 2-D link class: a link (a, b) reads "a requires b"
     /// (`requires_edge`). In a scenario where the link applies, an explicit
@@ -1136,7 +1107,6 @@ pub enum StructuralKind {
     Scenario,
     ScenarioRanking,
     Activation,
-    Membership,
     Entity,
     Class,
     Parameter,
@@ -1151,7 +1121,6 @@ impl StructuralKind {
             StructuralKind::Scenario => "scenario",
             StructuralKind::ScenarioRanking => "scenario_ranking",
             StructuralKind::Activation => "activation",
-            StructuralKind::Membership => "membership",
             StructuralKind::Entity => "entity",
             StructuralKind::Class => "class",
             StructuralKind::Parameter => "parameter",
@@ -1204,7 +1173,7 @@ pub struct StructuralOutcome {
     /// Position in the caller's `structural` vec.
     pub change_index: usize,
     pub kind: StructuralKind,
-    /// The affected/created object id (0 where n/a, e.g. a cleared membership).
+    /// The affected/created object id (0 where n/a, e.g. a cleared activation row).
     pub id: i64,
     pub effect: StructuralEffect,
 }
@@ -1221,8 +1190,8 @@ pub struct StructuralOutcome {
 ///
 /// **True replace.** A purge closes everything in its scope except exactly
 /// what the same call writes, at each scope's own level: a value key the
-/// call writes (unchanged ones included), an activation, membership or
-/// scenario ranking it sets, an object it names or creates. Sparing goes
+/// call writes (unchanged ones included), an activation or scenario
+/// ranking it sets, an object it names or creates. Sparing goes
 /// upward to the objects a spared row's identity references (an entity's
 /// class and elements, a parameter's class and bound list, …); a spared
 /// object keeps only its row and identity rows, and every dependent closes
@@ -1238,7 +1207,7 @@ pub enum PurgeScope {
         alternative: Option<String>,
     },
     /// Entities of one class (or all), with the full entity cascade: their
-    /// values, activations, memberships, locations, units, metadata and
+    /// values, activations, locations, units, metadata and
     /// annotations, and the N-D entities that use them as elements.
     Entities { class: Option<String> },
     /// Activation rows, of one class's entities (or all) and one
@@ -1247,10 +1216,8 @@ pub enum PurgeScope {
         class: Option<String>,
         alternative: Option<String>,
     },
-    /// Membership rows of the groups of one class (or all).
-    Memberships { group_class: Option<String> },
     /// Every alternative except those named, with their values,
-    /// activations, scoped memberships and scenario rankings.
+    /// activations and scenario rankings.
     Alternatives {
         #[serde(default)]
         except: Vec<String>,
@@ -1321,7 +1288,7 @@ pub struct PurgeOutcome {
     pub objects: usize,
     /// What the call's own writes spared: `object_rows` the objects in
     /// scope that survived, `per_table` the dependent rows the call
-    /// re-states (values, activations, memberships, rankings, value
+    /// re-states (values, activations, rankings, value
     /// metadata).
     pub spared: CascadeCounts,
     /// Value-list bindings removed (`ValueLists` with

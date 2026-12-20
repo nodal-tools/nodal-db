@@ -205,49 +205,41 @@ def test_requires_and_excludes_links(db):
     assert act("off", "g1") == {"active": True, "active_source": "default"}
 
 
-def test_group_role_gates_membership(db):
+def test_group_role_and_membership_links(db):
     db.ensure_class("node", user="t")
     db.ensure_class("region", user="t")
     db.ensure_class("pair", ["node", "node"], user="t")
-    db.ensure_entity("node", "n1", user="t")
-    db.ensure_entity("node", "n2", user="t")
-    db.ensure_entity("region", "r1", user="t")
-    member = {"op": "set_membership", "group": ("region", "r1"), "member": ("node", "n1"),
-              "included": True}
-    with pytest.raises(nodal_db.ApiError, match="not a group class"):
-        db.commit_structural([member], user="t")
     with pytest.raises(nodal_db.ApiError, match="role group needs 0"):
         db.set_class_role("pair", "group", user="t")
     db.set_class_role("region", "group", user="t")
     assert role(db, "region") == "group"
-    db.commit_structural([member], user="t")
-    # A node group needs the flag, and the audit reports it.
-    node_group = {"op": "set_membership", "group": ("node", "n1"), "member": ("node", "n2"),
-                  "included": True}
-    with pytest.raises(nodal_db.ApiError, match="allow_role_mismatch"):
-        db.commit_structural([node_group], user="t")
-    db.commit_structural([dict(node_group, allow_role_mismatch=True)], user="t")
-    n = one(db, "SELECT count(*) AS n FROM audit_membership_non_group_class")["n"]
-    assert n == 1
-    # Leaving the group role with membership needs the flag too.
-    with pytest.raises(nodal_db.ApiError, match="current membership"):
-        db.set_class_role("region", "plain", user="t")
-    db.set_class_role("region", "plain", user="t", allow_role_mismatch=True)
-    assert role(db, "region") == "plain"
-
-
-def test_class_created_as_group_gets_members_in_one_save(db):
-    db.ensure_class("node", user="t")
-    db.ensure_entity("node", "n1", user="t")
+    # A member is an N-D entity over the group; the set_membership op is gone.
+    with pytest.raises(nodal_db.ApiError, match="unknown structural op"):
+        db.commit_structural([{"op": "set_membership", "group": ("region", "r1"),
+                               "member": ("node", "n1"), "included": True}], user="t")
     report = db.commit_structural([
-        {"op": "create_class", "name": "zone", "role": "group"},
-        {"op": "create_entity", "class": "zone", "name": "z1"},
-        {"op": "set_membership", "group": ("zone", "z1"), "member": ("node", "n1"),
-         "included": True},
-        {"op": "set_class_role", "class": "node", "role": "group"},
+        {"op": "create_class", "name": "region__node", "dims": ["region", "node"]},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "region", "name": "r1"},
+        {"op": "create_entity", "class": "region__node", "elements": ["r1", "n1"]},
     ], user="t")
     assert report["commit_id"] > 0
-    assert role(db, "zone") == "group" and role(db, "node") == "group"
+    # Switched off, the group drops its link (element rule), not its member.
+    db.ensure_alternative("off", user="t")
+    db.set_scenario_alternatives("s", ["off"], user="t")
+    db.set_entity_activation("region", "r1", "off", False, user="t")
+    rows = db.query(
+        "SELECT entity, active, active_source FROM scenario_contents('s', "
+        "include_inactive := TRUE) ORDER BY entity"
+    ).read_all().to_pylist()
+    assert rows == [
+        {"entity": "n1", "active": True, "active_source": "default"},
+        {"entity": "r1", "active": False, "active_source": "own"},
+        {"entity": "r1__n1", "active": False, "active_source": "element"},
+    ]
+    # Leaving the group role needs no flag.
+    db.set_class_role("region", "plain", user="t")
+    assert role(db, "region") == "plain"
 
 
 def test_misspelled_keys_are_refused(db):

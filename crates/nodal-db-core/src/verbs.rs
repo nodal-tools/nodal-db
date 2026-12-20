@@ -329,18 +329,15 @@ pub fn set_class_active_by_default(
 }
 
 /// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
-/// entities are groups; membership rows may name only a group of a `Group`
-/// class unless the write sets `allow_role_mismatch`), the link roles
+/// entities are groups), the link roles
 /// `Requires` and `Excludes` (a 2-D class whose entities are links,
 /// `requires_edge` / `excludes_edge`) or `Plain`.
 /// The role is a versioned column of the class row
 /// (`entity_class.role`), so it follows renames and goes with the class.
 ///
-/// Moving a class that has current membership rows (groups of the class)
-/// away from `Group`, or one that has current entities (links) away from
-/// its link role, is refused unless `allow_role_mismatch`: the data then
-/// stays and no longer counts in resolution (the membership is reported by
-/// `audit_membership_non_group_class`). The own-commit
+/// Moving a class that has current entities (links) away from its link
+/// role is refused unless `allow_role_mismatch`: the entities then stay
+/// and no longer count as links in resolution. The own-commit
 /// form of [`StructuralChange::SetClassRole`] (one applier,
 /// `structural::apply_set_class_role`). Idempotent: an equal role burns no
 /// commit.

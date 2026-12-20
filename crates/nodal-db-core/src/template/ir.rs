@@ -267,8 +267,7 @@ pub struct Class {
     #[serde(default)]
     pub required: bool,
     /// The class's role (`plain` when absent): `group` (0-D; its entities
-    /// are groups, the only groups membership may name; a seed membership's
-    /// group class must be one), `requires` or `excludes` (2-D; links).
+    /// are groups), `requires` or `excludes` (2-D; links).
     /// The template owns it for the classes it declares.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub role: crate::types::ClassRole,
@@ -523,16 +522,14 @@ pub struct WhenClause {
     pub require: Vec<String>,
 }
 
-/// Vocabulary-completing seed scaffolding: entities and base
-/// (structural, alternative-NULL) memberships ONLY. Bounded by intent — model
+/// Vocabulary-completing seed scaffolding: entities ONLY (group members are
+/// seed entities of membership classes). Bounded by intent — model
 /// content never belongs here (a review rule, not a mechanism).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seed {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<SeedEntity>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub memberships: Vec<SeedMembership>,
 }
 
 /// A seed entity. 0-D: `name` required. N-D: `elements` (entity names in
@@ -559,20 +556,6 @@ impl SeedEntity {
             (None, None) => String::new(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SeedMembership {
-    pub group: EntityRef,
-    pub member: EntityRef,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EntityRef {
-    pub class: String,
-    pub entity: String,
 }
 
 /// One migration span: identity-changing steps between two template
@@ -1046,7 +1029,7 @@ impl MigrationStep {
 /// `t` with every name in NFC (the text rule, `crate::text`): the template
 /// name, unit, value-list, parameter-group, class-set, class and parameter
 /// names, every reference to them (dimensions, set members, bindings, audit
-/// rules, seed entities and memberships, migration steps), and seed entity
+/// rules, seed entities, migration steps), and seed entity
 /// names and elements. Data text stays as written: list members, defaults,
 /// audit-rule branch values, `map_values`, the member values of member
 /// steps, descriptions, versions and `run:` program names. The dimension
@@ -1118,12 +1101,6 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
             on(&mut e.name);
             if let Some(els) = &mut e.elements {
                 els.iter_mut().for_each(n);
-            }
-        }
-        for m in &mut seed.memberships {
-            for r in [&mut m.group, &mut m.member] {
-                n(&mut r.class);
-                n(&mut r.entity);
             }
         }
     }
@@ -1212,10 +1189,22 @@ fn empty_descriptions_absent(t: &mut Template) {
 /// back in NFC (`nfc_names`).
 pub fn parse_str(text: &str) -> Result<Template, DbError> {
     check_yaml_shape(text)?;
-    let t: Template = serde_norway::from_str(text)
-        .map_err(|e| DbError::Api(format!("template parse error: {e}")))?;
+    let t: Template = serde_norway::from_str(text).map_err(|e| {
+        let msg = e.to_string();
+        if msg.starts_with("seed") && msg.contains("unknown field `memberships`") {
+            DbError::Api(format!(
+                "template parse error: {SEED_MEMBERSHIPS_REMOVED} ({msg})"
+            ))
+        } else {
+            DbError::Api(format!("template parse error: {msg}"))
+        }
+    })?;
     Ok(nfc_names(&t))
 }
+
+/// The refusal of a template that still has `seed.memberships`.
+const SEED_MEMBERSHIPS_REMOVED: &str = "seed memberships were removed in 0.2.0: seed \
+     entities of a membership-role class instead";
 
 /// The largest template text [`parse_str`] accepts.
 pub const MAX_TEMPLATE_BYTES: usize = 16 << 20;
@@ -1915,7 +1904,7 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
 
     // --- seed scaffolding (D6) ---
     if let Some(seed) = &t.seed {
-        // (folded class, folded name) -> declared, for element/membership refs.
+        // (folded class, folded name) -> declared, for element refs.
         let mut seeded: HashSet<(String, String)> = HashSet::new();
         // (folded class, folded element names) -> the first seed's name:
         // an N-D entity's identity is its tuple, and the database holds at
@@ -2022,26 +2011,6 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                             s.name, e.class
                         ));
                     }
-                }
-            }
-        }
-        for (mi, m) in seed.memberships.iter().enumerate() {
-            if let Some(&ci) = class_ix.get(&fold(&m.group.class)) {
-                if t.classes[ci].role != crate::types::ClassRole::Group {
-                    errs.push(format!(
-                        "seed.memberships[{mi}]: group class {:?} is not declared \
-                         role: group (membership needs a group of a group class)",
-                        m.group.class
-                    ));
-                }
-            }
-            for (what, r) in [("group", &m.group), ("member", &m.member)] {
-                if !seeded.contains(&(fold(&r.class), fold(&r.entity))) {
-                    errs.push(format!(
-                        "seed.memberships[{mi}]: {what} {}:{} does not name a declared \
-                         seed entity",
-                        r.class, r.entity
-                    ));
                 }
             }
         }
@@ -2473,7 +2442,7 @@ pub fn normalized_model(t: &Template) -> Value {
         root.insert("audit_rules".into(), rules);
     }
 
-    // seed: entities sorted by (class, effective name); memberships sorted.
+    // seed: entities sorted by (class, effective name).
     if let Some(seed) = &t.seed {
         let mut sm = Map::new();
         if !seed.entities.is_empty() {
@@ -2493,25 +2462,6 @@ pub fn normalized_model(t: &Template) -> Value {
                 })
                 .collect();
             sm.insert("entities".into(), Value::Array(arr));
-        }
-        if !seed.memberships.is_empty() {
-            let mut ms: Vec<&SeedMembership> = seed.memberships.iter().collect();
-            ms.sort_by_key(|m| {
-                (
-                    fold(&m.group.class),
-                    fold(&m.group.entity),
-                    fold(&m.member.class),
-                    fold(&m.member.entity),
-                )
-            });
-            let arr: Vec<Value> = ms
-                .iter()
-                .map(|m| {
-                    json!({"group": {"class": m.group.class, "entity": m.group.entity},
-                           "member": {"class": m.member.class, "entity": m.member.entity}})
-                })
-                .collect();
-            sm.insert("memberships".into(), Value::Array(arr));
         }
         if !sm.is_empty() {
             root.insert("seed".into(), Value::Object(sm));

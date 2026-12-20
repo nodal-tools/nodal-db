@@ -17,8 +17,8 @@ use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::init_schema;
 use nodal_db_core::template::ir::TypeDecl;
 use nodal_db_core::types::{
-    EntityAddr, LinkSpec, MetadataChange, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef,
-    PairRef, PurgeRequest, PurgeScope, RoleSel, StructuralChange as SC, StructuralEffect as SE,
+    LinkSpec, MetadataChange, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, PairRef,
+    PurgeRequest, PurgeScope, RoleSel, StructuralChange as SC, StructuralEffect as SE,
     StructuralKind, Subject, Target, ValueAddr, WriteOptions, WriteReport,
 };
 
@@ -191,19 +191,6 @@ fn fixture(dir: &tempfile::TempDir) -> PathBuf {
                 alternative: "Base".into(),
                 active: Some(true),
             },
-            SC::SetMembership {
-                group: EntityAddr {
-                    class: "node".into(),
-                    name: "n2".into(),
-                },
-                member: EntityAddr {
-                    class: "unit".into(),
-                    name: "u1".into(),
-                },
-                alternative: None,
-                included: Some(true),
-                allow_role_mismatch: false,
-            },
         ],
     );
     set(
@@ -275,7 +262,7 @@ fn a_rename_keeps_the_id_and_everything_follows() {
         ),
         vec!["n1", "u1"]
     );
-    // Values, activations, memberships and elements follow the id.
+    // Values, activations and elements follow the id.
     assert_eq!(demand(&db, "bus"), vec!["bus=5.0"]);
     assert!(demand(&db, "n1").is_empty());
     assert_eq!(
@@ -283,16 +270,6 @@ fn a_rename_keeps_the_id_and_everything_follows() {
             &db,
             &format!(
                 "SELECT count(*) FROM entity_alternative WHERE entity_id = {u1} \
-                 AND valid_to_commit IS NULL"
-            )
-        ),
-        1
-    );
-    assert_eq!(
-        q1(
-            &db,
-            &format!(
-                "SELECT count(*) FROM membership WHERE member_entity_id = {u1} \
                  AND valid_to_commit IS NULL"
             )
         ),
@@ -569,27 +546,6 @@ fn the_old_name_is_refused_in_every_channel() {
     });
     check(
         "activation",
-        ChangeSet {
-            structural: s,
-            ..Default::default()
-        },
-    );
-    let mut s = renamed();
-    s.push(SC::SetMembership {
-        group: EntityAddr {
-            class: "node".into(),
-            name: "n1".into(),
-        },
-        member: EntityAddr {
-            class: "unit".into(),
-            name: "u1".into(),
-        },
-        alternative: None,
-        included: Some(true),
-        allow_role_mismatch: false,
-    });
-    check(
-        "membership",
         ChangeSet {
             structural: s,
             ..Default::default()

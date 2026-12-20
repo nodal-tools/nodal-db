@@ -22,6 +22,17 @@
 -- applied_edge_old (what the fixpoint follows), entity_element_closure_old,
 -- audit_requires_cycle_old (replacing audit_realizes_cycle_old),
 -- audit_excludes_violation_old and audit_requires_violation_old.
+--
+-- A SECOND DELIBERATE SEMANTIC UPDATE (branch membership-roles,
+-- 2026-12-20, specs/membership_roles_2026-12-20.md §6, §17; owner
+-- decisions): the membership table is gone, so the membership legs are
+-- removed, marked `-- MEMBERSHIP REMOVED`: membership_resolved_old,
+-- membership_flat_old, membership_base_flat_old and
+-- audit_membership_cycle_old are dropped; deact_edge_old and
+-- applied_edge_old keep the requires edges only; scenario_contents_old
+-- returns (entity, entity_class, active, active_source) and
+-- scenario_diff_old (entity_class, entity, active_a, active_b), the
+-- activation delta only.
 -- Everything else is unchanged.
 
 CREATE OR REPLACE TEMP VIEW scenario_value_candidate_old AS
@@ -47,58 +58,6 @@ SELECT scenario_id, entity_id, parameter_definition_id, alternative_id, rank, ti
        cleared
 FROM scenario_value_candidate_old
 QUALIFY n_candidates > 1;
-
-CREATE OR REPLACE TEMP VIEW membership_resolved_old AS
-WITH cand AS (
-  SELECT s.id AS scenario_id, m.group_entity_id, m.member_entity_id, m.included, 0::INTEGER AS rank
-  FROM membership_in_group_class m
-  CROSS JOIN scenario s
-  WHERE m.alternative_id IS NULL AND s.valid_to_commit IS NULL
-  UNION ALL
-  -- alternative-scoped rows require a current alternative and scenario
-  -- (critique F1, same currency rule as value candidacy):
-  SELECT sa.scenario_id, m.group_entity_id, m.member_entity_id, m.included, sa.rank
-  FROM membership_in_group_class m
-  JOIN scenario_alternative sa
-    ON sa.alternative_id = m.alternative_id AND sa.valid_to_commit IS NULL
-  JOIN alternative al ON al.id = m.alternative_id AND al.valid_to_commit IS NULL
-  JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL
-)
-SELECT scenario_id, group_entity_id, member_entity_id, included, rank
-FROM cand
-QUALIFY row_number() OVER (
-  PARTITION BY scenario_id, group_entity_id, member_entity_id
-  ORDER BY rank DESC) = 1;
-
-CREATE OR REPLACE TEMP VIEW membership_flat_old AS
-WITH RECURSIVE flat(scenario_id, group_entity_id, member_entity_id) AS (
-  SELECT scenario_id, group_entity_id, member_entity_id
-  FROM membership_resolved_old WHERE included
-  UNION
-  SELECT f.scenario_id, f.group_entity_id, m.member_entity_id
-  FROM flat f
-  JOIN membership_resolved_old m
-    ON m.scenario_id = f.scenario_id
-   AND m.group_entity_id = f.member_entity_id
-   AND m.included
-)
-SELECT * FROM flat;
-
-CREATE OR REPLACE TEMP VIEW membership_base_flat_old AS
-WITH RECURSIVE
-_mb_base AS (
-  SELECT group_entity_id, member_entity_id
-  FROM membership_in_group_class
-  WHERE alternative_id IS NULL AND included
-),
-flat(group_entity_id, member_entity_id) AS (
-  SELECT group_entity_id, member_entity_id FROM _mb_base
-  UNION
-  SELECT f.group_entity_id, m.member_entity_id
-  FROM flat f
-  JOIN _mb_base m ON m.group_entity_id = f.member_entity_id
-)
-SELECT * FROM flat;
 
 -- LINK ROLES: the link entities (current entities of a requires/excludes
 -- class): exempt from propagation and from the element rule
@@ -138,26 +97,19 @@ WHERE sc.valid_to_commit IS NULL AND l.role = 'requires'
   AND coalesce(o.active, l.active_by_default);
 
 -- LINK ROLES: candidate edges; requires edges (required -> requiring) carry
--- their link and its class default
+-- their link and its class default. MEMBERSHIP REMOVED: no membership leg.
 CREATE OR REPLACE TEMP VIEW deact_edge_old AS
-SELECT scenario_id, group_entity_id AS from_id, member_entity_id AS to_id,
-       NULL::BIGINT AS link_id, NULL::BOOLEAN AS link_default
-FROM membership_resolved_old WHERE included
-UNION ALL
-SELECT sc.id, l.b_id, l.a_id, l.link_id, l.active_by_default
+SELECT sc.id AS scenario_id, l.b_id AS from_id, l.a_id AS to_id, l.link_id,
+       l.active_by_default AS link_default
 FROM link_old l CROSS JOIN scenario sc
 WHERE sc.valid_to_commit IS NULL AND l.role = 'requires';
 
--- LINK ROLES: the edges the fixpoint follows: membership, and requires
--- links that apply; never into a link
+-- LINK ROLES: the edges the fixpoint follows: requires links that apply
+-- (MEMBERSHIP REMOVED: no membership edges); never into a link
 CREATE OR REPLACE TEMP VIEW applied_edge_old AS
-SELECT * FROM (
-  SELECT scenario_id, group_entity_id AS from_id, member_entity_id AS to_id
-  FROM membership_resolved_old WHERE included
-  UNION ALL
-  SELECT scenario_id, required_id, entity_id FROM requires_edge_applies_old
-)
-WHERE to_id NOT IN (SELECT link_id FROM link_entity_old);
+SELECT scenario_id, required_id AS from_id, entity_id AS to_id
+FROM requires_edge_applies_old
+WHERE entity_id NOT IN (SELECT link_id FROM link_entity_old);
 
 -- LINK ROLES: links are not subjects, and a path stops at a link element
 CREATE OR REPLACE TEMP VIEW entity_element_closure_old AS
@@ -189,7 +141,7 @@ _ia_edge AS (
 ),
 _ia_deact(scenario_id, entity_id) AS (
   SELECT _ia_o1.scenario_id, _ia_o1.entity_id FROM _ia_own _ia_o1 WHERE NOT _ia_o1.active
-  UNION   -- distinct fixpoint = cycle guard (terminates membership AND realizes cycles)
+  UNION   -- distinct fixpoint = cycle guard (terminates requires cycles)
   SELECT _ia_de.scenario_id, _ia_de.to_id
   FROM _ia_deact _ia_d
   JOIN _ia_edge _ia_de
@@ -286,48 +238,24 @@ JOIN alternative _rvr_al ON _rvr_al.id = _rvr_r.alternative_id AND _rvr_al.valid
 WHERE lower(_rvr_s.name) = lower(scenario_name) AND NOT _rvr_r.cleared
 ) _rvr_q WHERE include_inactive OR _rvr_q.active;
 
+-- MEMBERSHIP REMOVED: no membership flattening, no in_group column
 CREATE OR REPLACE TEMP MACRO scenario_contents_old(scenario_name, include_inactive := FALSE) AS TABLE
-WITH RECURSIVE
-_sc_sel AS (
+WITH _sc_sel AS (
   SELECT _sc_s.id FROM scenario _sc_s
   WHERE _sc_s.valid_to_commit IS NULL AND lower(_sc_s.name) = lower(scenario_name)
 ),
 _sc_act AS (
   SELECT _sc_a.entity_id, _sc_a.active, _sc_a.active_source
   FROM entity_activation_resolved_in_old(coalesce((SELECT _sc_s1.id FROM _sc_sel _sc_s1), -1)) _sc_a
-),
-_sc_edge AS (
-  SELECT _sc_m.group_entity_id, _sc_m.member_entity_id
-  FROM membership_resolved_old _sc_m
-  JOIN _sc_sel _sc_s2 ON _sc_s2.id = _sc_m.scenario_id
-  WHERE _sc_m.included
-),
--- membership_flat for this scenario; by default the recursion passes only
--- through active intermediate groups
-_sc_flat(group_entity_id, member_entity_id) AS (
-  SELECT _sc_e0.group_entity_id, _sc_e0.member_entity_id FROM _sc_edge _sc_e0
-  UNION   -- distinct fixpoint = cycle guard
-  SELECT _sc_f.group_entity_id, _sc_e1.member_entity_id
-  FROM _sc_flat _sc_f
-  JOIN _sc_edge _sc_e1 ON _sc_e1.group_entity_id = _sc_f.member_entity_id
-  WHERE include_inactive
-     OR EXISTS (SELECT 1 FROM _sc_act _sc_ga0
-                WHERE _sc_ga0.entity_id = _sc_f.member_entity_id AND _sc_ga0.active)
 )
 SELECT _sc_e.name AS entity, _sc_ec.name AS entity_class,
-       _sc_act.active, _sc_act.active_source,
-       _sc_ge.name AS in_group
+       _sc_act.active, _sc_act.active_source
 FROM _sc_act
 JOIN entity _sc_e ON _sc_e.id = _sc_act.entity_id AND _sc_e.valid_to_commit IS NULL
 JOIN entity_class _sc_ec ON _sc_ec.id = _sc_e.entity_class_id AND _sc_ec.valid_to_commit IS NULL
-LEFT JOIN (SELECT _sc_f2.member_entity_id, _sc_f2.group_entity_id,
-                  _sc_ga.active AS group_active
-           FROM _sc_flat _sc_f2
-           LEFT JOIN _sc_act _sc_ga ON _sc_ga.entity_id = _sc_f2.group_entity_id) _sc_mf
-       ON _sc_mf.member_entity_id = _sc_e.id AND (include_inactive OR _sc_mf.group_active)
-LEFT JOIN entity _sc_ge ON _sc_ge.id = _sc_mf.group_entity_id AND _sc_ge.valid_to_commit IS NULL
 WHERE include_inactive OR _sc_act.active;
 
+-- MEMBERSHIP REMOVED: the activation delta only, with the entity's class
 CREATE OR REPLACE TEMP MACRO scenario_diff_old(scenario_a, scenario_b) AS TABLE
 WITH sid AS (
   SELECT
@@ -335,8 +263,6 @@ WITH sid AS (
     (SELECT id FROM scenario WHERE valid_to_commit IS NULL AND lower(name) = lower(scenario_b)) AS b
 ),
 ok AS (SELECT 1 AS ok FROM sid WHERE sid.a IS NOT NULL AND sid.b IS NOT NULL),
-ma AS (SELECT group_entity_id, member_entity_id FROM membership_flat_old, sid, ok WHERE scenario_id = sid.a),
-mb AS (SELECT group_entity_id, member_entity_id FROM membership_flat_old, sid, ok WHERE scenario_id = sid.b),
 aa AS (SELECT _sd_a.entity_id, _sd_a.active
        FROM entity_activation_resolved_in_old(coalesce(
               (SELECT _sd_sa.id FROM scenario _sd_sa WHERE _sd_sa.valid_to_commit IS NULL
@@ -345,22 +271,11 @@ ab AS (SELECT _sd_b.entity_id, _sd_b.active
        FROM entity_activation_resolved_in_old(coalesce(
               (SELECT _sd_sb.id FROM scenario _sd_sb WHERE _sd_sb.valid_to_commit IS NULL
                  AND lower(_sd_sb.name) = lower(scenario_b)), -1)) _sd_b, ok)
-SELECT 'membership' AS kind,
-       ge.name AS group_name, me.name AS entity_name,
-       (ma.member_entity_id IS NOT NULL) AS in_a,
-       (mb.member_entity_id IS NOT NULL) AS in_b,
-       NULL::BOOLEAN AS active_a, NULL::BOOLEAN AS active_b
-FROM ma
-FULL OUTER JOIN mb ON ma.group_entity_id = mb.group_entity_id
-                  AND ma.member_entity_id = mb.member_entity_id
-JOIN entity ge ON ge.id = coalesce(ma.group_entity_id, mb.group_entity_id) AND ge.valid_to_commit IS NULL
-JOIN entity me ON me.id = coalesce(ma.member_entity_id, mb.member_entity_id) AND me.valid_to_commit IS NULL
-WHERE ma.member_entity_id IS NULL OR mb.member_entity_id IS NULL
-UNION ALL
-SELECT 'activation', NULL, e.name, NULL, NULL, aa.active, ab.active
+SELECT ec.name AS entity_class, e.name AS entity, aa.active AS active_a, ab.active AS active_b
 FROM aa
 JOIN ab ON aa.entity_id = ab.entity_id
 JOIN entity e ON e.id = aa.entity_id AND e.valid_to_commit IS NULL
+JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 WHERE aa.active <> ab.active;
 
 CREATE OR REPLACE TEMP VIEW audit_missing_required_value_old AS
@@ -400,15 +315,6 @@ WHERE ec.required AND ec.valid_to_commit IS NULL AND s.valid_to_commit IS NULL
                   JOIN entity_activation_resolved_old act
                     ON act.entity_id = e.id AND act.scenario_id = s.id AND act.active
                   WHERE e.entity_class_id = ec.id AND e.valid_to_commit IS NULL);
-
-CREATE OR REPLACE TEMP VIEW audit_membership_cycle_old AS
-SELECT scenario_id, group_entity_id AS entity_id
-FROM membership_flat_old
-WHERE group_entity_id = member_entity_id
-UNION ALL
-SELECT NULL::BIGINT, group_entity_id
-FROM membership_base_flat_old
-WHERE group_entity_id = member_entity_id;
 
 -- LINK ROLES (replaces audit_realizes_cycle_old)
 CREATE OR REPLACE TEMP VIEW audit_requires_cycle_old AS

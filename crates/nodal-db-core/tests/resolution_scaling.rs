@@ -1,5 +1,7 @@
-//! Work bounds of the membership and activation resolution
-//! (membership_resolution_perf; docs/dev/engine_rules.md §13-§15).
+//! Work bounds of the activation resolution (membership_resolution_perf;
+//! docs/dev/engine_rules.md §13-§15). Group membership is N-D link
+//! entities over the groups (`specs/membership_roles_2026-12-20.md`),
+//! which resolve by the element rule; only `requires` links propagate.
 //!
 //! No timing: `EXPLAIN ANALYZE` work counters (the rows every operator
 //! produced, summed over the plan; an operator inside a recursive CTE
@@ -9,15 +11,16 @@
 //!    one scenario (the by-name macros, the scoped internal macros, the
 //!    views filtered by a constant `scenario_id`) does about the same work
 //!    after 30 more scenarios are added. The bug this guards: edges taken
-//!    from an unscoped view (`deact_edge`, `membership_resolved`) resolved
-//!    membership for every scenario, 4-7x the work here (12.4 s instead
+//!    from an unscoped view (`deact_edge`, then also the membership views)
+//!    resolved every scenario, 4-7x the work here (12.4 s instead
 //!    of 0.07 s for `entity_activation_in` of one scenario on a model of
 //!    162 000 entities, 133 000 (group, member) pairs and 51 scenarios;
 //!    interleaved medians, engine_rules §13).
 //! 2. **Nesting depth does not multiply the edge set** (§14). Every
 //!    recursive read, of one scenario or of all, does about the same work
-//!    on a file whose group chain is 120 deep as on one where it is 10 deep
-//!    (the other 20 000 memberships equal). The bugs this guards: an edge
+//!    on a file whose requires chain (and group chain) is 120 deep as on
+//!    one where it is 10 deep (the other 20 000 membership links equal).
+//!    The bugs this guards: an edge
 //!    CTE inlined into the recursive term is recomputed on every iteration,
 //!    and a fixpoint over all edges re-reads (re-hashes) them all on every
 //!    iteration; either makes the work grow with depth x edges: here
@@ -49,18 +52,18 @@ fn open(db: &Path) -> Connection {
 }
 
 /// Classes node (1), grp (2, role group), needs (3, role requires,
-/// node x node), excl (4, role excludes, node x node). Entities: N_NODE
-/// nodes (1..=N_NODE), LEAF_GROUPS leaf groups of PER_GROUP nodes each, a
-/// chain of `depth` groups (c0 contains c1 ... contains c(depth-1), which
-/// contains node 1), a requires chain of `depth` + 1 nodes (r1 requires
-/// r0, r2 requires r1, ...), and 40 excludes links between consecutive
-/// nodes 681..721 (across leaf groups 6, 7 and 8). Alternatives Alt1..Alt3;
-/// scenarios `base` [Alt1], `off` [Alt1, Alt2], `alt` [Alt1, Alt3]. Alt2
-/// switches off the chain head, r0 and leaf group 7, and gives leaf group 8
-/// an own active row; Alt3 excludes every 50th node from its group, adds
-/// 100 alternative-only memberships and switches off every other excludes
-/// link. Every node has one value in Alt1 (written through the core; the
-/// structure is raw SQL).
+/// node x node), excl (4, role excludes, node x node), grp__node (5,
+/// membership links), grp__grp (6, nested membership links). Entities:
+/// N_NODE nodes (1..=N_NODE), LEAF_GROUPS leaf groups of PER_GROUP member
+/// links each, a chain of `depth` groups (c0 contains c1 ... contains
+/// c(depth-1), which contains node 1), a requires chain of `depth` + 1
+/// nodes (r1 requires r0, r2 requires r1, ...), and 40 excludes links
+/// between consecutive nodes 681..721. Alternatives Alt1..Alt3; scenarios
+/// `base` [Alt1], `off` [Alt1, Alt2], `alt` [Alt1, Alt3]. Alt2 switches
+/// off the chain head, r0 and leaf group 7, and gives leaf group 8 an own
+/// active row; Alt3 switches off every 50th node's member link and every
+/// other excludes link. Every node has one value in Alt1 (written through
+/// the core; the structure is raw SQL).
 fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
     let db = dir.join(format!("{name}.duckdb"));
     init_schema_with_default(&db, None).unwrap();
@@ -70,14 +73,17 @@ fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
     let r0 = c0 + depth; // requires chain node j has id r0 + j
     let l0 = r0 + depth + 1; // requires link j (r(j+1) requires rj) has id l0 + j
     let x0 = l0 + depth; // excludes link k has id x0 + k
+    let m0 = x0 + 40; // node i's member link has id m0 + i
+    let h0 = m0 + N_NODE + 1; // chain link i (c(i) contains c(i+1)) has id h0 + i
     conn.execute_batch(&format!(
         "BEGIN;
          INSERT INTO commit (user, message) VALUES ('t', 'data');
          INSERT INTO entity_class (id, name, role, valid_from_commit) VALUES
            (1, 'node', 'plain', 2), (2, 'grp', 'group', 2), (3, 'needs', 'requires', 2),
-           (4, 'excl', 'excludes', 2);
+           (4, 'excl', 'excludes', 2), (5, 'grp__node', 'plain', 2), (6, 'grp__grp', 'plain', 2);
          INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit)
-           VALUES (3, 1, 1, 2), (3, 2, 1, 2), (4, 1, 1, 2), (4, 2, 1, 2);
+           VALUES (3, 1, 1, 2), (3, 2, 1, 2), (4, 1, 1, 2), (4, 2, 1, 2), (5, 1, 2, 2), (5, 2, 1, 2),
+                  (6, 1, 2, 2), (6, 2, 2, 2);
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
            SELECT i, 1, 'n' || i, 2 FROM range(1, {N_NODE} + 1) t(i);
          INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
@@ -100,19 +106,22 @@ fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
            (1, 'base', 2), (2, 'off', 2), (3, 'alt', 2);
          INSERT INTO scenario_alternative (scenario_id, alternative_id, rank, valid_from_commit) VALUES
            (1, 1, 1, 2), (2, 1, 1, 2), (2, 2, 2, 2), (3, 1, 1, 2), (3, 3, 2, 2);
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           SELECT {g0} + 1 + (i - 1) // {PER_GROUP}, i, NULL, TRUE, 2 FROM range(1, {N_NODE} + 1) t(i);
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           SELECT {g0} + 1 + (i - 1) // {PER_GROUP}, i, 3, FALSE, 2
-           FROM range(1, {N_NODE} + 1) t(i) WHERE i % 50 = 0;
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           SELECT {g0} + 1 + (k * 7 + 3) % {LEAF_GROUPS}, 1 + (k * 997) % {N_NODE}, 3, TRUE, 2
-           FROM range(100) t(k)
-           WHERE ({g0} + 1 + (k * 7 + 3) % {LEAF_GROUPS}) <> {g0} + 1 + ((k * 997) % {N_NODE}) // {PER_GROUP};
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           SELECT {c0} + i, {c0} + i + 1, NULL, TRUE, 2 FROM range({depth} - 1) t(i);
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           VALUES ({c0} + {depth} - 1, 1, NULL, TRUE, 2);
+         INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
+           SELECT {m0} + i, 5, 'g' || ((i - 1) // {PER_GROUP}) || '__n' || i, 2
+           FROM range(1, {N_NODE} + 1) t(i);
+         INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit)
+           SELECT {m0} + i, p, CASE p WHEN 1 THEN {g0} + 1 + (i - 1) // {PER_GROUP} ELSE i END, 2
+           FROM range(1, {N_NODE} + 1) t(i), range(1, 3) q(p);
+         INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit)
+           SELECT {m0} + i, 3, FALSE, 2 FROM range(1, {N_NODE} + 1) t(i) WHERE i % 50 = 0;
+         INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
+           SELECT {h0} + i, 6, 'c' || i || '__c' || (i + 1), 2 FROM range({depth} - 1) t(i);
+         INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit)
+           SELECT {h0} + i, p, {c0} + i + p - 1, 2 FROM range({depth} - 1) t(i), range(1, 3) q(p);
+         INSERT INTO entity (id, entity_class_id, name, valid_from_commit)
+           VALUES ({h0} + {depth}, 5, 'c_last__n1', 2);
+         INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit)
+           VALUES ({h0} + {depth}, 1, {c0} + {depth} - 1, 2), ({h0} + {depth}, 2, 1, 2);
          INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit) VALUES
            ({c0}, 2, FALSE, 2), ({r0}, 2, FALSE, 2), ({g0} + 8, 2, FALSE, 2), ({g0} + 9, 2, TRUE, 2);
          INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit)
@@ -219,11 +228,7 @@ const SCOPED: &[&str] = &[
     "SELECT * FROM scenario_contents('off', include_inactive := TRUE)",
     "SELECT * FROM scenario_diff('off', 'alt')",
     "SELECT * FROM resolved_value_rows('off')",
-    "SELECT * FROM membership_flat WHERE scenario_id = 2",
-    "SELECT * FROM membership_resolved WHERE scenario_id = 2",
     "SELECT * FROM entity_inactive_in(2)",
-    "SELECT * FROM membership_flat_in(2)",
-    "SELECT * FROM membership_resolved_in(2)",
     "SELECT * FROM deact_edge_in(2)",
     "SELECT * FROM requires_edge_in(2)",
     "SELECT * FROM audit_excludes_violation WHERE scenario_id = 2",
@@ -239,10 +244,7 @@ const RECURSIVE: &[&str] = &[
     "SELECT * FROM scenario_contents('base', include_inactive := TRUE)",
     "SELECT * FROM scenario_diff('off', 'base')",
     "SELECT * FROM resolved_value_rows('off')",
-    "SELECT * FROM membership_flat",
-    "SELECT * FROM membership_flat WHERE scenario_id = 1",
-    "SELECT * FROM membership_base_flat",
-    "SELECT * FROM audit_membership_cycle",
+    "SELECT * FROM entity_element_closure",
     "SELECT * FROM audit_requires_cycle",
     "SELECT * FROM audit_excludes_violation",
     "SELECT * FROM audit_requires_violation",
@@ -291,27 +293,22 @@ fn recursive_reads_do_not_grow_with_nesting_depth() {
     let shallow = fixture(dir.path(), "shallow", 10);
     let deep = fixture(dir.path(), "deep", 120);
     let (cs, cd) = (open(&shallow), open(&deep));
-    // non-vacuity: the deep chain is resolved in full
-    assert_eq!(
-        count(&cd, "SELECT * FROM membership_flat_in(1)")
-            - count(&cs, "SELECT * FROM membership_flat_in(1)"),
-        (120 * 121 / 2) - (10 * 11 / 2),
-        "the chain's flattened pairs"
-    );
+    // non-vacuity: the deep requires chain is resolved in full
     assert_eq!(
         count(&cd, "SELECT * FROM entity_inactive_in(2)")
             - count(&cs, "SELECT * FROM entity_inactive_in(2)"),
-        2 * (120 - 10),
-        "the chain head and r0 switch off every deeper chain group and requiring node \
-         (the requires links stay active: links are exempt from the element rule)"
+        120 - 10,
+        "r0 switches off every deeper requiring node (the requires links stay \
+         active: links are exempt from the element rule); the chain head \
+         switches off only its own member link, at any depth (no propagation)"
     );
     let mut bad = Vec::new();
     for q in RECURSIVE {
         let (w0, w1) = (work(&cs, q), work(&cd, q));
         eprintln!("{w0:>9} -> {w1:>9} ({:.2}x)  {q}", w1 as f64 / w0 as f64);
-        // The deep chains add their own closures (7 260 pairs each, per
-        // scenario where a read flattens them), which a read may touch a
-        // few times; 10 rows of work per pair. Depth x edges was 5x (a
+        // The deep chains add their own rows (the requires chain's closure
+        // in the cycle audit, 7 260 pairs), which a read may touch a few
+        // times; 10 rows of work per pair. Depth x edges was 5x (a
         // fixpoint over every edge) to 9x (inlined edge CTEs) the shallow
         // work, measured by reintroducing each.
         if w1 > 2 * w0 + 10 * CHAIN_PAIRS {

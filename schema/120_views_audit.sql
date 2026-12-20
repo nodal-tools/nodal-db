@@ -47,18 +47,6 @@ SELECT 'entity_location', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_location WHERE valid_to_commit IS NULL
   AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
 UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'entity', group_entity_id
-FROM membership WHERE valid_to_commit IS NULL
-  AND group_entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'entity', member_entity_id
-FROM membership WHERE valid_to_commit IS NULL
-  AND member_entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'alternative', alternative_id
-FROM membership WHERE valid_to_commit IS NULL AND alternative_id IS NOT NULL
-  AND alternative_id NOT IN (SELECT id FROM alternative WHERE valid_to_commit IS NULL)
-UNION ALL
 SELECT 'entity_alternative', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_alternative WHERE valid_to_commit IS NULL
   AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
@@ -830,37 +818,7 @@ JOIN entity e ON e.id = ea.entity_id AND e.valid_to_commit IS NULL
 JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 WHERE ea.valid_to_commit IS NULL AND ea.active = ec.active_by_default;
 
--- Membership cycles (an accepted residual risk, surfaced).
--- The base branch (scenario_id NULL) covers rank-0 membership so cycles are
--- visible even before any scenario exists (critique M2).
--- @surface: advisory
-CREATE VIEW audit_membership_cycle AS
-SELECT scenario_id, group_entity_id AS entity_id
-FROM membership_flat
-WHERE group_entity_id = member_entity_id
-UNION ALL
-SELECT NULL::BIGINT, group_entity_id
-FROM membership_base_flat
-WHERE group_entity_id = member_entity_id;
-
--- Membership outside the group classes: current membership rows (base or
--- alternative-scoped, included or excluded) whose current group entity is
--- of a class whose `role` is not 'group'. The core writes
--- such a row only when the write sets `allow_role_mismatch`; it also
--- appears when a class with membership leaves the 'group' role with that
--- flag, or through raw SQL. The resolution views ignore these rows
--- (`membership_in_group_class`); this audit is where they show.
--- @surface: advisory
-CREATE VIEW audit_membership_non_group_class AS
-SELECT e.entity_class_id AS group_class_id, m.group_entity_id, m.member_entity_id,
-       m.alternative_id, m.included
-FROM membership m
-JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL
-JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-WHERE m.valid_to_commit IS NULL
-  AND ec.role <> 'group';
-
--- Requires cycles (sibling of the membership-cycle audit): the activation
+-- Requires cycles: the activation
 -- fixpoint terminates on a cycle via the distinct UNION, but a cycle (a
 -- requires b requires ... requires a) is a modelling error worth
 -- surfacing. Structural: every current requires link, whether it applies
@@ -1135,7 +1093,7 @@ FROM (
     UNION ALL SELECT valid_to_commit FROM entity UNION ALL SELECT valid_to_commit FROM entity_element
     UNION ALL SELECT valid_to_commit FROM entity_location UNION ALL SELECT valid_to_commit FROM alternative
     UNION ALL SELECT valid_to_commit FROM scenario UNION ALL SELECT valid_to_commit FROM scenario_alternative
-    UNION ALL SELECT valid_to_commit FROM entity_alternative UNION ALL SELECT valid_to_commit FROM membership
+    UNION ALL SELECT valid_to_commit FROM entity_alternative
     UNION ALL SELECT valid_to_commit FROM units_of_measure UNION ALL SELECT valid_to_commit FROM parameter_value_list
     UNION ALL SELECT valid_to_commit FROM list_value UNION ALL SELECT valid_to_commit FROM parameter_definition
     UNION ALL SELECT valid_to_commit FROM entity_parameter_unit UNION ALL SELECT valid_to_commit FROM parameter_type

@@ -1,14 +1,12 @@
 //! End-to-end CLI test for `nodal-db class set-role` (the core behaviour is
-//! covered by the core's `tests/group_classes.rs` and
+//! covered by the core's `tests/membership_roles.rs` and
 //! `tests/link_roles.rs`; this pins the CLI surface: arguments, the
 //! refusals and the report).
 
 use std::path::Path;
 use std::process::Command;
 
-use nodal_db_core::api::commit_structural;
 use nodal_db_core::duckdb::Connection;
-use nodal_db_core::types::{EntityAddr, StructuralChange, WriteOptions};
 use nodal_db_core::verbs::{ensure_class, ensure_entity};
 
 fn bin() -> Command {
@@ -41,7 +39,7 @@ fn set_role(db: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
+fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("c.duckdb");
     let (ok, _, err) = run(bin().arg("init").arg(&db));
@@ -81,32 +79,8 @@ fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
     assert!(!ok);
     assert!(err.contains("plain, group, requires or excludes"), "{err}");
 
-    // With membership, leaving group needs --allow-role-mismatch.
-    commit_structural(
-        &db,
-        vec![StructuralChange::SetMembership {
-            group: EntityAddr {
-                class: "region".into(),
-                name: "r1".into(),
-            },
-            member: EntityAddr {
-                class: "node".into(),
-                name: "n1".into(),
-            },
-            alternative: None,
-            included: Some(true),
-            allow_role_mismatch: false,
-        }],
-        "t",
-        "m",
-        WriteOptions::default(),
-    )
-    .unwrap();
-    let (ok, _, err) = set_role(&db, &["region", "plain"]);
-    assert!(!ok);
-    assert!(err.contains("allow_role_mismatch"), "{err}");
-    assert_eq!(role(&db, "region"), "group");
-    let (ok, out, err) = set_role(&db, &["region", "plain", "--allow-role-mismatch"]);
+    // Leaving group needs no flag (a group's members are N-D entities).
+    let (ok, out, err) = set_role(&db, &["region", "plain"]);
     assert!(ok, "{err}");
     assert!(out.contains("has role plain"), "{out}");
     assert_eq!(role(&db, "region"), "plain");

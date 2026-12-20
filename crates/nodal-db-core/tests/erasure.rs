@@ -3,8 +3,8 @@
 //!
 //! Fixture: an output-DB-shaped database with two "runs" (alternatives runA,
 //! runB) carrying values on all three tiers plus raw-planted rows on the
-//! narrow alternative-keyed legs (entity_alternative, membership,
-//! scenario_alternative, parameter_value_metadata) and a `run` provenance row
+//! narrow alternative-keyed legs (entity_alternative, scenario_alternative,
+//! parameter_value_metadata) and a `run` provenance row
 //! — every table of the plan's §2.2 scope list is exercised.
 //!
 //! The guard sweep here runs on the BUNDLED engine (duckdb-rs); the smoke
@@ -132,15 +132,14 @@ fn fingerprint(db: &Path, query: &str) -> (i64, String) {
     out
 }
 
-/// The eight tables of the erase scope (plan §2.2: seven alternative-keyed
-/// tables + the value_array_hist twin).
+/// The seven tables of the erase scope (plan §2.2: six alternative-keyed
+/// tables + the value_array_hist twin; the membership table is gone).
 const SCOPE_TABLES: &[&str] = &[
     "value_scalar",
     "value_long",
     "value_array",
     "value_array_hist",
     "entity_alternative",
-    "membership",
     "scenario_alternative",
     "value_metadata_link",
 ];
@@ -215,13 +214,6 @@ fn seed_two_runs(dir: &Path, array_cells: usize) -> (PathBuf, i64, i64) {
          INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit)
            SELECT e.id, a.id, TRUE, currval('seq_commit')
            FROM entity e, alternative a WHERE e.cur_name = 'n1' AND a.cur_name = 'runa';
-         INSERT INTO membership (group_entity_id, member_entity_id, included, valid_from_commit)
-           SELECT e1.id, e2.id, TRUE, currval('seq_commit')
-           FROM entity e1, entity e2 WHERE e1.cur_name = 'n1' AND e2.cur_name = 'n2';
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           SELECT e1.id, e2.id, a.id, FALSE, currval('seq_commit')
-           FROM entity e1, entity e2, alternative a
-           WHERE e1.cur_name = 'n1' AND e2.cur_name = 'n2' AND a.cur_name = 'runa';
          INSERT INTO metadata_pair (name, value, valid_from_commit)
            VALUES ('note_key', 'note_val', currval('seq_commit'));
          INSERT INTO value_metadata_link
@@ -695,7 +687,6 @@ const ASOF_MACROS: &[&str] = &[
     "scenario_asof",
     "scenario_alternative_asof",
     "entity_alternative_asof",
-    "membership_asof",
     "units_of_measure_asof",
     "parameter_value_list_asof",
     "list_value_asof",
@@ -1392,15 +1383,6 @@ fn erased_db_matches_control_across_the_view_catalog() {
             "runB",
             indexed_int_batch("n1", &[0, 2], &[1, 2]),
         );
-        // n1 is a group: `Node` is a group class.
-        nodal_db_core::verbs::set_class_role(
-            db,
-            "Node",
-            nodal_db_core::types::ClassRole::Group,
-            false,
-            "tester",
-        )
-        .unwrap();
         let conn = Connection::open(db).unwrap();
         conn.execute_batch(
             "INSERT INTO \"commit\" (user, message) VALUES ('tester', 'common structure');
@@ -1408,10 +1390,7 @@ fn erased_db_matches_control_across_the_view_catalog() {
                VALUES (nextval('seq_scenario'), 's_main', currval('seq_commit'));
              INSERT INTO scenario_alternative (scenario_id, alternative_id, rank, valid_from_commit)
                SELECT s.id, a.id, 1, currval('seq_commit')
-               FROM scenario s, alternative a WHERE s.cur_name = 's_main' AND a.cur_name = 'runb';
-             INSERT INTO membership (group_entity_id, member_entity_id, included, valid_from_commit)
-               SELECT e1.id, e2.id, TRUE, currval('seq_commit')
-               FROM entity e1, entity e2 WHERE e1.cur_name = 'n1' AND e2.cur_name = 'n2';",
+               FROM scenario s, alternative a WHERE s.cur_name = 's_main' AND a.cur_name = 'runb';",
         )
         .unwrap();
         conn.close().unwrap();
@@ -1454,11 +1433,7 @@ fn erased_db_matches_control_across_the_view_catalog() {
                FROM scenario s, alternative a WHERE s.cur_name = 's_main' AND a.cur_name = 'runa';
              INSERT INTO entity_alternative (entity_id, alternative_id, active, valid_from_commit)
                SELECT e.id, a.id, TRUE, currval('seq_commit')
-               FROM entity e, alternative a WHERE e.cur_name = 'n1' AND a.cur_name = 'runa';
-             INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-               SELECT e1.id, e2.id, a.id, FALSE, currval('seq_commit')
-               FROM entity e1, entity e2, alternative a
-               WHERE e1.cur_name = 'n1' AND e2.cur_name = 'n2' AND a.cur_name = 'runa';",
+               FROM entity e, alternative a WHERE e.cur_name = 'n1' AND a.cur_name = 'runa';",
         )
         .unwrap();
         conn.close().unwrap();

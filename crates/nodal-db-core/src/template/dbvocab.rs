@@ -99,10 +99,6 @@ pub struct DbClass {
     pub display_order: Option<i64>,
     /// The class's role (`entity_class.role`).
     pub role: ClassRole,
-    /// Current membership rows whose group entity is of this class (the
-    /// reconcile's role-change blocker); `None` once a simulated migration
-    /// span may have changed it (the apply re-diffs after the chain).
-    pub live_memberships: Option<i64>,
     /// Current entities of this class (the reconcile's blocker for leaving
     /// a link role); `None` after a simulated `run:` program.
     pub live_entities: Option<i64>,
@@ -165,19 +161,6 @@ pub struct DbEntity {
     pub element_ids: Vec<i64>,
 }
 
-#[derive(Clone, Debug)]
-pub struct DbMembership {
-    pub group_class: String,
-    pub group: String,
-    pub member_class: String,
-    pub member: String,
-    /// The row's `included` flag. Excluded rows (`included = FALSE`) are read
-    /// too (review item 10): the loader must SEE a user's exclusion to
-    /// respect it — and to avoid inserting a second current row into the
-    /// `(group, member, alt)` one-current index.
-    pub included: bool,
-}
-
 /// The whole current vocabulary + scaffolding snapshot.
 #[derive(Clone, Debug, Default)]
 pub struct DbVocab {
@@ -188,12 +171,6 @@ pub struct DbVocab {
     pub units: BTreeMap<String, DbUnit>,
     /// (folded class, folded entity name) -> entity.
     pub entities: BTreeMap<(String, String), DbEntity>,
-    /// Base (alternative-NULL, included) membership rows.
-    pub memberships: Vec<DbMembership>,
-    /// Every current membership row whose group is a current entity, as
-    /// (group entity id, member entity id, group class id): what a simulated
-    /// `drop_class` uses to recompute [`DbClass::live_memberships`].
-    pub membership_rows: Vec<(i64, i64, i64)>,
     /// The full Decision-7 `presentation` document (whole JSON value — the
     /// template owns only its two keys; foreign keys are preserved on write).
     pub presentation: Option<serde_json::Value>,
@@ -349,29 +326,6 @@ pub(crate) fn read_vocab(
 
     // --- classes ---
     {
-        // Every current membership row (any alternative, included or not)
-        // whose group is a current entity: (group, member, group's class).
-        let mut live: BTreeMap<i64, i64> = BTreeMap::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT m.group_entity_id, m.member_entity_id, g.entity_class_id \
-                 FROM membership m \
-                 JOIN entity g ON g.id = m.group_entity_id AND g.valid_to_commit IS NULL \
-                 WHERE m.valid_to_commit IS NULL",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (g, m, gc) = row?;
-                *live.entry(gc).or_default() += 1;
-                v.membership_rows.push((g, m, gc));
-            }
-        }
         // Current entities per class.
         let mut n_entities: BTreeMap<i64, i64> = BTreeMap::new();
         {
@@ -400,7 +354,6 @@ pub(crate) fn read_vocab(
                     required: r.get(4)?,
                     display_order: r.get(5)?,
                     role: ClassRole::Plain,
-                    live_memberships: Some(live.get(&id).copied().unwrap_or(0)),
                     live_entities: Some(n_entities.get(&id).copied().unwrap_or(0)),
                     dims: Vec::new(),
                     params: BTreeMap::new(),
@@ -733,7 +686,7 @@ pub(crate) fn read_vocab(
         }
     }
 
-    // --- entities + elements + base memberships ---
+    // --- entities + elements ---
     {
         let cname_by_id: BTreeMap<i64, (String, String)> = v
             .classes
@@ -786,33 +739,6 @@ pub(crate) fn read_vocab(
             let e = v.entities.get_mut(ek).unwrap();
             e.elements.push(el_name);
             e.element_ids.push(el_id);
-        }
-        let mut mstmt = conn.prepare(
-            "SELECT group_entity_id, member_entity_id, included FROM membership \
-             WHERE valid_to_commit IS NULL AND alternative_id IS NULL \
-             ORDER BY group_entity_id, member_entity_id",
-        )?;
-        let mrows = mstmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, bool>(2)?,
-            ))
-        })?;
-        for row in mrows {
-            let (gid, mid, included) = row?;
-            let (Some(gk), Some(mk)) = (ent_by_id.get(&gid), ent_by_id.get(&mid)) else {
-                continue;
-            };
-            let g = &v.entities[gk];
-            let m = &v.entities[mk];
-            v.memberships.push(DbMembership {
-                group_class: g.class.clone(),
-                group: g.name.clone(),
-                member_class: m.class.clone(),
-                member: m.name.clone(),
-                included,
-            });
         }
     }
 

@@ -152,8 +152,6 @@ pub(crate) enum Grain {
     Value,
     /// `entity_alternative`: `(entity, alternative)` pairs the call sets.
     Activation,
-    /// `membership`: `(group, member, alternative)` triples the call sets.
-    Membership,
     /// `scenario_alternative`: every ranking row of a scenario the call
     /// ranks.
     Ranking,
@@ -309,18 +307,6 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id",
                     erase: true,
                     grain: Grain::Activation,
-                },
-                // Only alternative-scoped membership rows: base rows carry
-                // alternative_id IS NULL, which `alternative_id = ?` never
-                // matches, so they are left untouched.
-                DepLeg {
-                    table: "membership",
-                    column: "alternative_id",
-                    key: LegKey::col("alternative_id"),
-                    array: false,
-                    sample_expr: "'group=' || group_entity_id || ',member=' || member_entity_id",
-                    erase: true,
-                    grain: Grain::Membership,
                 },
                 DepLeg {
                     table: "scenario_alternative",
@@ -562,28 +548,6 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Activation,
-                },
-                // membership has TWO entity legs (§4b): the entity as group and
-                // as member. Both are dependents.
-                DepLeg {
-                    table: "membership",
-                    column: "group_entity_id",
-                    key: LegKey::col("group_entity_id"),
-                    array: false,
-                    sample_expr:
-                        "'member=' || member_entity_id || ',alt=' || coalesce(alternative_id, 0)",
-                    erase: false,
-                    grain: Grain::Membership,
-                },
-                DepLeg {
-                    table: "membership",
-                    column: "member_entity_id",
-                    key: LegKey::col("member_entity_id"),
-                    array: false,
-                    sample_expr:
-                        "'group=' || group_entity_id || ',alt=' || coalesce(alternative_id, 0)",
-                    erase: false,
-                    grain: Grain::Membership,
                 },
                 DepLeg {
                     table: "entity_parameter_unit",
@@ -1399,8 +1363,8 @@ fn sample_leg(conn: &Connection, leg: &DepLeg, target_id: i64) -> Result<Vec<Str
 /// Count the DISTINCT live dependent rows a whole cross-kind closure would close,
 /// per table. A single physical row can be reached from more than
 /// one work item — e.g. a `value_scalar` row is keyed by BOTH its child entity
-/// (`entity_id`) and its child parameter (`parameter_definition_id`), and a
-/// `membership` row by two legs of the same entity — so a naive per-leg SUM would
+/// (`entity_id`) and its child parameter (`parameter_definition_id`) — so a
+/// naive per-leg SUM would
 /// over-count relative to the commit path, whose live-guard closes each row once.
 /// Grouping all of a table's leg predicates across the closure into ONE
 /// `count(*) WHERE (p1) OR (p2) OR …` counts each row once, so preview matches

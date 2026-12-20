@@ -263,8 +263,8 @@ enum Command {
     Purge {
         /// Target DuckDB file.
         db: PathBuf,
-        /// values, entities, activations, memberships, alternatives,
-        /// scenarios, classes, parameters or value-lists.
+        /// values, entities, activations, alternatives, scenarios,
+        /// classes, parameters or value-lists.
         #[arg(long)]
         scope: String,
         /// Class filter (values, entities, activations, parameters).
@@ -276,9 +276,6 @@ enum Command {
         /// Alternative filter (values, activations).
         #[arg(long)]
         alternative: Option<String>,
-        /// Group class filter (memberships).
-        #[arg(long)]
-        group_class: Option<String>,
         /// Names to keep (alternatives, classes, value-lists); repeatable.
         #[arg(long = "except")]
         except: Vec<String>,
@@ -320,14 +317,13 @@ enum Command {
 enum ClassCommand {
     /// Set a class's role: plain, group, requires or excludes.
     ///
-    /// group: a 0-D class whose entities are groups; membership can be
-    /// written only with a group of a group class. requires, excludes: a
+    /// group: a 0-D class whose entities are groups. requires, excludes: a
     /// 2-D link class; a link (a, b) reads "a requires b" (b deactivated
     /// makes a inactive) or "a excludes b" (they should not both be active;
     /// reported by audit_excludes_violation). A link applies per its own
-    /// activation rows only. Moving a class that has membership away from
-    /// group, or one that has entities away from its link role, needs
-    /// --allow-role-mismatch (the data stays and no longer counts). Makes
+    /// activation rows only. Moving a class that has entities away from its
+    /// link role needs --allow-role-mismatch (the entities stay and no
+    /// longer count as links). Makes
     /// no commit when nothing changes.
     SetRole {
         /// Target DuckDB file.
@@ -336,8 +332,8 @@ enum ClassCommand {
         class: String,
         /// The role: plain, group, requires or excludes.
         role: String,
-        /// Allow moving a class with membership away from group, or with
-        /// entities away from requires or excludes.
+        /// Allow moving a class with entities away from requires or
+        /// excludes.
         #[arg(long)]
         allow_role_mismatch: bool,
         /// Commit author; defaults to the OS username.
@@ -721,7 +717,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             class,
             parameter,
             alternative,
-            group_class,
             except,
             allow_outside_scope,
             allow_on_template,
@@ -737,7 +732,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 "values" => &["class", "parameter", "alternative"],
                 "entities" | "parameters" => &["class"],
                 "activations" => &["class", "alternative"],
-                "memberships" => &["group-class"],
                 "alternatives" | "classes" | "value-lists" | "value_lists" => &["except"],
                 _ => &[],
             };
@@ -745,7 +739,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 ("class", class.is_some()),
                 ("parameter", parameter.is_some()),
                 ("alternative", alternative.is_some()),
-                ("group-class", group_class.is_some()),
                 ("except", !except.is_empty()),
             ] {
                 if given && !takes.contains(&flag) {
@@ -760,15 +753,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
                 "entities" => PurgeScope::Entities { class },
                 "activations" => PurgeScope::Activations { class, alternative },
-                "memberships" => PurgeScope::Memberships { group_class },
                 "alternatives" => PurgeScope::Alternatives { except },
                 "scenarios" => PurgeScope::Scenarios,
                 "classes" => PurgeScope::Classes { except },
                 "parameters" => PurgeScope::Parameters { class },
                 "value-lists" | "value_lists" => PurgeScope::ValueLists { except },
                 other => bail!(
-                    "unknown scope {other:?} (values, entities, activations, memberships, \
-                     alternatives, scenarios, classes, parameters, value-lists)"
+                    "unknown scope {other:?} (values, entities, activations, alternatives, \
+                     scenarios, classes, parameters, value-lists)"
                 ),
             };
             let req = PurgeRequest {

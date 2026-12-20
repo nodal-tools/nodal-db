@@ -599,7 +599,10 @@ fn structural_changes_and_object_deletes_use_nfc_names() {
                 class: None,
                 target: ObjectRef::Name(format!("alt2_{PAA_NFD}")),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "",

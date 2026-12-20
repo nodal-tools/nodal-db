@@ -664,6 +664,10 @@ pub struct WriteReport {
     /// Per-request outcomes of any purges in this commit.
     /// Additive, like `object_deletes`.
     pub purges: Vec<PurgeOutcome>,
+    /// The entities this commit closed because its deletes left them
+    /// without relevance support (`delete_dependents` on an object delete
+    /// or a purge), in the order they were closed.
+    pub deleted_dependents: Vec<DeletedDependent>,
     /// Set when the database file's read surface was older than this
     /// build's and the refresh that runs before the write failed (a user
     /// table holding a reserved read-surface name): the write itself went
@@ -814,6 +818,30 @@ pub struct ObjectDeleteKey {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectDeleteOpts {
     pub cascade: bool,
+    /// Widen the save to the entities its deletes leave without relevance
+    /// support (specs/membership_roles §5.4, Q4): instead of refusing the
+    /// save, close them too (each with its entity cascade), transitively,
+    /// and list them in [`WriteReport::deleted_dependents`]. Off by default
+    /// (RESTRICT: the save is refused with
+    /// [`crate::error::DbError::RelevanceViolation`]). The check runs once
+    /// per save, so one request with the flag widens the whole save. An
+    /// entity created in the save without support is refused either way.
+    #[serde(default)]
+    pub delete_dependents: bool,
+}
+
+/// An entity a save closed because its deletes left it without relevance
+/// support (`delete_dependents`, [`WriteReport::deleted_dependents`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedDependent {
+    pub class: String,
+    pub entity: String,
+    pub id: i64,
+    /// The closed supporting entity it depended on: (class, entity).
+    pub support: (String, String),
+    /// What its close-out closed (the entity, its identity rows and its
+    /// dependents, the N-D entities that use it included).
+    pub closed_out: CascadeCounts,
 }
 
 /// Per-dependent-table close-out count.
@@ -1371,15 +1399,20 @@ pub struct PurgeRequest {
     /// `DbError::TemplateStampedPurge`.
     #[serde(default)]
     pub allow_on_template: bool,
+    /// Widen the save to the entities it leaves without relevance support,
+    /// as [`ObjectDeleteOpts::delete_dependents`].
+    #[serde(default)]
+    pub delete_dependents: bool,
 }
 
 impl PurgeRequest {
-    /// A request with both opt-ins off.
+    /// A request with every opt-in off.
     pub fn new(scope: PurgeScope) -> Self {
         PurgeRequest {
             scope,
             allow_outside_scope: false,
             allow_on_template: false,
+            delete_dependents: false,
         }
     }
 }

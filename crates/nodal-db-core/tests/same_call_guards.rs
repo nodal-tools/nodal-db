@@ -260,7 +260,13 @@ fn activation_under_a_cascading_delete_is_refused() {
                 &db,
                 ChangeSet {
                     structural: vec![change.clone()],
-                    object_deletes: vec![(key.clone(), ObjectDeleteOpts { cascade: true })],
+                    object_deletes: vec![(
+                        key.clone(),
+                        ObjectDeleteOpts {
+                            cascade: true,
+                            ..Default::default()
+                        },
+                    )],
                     ..Default::default()
                 },
                 opts(policy),
@@ -329,7 +335,10 @@ fn a_noop_or_cleared_activation_does_not_block_the_delete() {
             ],
             object_deletes: vec![(
                 okey(ObjectKind::Entity, Some("node"), name("a")),
-                ObjectDeleteOpts { cascade: true },
+                ObjectDeleteOpts {
+                    cascade: true,
+                    ..Default::default()
+                },
             )],
             ..Default::default()
         },
@@ -611,7 +620,13 @@ fn metadata_under_a_deleted_class_parameter_or_alternative_is_covered() {
         let r = run(
             &db,
             ChangeSet {
-                object_deletes: vec![(key.clone(), ObjectDeleteOpts { cascade: true })],
+                object_deletes: vec![(
+                    key.clone(),
+                    ObjectDeleteOpts {
+                        cascade: true,
+                        ..Default::default()
+                    },
+                )],
                 metadata: value_items(),
                 ..Default::default()
             },
@@ -636,7 +651,13 @@ fn metadata_under_a_deleted_class_parameter_or_alternative_is_covered() {
         let err = run(
             &db,
             ChangeSet {
-                object_deletes: vec![(key.clone(), ObjectDeleteOpts { cascade: true })],
+                object_deletes: vec![(
+                    key.clone(),
+                    ObjectDeleteOpts {
+                        cascade: true,
+                        ..Default::default()
+                    },
+                )],
                 metadata: value_items(),
                 ..Default::default()
             },
@@ -676,7 +697,13 @@ fn metadata_under_a_deleted_class_parameter_or_alternative_is_covered() {
         let r = run(
             &db,
             ChangeSet {
-                object_deletes: vec![(key.clone(), ObjectDeleteOpts { cascade: true })],
+                object_deletes: vec![(
+                    key.clone(),
+                    ObjectDeleteOpts {
+                        cascade: true,
+                        ..Default::default()
+                    },
+                )],
                 metadata: subject_items(),
                 ..Default::default()
             },
@@ -701,7 +728,13 @@ fn metadata_under_a_deleted_class_parameter_or_alternative_is_covered() {
             let err = run(
                 &db,
                 ChangeSet {
-                    object_deletes: vec![(key.clone(), ObjectDeleteOpts { cascade: true })],
+                    object_deletes: vec![(
+                        key.clone(),
+                        ObjectDeleteOpts {
+                            cascade: true,
+                            ..Default::default()
+                        },
+                    )],
                     metadata: subject_items(),
                     ..Default::default()
                 },

@@ -169,7 +169,10 @@ fn delete(
                     class: class.map(str::to_string),
                     target: ObjectRef::Name(name.into()),
                 },
-                ObjectDeleteOpts { cascade },
+                ObjectDeleteOpts {
+                    cascade,
+                    ..Default::default()
+                },
             )],
             ..ChangeSet::default()
         },

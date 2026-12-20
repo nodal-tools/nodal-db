@@ -430,7 +430,10 @@ fn fixture(dir: &Path) -> PathBuf {
                 class: Some("unit".into()),
                 target: ObjectRef::Name("gone".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "delete entity",

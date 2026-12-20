@@ -432,6 +432,53 @@ pub(crate) fn check(conn: &Connection, c: i64) -> Result<(), DbError> {
     }
 }
 
+/// `delete_dependents` (specs/membership_roles §18 Q4): close the entities
+/// commit `c` leaves without support because a supporting entity closed,
+/// each with its entity cascade, until none is left (a closed dependent can
+/// be the support of another rule's entities: transitive), and report them.
+/// The check that follows refuses whatever remains (entities created
+/// without support, a rule changed over unsupported entities).
+pub(crate) fn widen(
+    conn: &Connection,
+    c: i64,
+    report: &mut crate::types::WriteReport,
+) -> Result<(), DbError> {
+    loop {
+        let closable: Vec<Unsupported> = unsupported(conn, c)?
+            .into_iter()
+            .filter(|u| matches!(u.v.cause, ViolationCause::SupportClosed { .. }))
+            .collect();
+        if closable.is_empty() {
+            return Ok(());
+        }
+        let mut seen = HashSet::new();
+        for u in closable {
+            // One entity can break several rules: closed once.
+            if !seen.insert(u.entity_id) {
+                continue;
+            }
+            let closed_out = crate::object_delete::close_cascade(
+                conn,
+                c,
+                crate::types::ObjectKind::Entity,
+                u.entity_id,
+            )?;
+            let ViolationCause::SupportClosed { class, entity } = u.v.cause else {
+                unreachable!()
+            };
+            report
+                .deleted_dependents
+                .push(crate::types::DeletedDependent {
+                    class: u.v.class,
+                    entity: u.v.entity,
+                    id: u.entity_id,
+                    support: (class, entity),
+                    closed_out,
+                });
+        }
+    }
+}
+
 /// The entities commit `c` leaves without relevance support, among those it
 /// is responsible for: every entity of a rule changed at `c`, the entities
 /// of a ruled class created at `c`, and the entities whose support closed
@@ -571,6 +618,7 @@ pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>,
                 ViolationCause::RuleChanged
             };
             out.push(Unsupported {
+                entity_id: f.id,
                 v: RelevanceViolation {
                     class: class.clone(),
                     entity: f.name,
@@ -599,6 +647,7 @@ enum Mode {
 /// One entity a commit leaves without support ([`unsupported`]).
 pub(crate) struct Unsupported {
     pub(crate) v: RelevanceViolation,
+    pub(crate) entity_id: i64,
     /// The ruled class's dimension types at the rule's positions:
     /// `(unit, node)`.
     pub(crate) dims: String,
@@ -606,6 +655,7 @@ pub(crate) struct Unsupported {
 
 /// One unsupported entity found by [`rule_violations`].
 struct Found {
+    id: i64,
     name: String,
     created: bool,
     elements: Vec<String>,
@@ -748,7 +798,7 @@ fn rule_violations(
         .collect();
     let sql = format!(
         "WITH _rv_cand AS ({cand}), _rv_sup AS ({sup}){closed_cte} \
-         SELECT c.name, c.created, {closed_cols}, {} \
+         SELECT c.id, c.name, c.created, {closed_cols}, {} \
          FROM _rv_cand c{closed_join} \
          WHERE NOT EXISTS (SELECT 1 FROM _rv_sup s WHERE {}) AND {filter} \
          ORDER BY c.name",
@@ -757,15 +807,16 @@ fn rule_violations(
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
-        let cls: Option<i64> = row.get(2)?;
-        let cname: Option<String> = row.get(3)?;
+        let cls: Option<i64> = row.get(3)?;
+        let cname: Option<String> = row.get(4)?;
         let mut elements = Vec::with_capacity(n);
         for i in 0..n {
-            elements.push(row.get::<_, String>(4 + i)?);
+            elements.push(row.get::<_, String>(5 + i)?);
         }
         Ok(Found {
-            name: row.get(0)?,
-            created: row.get(1)?,
+            id: row.get(0)?,
+            name: row.get(1)?,
+            created: row.get(2)?,
             elements,
             closed: cls.zip(cname),
         })

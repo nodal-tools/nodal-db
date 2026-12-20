@@ -225,6 +225,8 @@ def test_relevance_rules(db):
     v = e.value.violations[0]
     assert (v["cause"], v["support_class"], v["support_entity"]) == (
         "support_closed", "unit__inputNode", "u1__n1")
+    with pytest.raises(nodal_db.ApiError, match="delete_dependents"):
+        db.commit(purges=[{"scope": "values", "nope": 1}], user="t")
     # The structural op; tuples are accepted as sources; an empty within drops.
     r = db.commit_structural([{"op": "set_relevance_rule", "class": "flowGroup__unit__node",
                                "positions": [3, 2], "within": [("unit__inputNode", [2, 1])]}],
@@ -237,6 +239,18 @@ def test_relevance_rules(db):
     db.set_relevance_rule("flowGroup__unit__node", [2, 3], [], user="t")
     assert db.query("SELECT count(*) AS n FROM class_relevance").read_all().to_pylist() == [
         {"n": 0}]
+    # delete_dependents: the rule back, then the arc goes with its member.
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                          [("unit__inputNode", [1, 2])], user="t")
+    r = db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
+                                   "name": "u1__n1", "cascade": True,
+                                   "delete_dependents": True}], user="t")
+    dd = r["deleted_dependents"]
+    assert [(d["class"], d["entity"], d["support_entity"]) for d in dd] == [
+        ("flowGroup__unit__node", "fg__u1__n1", "u1__n1")]
+    r = db.commit(purges=[{"scope": "entities", "class": "unit__inputNode",
+                           "delete_dependents": True}], user="t")
+    assert r["deleted_dependents"] == []
 
 
 def test_requires_and_excludes_links(db):

@@ -155,7 +155,10 @@ fn delete_entity(db: &Path, class: &str, name: &str) {
                 class: Some(class.into()),
                 target: ObjectRef::Name(name.into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "delete entity",

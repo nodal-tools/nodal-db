@@ -627,7 +627,12 @@ impl Database {
     ///   `clear_index`). See `clear_values`.
     /// * `object_deletes`: list of dicts `{"kind": "entity"|"parameter"|
     ///   "alternative"|"class"|"scenario", "class"?: str, "name": str | "elements":
-    ///   [str], "cascade": bool}`.
+    ///   [str], "cascade": bool, "delete_dependents"?: bool}`.
+    ///   `delete_dependents` widens the save to the entities its deletes
+    ///   leave without relevance support (closed too, transitively, listed
+    ///   in the report's `"deleted_dependents"`: dicts with `class`,
+    ///   `entity`, `id`, `support_class`, `support_entity`, `closed_out`)
+    ///   instead of raising `RelevanceViolation`.
     /// * `structural`: list of dicts, each keyed on `"op"` (e.g.
     ///   `{"op": "create_scenario", "name": "high_hydro"}`,
     ///   `{"op": "set_scenario_alternatives", "scenario": "s", "alternatives":
@@ -658,7 +663,7 @@ impl Database {
     /// * `purges`: list of dicts `{"scope": "values"|"entities"|"activations"|
     ///   "alternatives"|"scenarios"|"classes"|"parameters"|
     ///   "value_lists", <filters>, "allow_outside_scope"?,
-    ///   "allow_on_template"?}`; filters: `class`, `parameter`, `alternative`
+    ///   "allow_on_template"?, "delete_dependents"?}`; filters: `class`, `parameter`, `alternative`
     ///   (values), `class` (entities, parameters), `class`, `alternative`
     ///   (activations), `except` (alternatives,
     ///   classes, value_lists). Run last, under the same commit: each closes
@@ -666,7 +671,8 @@ impl Database {
     ///   (true replace). Outcomes land in the report's `"purges"` list.
     ///   A reach outside the scopes raises `ApiError` unless allowed; a
     ///   vocabulary purge on a template-stamped database raises
-    ///   `TemplateStampedPurge` unless `"allow_on_template": True`.
+    ///   `TemplateStampedPurge` unless `"allow_on_template": True`;
+    ///   `"delete_dependents": True` as for object deletes.
     /// * `metadata`: list of `"op"`-keyed dicts, applied last: `put_source`
     ///   (`source`, `rename`?, `fields`?), `put_license` (`license`,
     ///   `rename`?, `fields`? incl. `spdx`, `policy`), `set_source_licenses`

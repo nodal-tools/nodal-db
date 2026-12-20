@@ -555,7 +555,10 @@ fn rows_written_earlier_in_a_commit_are_visible_to_its_later_statements() {
                     class: None,
                     target: ObjectRef::Name("altV".into()),
                 },
-                ObjectDeleteOpts { cascade: false },
+                ObjectDeleteOpts {
+                    cascade: false,
+                    ..Default::default()
+                },
             )],
             ..ChangeSet::default()
         },

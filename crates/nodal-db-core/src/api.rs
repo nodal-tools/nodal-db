@@ -906,6 +906,15 @@ pub fn commit(
         // order-independent like a deferred foreign key
         // (specs/membership_roles §5.4). One statement on a file without
         // rules.
+        // `delete_dependents` (an object delete or a purge of this call)
+        // first closes what the deletes left without support.
+        if prepared_object_deletes
+            .iter()
+            .any(|p| p.opts.delete_dependents)
+            || purges.iter().any(|r| r.delete_dependents)
+        {
+            crate::relevance::widen(conn, commit_id, &mut report)?;
+        }
         crate::relevance::check(conn, commit_id)?;
         // Metadata runs last (metadata_write plan §5): pool, statements and
         // value links, object links, pool deletes. Its resolutions are
@@ -1312,6 +1321,7 @@ fn wrote_nothing(report: &WriteReport, ev: &NoopEvidence) -> bool {
         object_deletes,
         structural,
         purges,
+        deleted_dependents,
         metadata,
         value_links,
         // Not a write: the read-surface refresh runs in its own transaction.
@@ -1348,6 +1358,7 @@ fn wrote_nothing(report: &WriteReport, ev: &NoopEvidence) -> bool {
         && object_deletes
             .iter()
             .all(|o| matches!(o.result, ObjectDeleteResult::NotFound))
+        && deleted_dependents.is_empty()
         && purges.len() == ev.purges
         && purges
             .iter()

@@ -4213,7 +4213,13 @@ fn cascade_close(
     key: ObjectDeleteKey,
     fx: &mut StepEffects,
 ) -> Result<(), DbError> {
-    let prepared = prepare_object_deletes(&[(key, ObjectDeleteOpts { cascade: true })])?;
+    let prepared = prepare_object_deletes(&[(
+        key,
+        ObjectDeleteOpts {
+            cascade: true,
+            ..Default::default()
+        },
+    )])?;
     let mut report = WriteReport::default();
     // The template chain names its own objects; it reports no warnings.
     let mut folds = crate::text::NameFolds::default();

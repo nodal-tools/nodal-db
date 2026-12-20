@@ -182,7 +182,10 @@ fn the_role_follows_a_rename_and_goes_with_a_deleted_class() {
                 class: None,
                 target: ObjectRef::Name("area".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         U,
         "drop a class",
@@ -789,7 +792,10 @@ fn deleting_a_group_closes_its_links() {
                 class: Some("group".into()),
                 target: ObjectRef::Name("g1".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         U,
         "drop a group",
@@ -1177,7 +1183,10 @@ fn a_membership_class_has_no_parameter_definitions_on_any_path() {
                 class: Some("group__node".into()),
                 target: ObjectRef::Name("w".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         U,
         "drop w",

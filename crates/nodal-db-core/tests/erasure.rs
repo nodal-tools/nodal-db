@@ -459,7 +459,13 @@ fn erase_composes_with_prior_object_delete() {
     // Structural delete first: closes the identity + dependents (history kept).
     nodal_db_core::api::delete_objects(
         &db,
-        vec![(alt_key("runA"), ObjectDeleteOpts { cascade: true })],
+        vec![(
+            alt_key("runA"),
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
+        )],
         "tester",
         "delete runA",
         WriteOptions::default(),
@@ -1147,7 +1153,13 @@ fn name_reuse_after_delete_refuses_to_guess() {
     // current rows, so this is legal.
     nodal_db_core::api::delete_objects(
         &db,
-        vec![(alt_key("runA"), ObjectDeleteOpts { cascade: true })],
+        vec![(
+            alt_key("runA"),
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
+        )],
         "tester",
         "delete runA",
         WriteOptions::default(),

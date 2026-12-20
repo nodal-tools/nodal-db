@@ -949,7 +949,10 @@ fn same_call_rules() {
                 class: Some("node".into()),
                 target: ObjectRef::Name("a".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         metadata: vec![M::Link {
             subject: Subject::Entity {

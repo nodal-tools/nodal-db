@@ -117,7 +117,10 @@ fn oalt(name: &str) -> ObjectDeleteKey {
 }
 
 fn cascade(c: bool) -> ObjectDeleteOpts {
-    ObjectDeleteOpts { cascade: c }
+    ObjectDeleteOpts {
+        cascade: c,
+        ..Default::default()
+    }
 }
 
 /// A second object-delete request that is guaranteed to FORCE a genuine error

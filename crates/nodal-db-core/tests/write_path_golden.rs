@@ -700,7 +700,10 @@ fn oalt(name: &str, cascade: bool) -> (ObjectDeleteKey, ObjectDeleteOpts) {
             class: None,
             target: ObjectRef::Name(name.into()),
         },
-        ObjectDeleteOpts { cascade },
+        ObjectDeleteOpts {
+            cascade,
+            ..Default::default()
+        },
     )
 }
 

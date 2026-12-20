@@ -1737,7 +1737,23 @@ fn apply_one(
     // alternative/parameter behavior is unchanged. Counts come from the execute()
     // rowcounts (D5: a row already closed by a staged value delete, or created
     // this same commit, is not touched and not counted), merged per table.
-    let closure = cascade_closure(conn, key.kind, target.id)?;
+    let counts = close_cascade(conn, commit_id, key.kind, target.id)?;
+    if counts.object_rows == 0 && counts.per_table.is_empty() {
+        // Nothing closable (same-commit-created target + only same-commit deps).
+        return Ok(ObjectDeleteResult::NotFound);
+    }
+    Ok(ObjectDeleteResult::Deleted { closed_out: counts })
+}
+
+/// Close object `id` of `kind` and its whole cascade closure (a
+/// `cascade: true` delete of a resolved target), returning the counts.
+pub(crate) fn close_cascade(
+    conn: &Connection,
+    commit_id: i64,
+    kind: ObjectKind,
+    id: i64,
+) -> Result<CascadeCounts, DbError> {
+    let closure = cascade_closure(conn, kind, id)?;
     let mut acc = CascadeAccum::default();
     for (k, id) in &closure {
         // Each work item closes with ITS OWN kind's leg set (cross-kind: a class
@@ -1752,13 +1768,7 @@ fn apply_one(
         }
         acc.object_rows += close_object_and_identity(conn, &item_legs, commit_id, *id)?;
     }
-    if acc.object_rows == 0 && acc.per_table.is_empty() {
-        // Nothing closable (same-commit-created target + only same-commit deps).
-        return Ok(ObjectDeleteResult::NotFound);
-    }
-    Ok(ObjectDeleteResult::Deleted {
-        closed_out: acc.into_counts(),
-    })
+    Ok(acc.into_counts())
 }
 
 /// The first value key in `written` that this object delete would cascade

@@ -547,7 +547,10 @@ fn churned_source_with(dir: &Path, erase: bool) -> Fixture {
                 class: Some("Node".into()),
                 target: ObjectRef::Name("n4".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "delete n4",

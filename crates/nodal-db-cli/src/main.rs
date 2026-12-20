@@ -259,7 +259,9 @@ enum Command {
     /// A versioned close-out: history is kept, nothing is removed and the
     /// file does not shrink. Refuses a reach outside the scope unless
     /// --allow-outside-scope, and on a template-stamped database a classes,
-    /// parameters or value-lists purge unless --allow-on-template.
+    /// parameters or value-lists purge unless --allow-on-template. A purge
+    /// that leaves entities without relevance support is refused unless
+    /// --delete-dependents (which closes them too).
     Purge {
         /// Target DuckDB file.
         db: PathBuf,
@@ -286,6 +288,10 @@ enum Command {
         /// Allow closing template vocabulary on a template-stamped database.
         #[arg(long)]
         allow_on_template: bool,
+        /// Also close the entities the purge leaves without relevance
+        /// support (transitively), instead of refusing the purge.
+        #[arg(long)]
+        delete_dependents: bool,
         /// Report what WOULD be closed and exit without writing.
         #[arg(long)]
         preview: bool,
@@ -753,6 +759,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             except,
             allow_outside_scope,
             allow_on_template,
+            delete_dependents,
             preview,
             user,
             message,
@@ -800,6 +807,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 scope: s,
                 allow_outside_scope,
                 allow_on_template,
+                delete_dependents,
             };
             if preview {
                 let p = nodal_db_core::api::preview_purge(&db, vec![req])?;
@@ -880,6 +888,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             );
             for tc in &o.closed_out.per_table {
                 say!("  {:<28} {:>10} rows", tc.table, tc.rows);
+            }
+            for d in &r.deleted_dependents {
+                say!(
+                    "  also deleted {} {:?} (its support {} {:?} was purged)",
+                    d.class,
+                    d.entity,
+                    d.support.0,
+                    d.support.1
+                );
             }
             Ok(())
         }

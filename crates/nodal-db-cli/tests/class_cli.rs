@@ -236,6 +236,22 @@ fn set_relevance_sets_and_drops_a_rule_and_reports_violations() {
         "{err}"
     );
 
+    // --delete-dependents closes the member too, and says so.
+    let (ok, out, err) = run(bin().args(["purge"]).arg(&db).args([
+        "--scope",
+        "entities",
+        "--class",
+        "unit__inputNode",
+        "--delete-dependents",
+    ]));
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(
+            "also deleted flowGroup__unit__node \"fg__u9__n1\" (its support unit__inputNode \"u9__n1\" was purged)"
+        ),
+        "{out}"
+    );
+
     // No --within drops the rule.
     let (ok, out, err) = rel(&["--positions", "2,3"]);
     assert!(ok, "{err}");

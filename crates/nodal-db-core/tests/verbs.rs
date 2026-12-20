@@ -330,7 +330,10 @@ fn drop_value_list_closes_orphan_refuses_bound_and_noops_missing() {
                 class: Some("cls".into()),
                 target: ObjectRef::Name("is_enabled".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "orphan the yes_no list (D.3 rebind step)",
@@ -854,7 +857,10 @@ fn retype_idiom_close_out_recreate_through_existing_verbs() {
                 class: Some("solve".into()),
                 target: ObjectRef::Name("solver_arguments".into()),
             },
-            ObjectDeleteOpts { cascade: true },
+            ObjectDeleteOpts {
+                cascade: true,
+                ..Default::default()
+            },
         )],
         "tester",
         "v56 C.1 retype: close out the array-shaped definition",

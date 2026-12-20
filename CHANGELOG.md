@@ -117,6 +117,17 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   rules of its declared classes (an apply resets hand-set rules there),
   the rules are part of the content hash, export writes them, and a rule
   or seed the data would violate is a plan blocker.
+- **`delete_dependents` on object deletes and purges.** An opt-in
+  (`ObjectDeleteOpts::delete_dependents`, `PurgeRequest::delete_dependents`;
+  Python `"delete_dependents": True` in an object-delete or purge dict; CLI
+  `purge --delete-dependents`) that widens the save to the entities its
+  deletes leave without relevance support: they are closed too (each with
+  its entity cascade), transitively when a closed dependent supported
+  others, and listed in the new `WriteReport::deleted_dependents` (class,
+  entity, id, the support it lost, the rows closed; Python
+  `"deleted_dependents"`). Without it the save is refused (RESTRICT, the
+  default). The check runs once per save, so one flagged request widens
+  the whole save; entities created without support are refused either way.
 
 ### Changed
 

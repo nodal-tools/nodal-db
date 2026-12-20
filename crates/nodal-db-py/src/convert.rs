@@ -604,7 +604,8 @@ pub(crate) fn object_key_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ObjectDelet
     })
 }
 
-/// The commit-side variant: same dict plus `"cascade": bool` (default false).
+/// The commit-side variant: same dict plus `"cascade": bool` and
+/// `"delete_dependents": bool` (both default false).
 pub(crate) fn object_delete_from_py(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<(ObjectDeleteKey, ObjectDeleteOpts)> {
@@ -613,7 +614,13 @@ pub(crate) fn object_delete_from_py(
         Ok(c) if !c.is_none() => c.extract()?,
         _ => false,
     };
-    Ok((key, ObjectDeleteOpts { cascade }))
+    Ok((
+        key,
+        ObjectDeleteOpts {
+            cascade,
+            delete_dependents: opt_bool(obj, "delete_dependents")?.unwrap_or(false),
+        },
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -677,11 +684,16 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         .map_err(|_| ApiError::new_err("a purge request is a dict"))?;
     for k in dict.keys() {
         let k: String = k.extract()?;
-        let common = ["scope", "allow_outside_scope", "allow_on_template"];
+        let common = [
+            "scope",
+            "allow_outside_scope",
+            "allow_on_template",
+            "delete_dependents",
+        ];
         if !common.contains(&k.as_str()) && !filters.contains(&k.as_str()) {
             return Err(ApiError::new_err(format!(
                 "purge scope {scope_name:?} does not take {k:?} (it takes {filters:?}, \
-                 allow_outside_scope, allow_on_template)"
+                 allow_outside_scope, allow_on_template, delete_dependents)"
             )));
         }
     }
@@ -717,6 +729,7 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         scope,
         allow_outside_scope: opt_bool(obj, "allow_outside_scope")?.unwrap_or(false),
         allow_on_template: opt_bool(obj, "allow_on_template")?.unwrap_or(false),
+        delete_dependents: opt_bool(obj, "delete_dependents")?.unwrap_or(false),
     })
 }
 
@@ -1608,6 +1621,18 @@ pub(crate) fn report_to_py<'py>(py: Python<'py>, r: &WriteReport) -> PyResult<Bo
         purges.append(purge_outcome_to_py(py, o)?)?;
     }
     d.set_item("purges", purges)?;
+    let deps = PyList::empty(py);
+    for x in &r.deleted_dependents {
+        let dd = PyDict::new(py);
+        dd.set_item("class", &x.class)?;
+        dd.set_item("entity", &x.entity)?;
+        dd.set_item("id", x.id)?;
+        dd.set_item("support_class", &x.support.0)?;
+        dd.set_item("support_entity", &x.support.1)?;
+        dd.set_item("closed_out", cascade_to_py(py, &x.closed_out)?)?;
+        deps.append(dd)?;
+    }
+    d.set_item("deleted_dependents", deps)?;
     d.set_item("read_surface_warning", r.read_surface_warning.as_deref())?;
     let metadata = PyList::empty(py);
     for o in &r.metadata {

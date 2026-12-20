@@ -52,6 +52,32 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   (class default, element rule) or a's own row keeps it on.
   What links mean (representations, network reduction, cross-tool
   mappings) is the tools' convention: see the usage guide's examples.
+- **Membership classes: roles `membership` and `membership_param`.** A
+  group's members are the entities of a class with one of these roles: 2
+  or more dimensions, a class of role `group` at dimension 1 (not a class
+  set); an entity (g, m2, …, mn) says the tuple (m2, …, mn) is a member of
+  the group g, so a member can be a tuple (a flow-group arc `(unit, node)`)
+  or a group (nesting). A `membership` class has no parameter definitions
+  (refused on every path: `CreateParameter`, `ensure_parameter`, the
+  template loader, and a value write or bulk import that would
+  auto-create one, E6); `membership_param` has them. Member links are
+  ordinary N-D entities: the element rule (switching a group off drops
+  its member links, never the members), their own activation rows, the
+  class default. Role changes: `membership → membership_param` always;
+  the reverse, or entering `membership` from any role, only without
+  parameter definitions; a class leaves `group` only while no membership
+  class has it at dimension 1 (no override: change their role first,
+  earlier in the same save; a template apply orders its role revisions
+  that way and reports the conflicts as plan blockers). Python
+  `create_class` / `set_class_role` and the CLI `class set-role` accept
+  both roles; templates declare them with `role:` (dimension 1 must be a
+  class the template declares `role: group`) and seed members as entities
+  of the membership class. Stable view `group_member (class_id, link_id,
+  group_entity_id, member_ids, member_names)`: every current member link,
+  its group and its member tuple in position order (no activation: join
+  `link_id` to `entity_activation_resolved`). Advisory
+  `audit_group_cycle (entity_id)`: groups that are, through membership
+  links whose members are groups, members of themselves.
 
 ### Changed
 

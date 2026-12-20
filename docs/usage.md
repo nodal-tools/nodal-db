@@ -620,9 +620,11 @@ Every class has a **role**, the `role` column of `entity_class_current`:
 | Role | Shape | Meaning |
 |---|---|---|
 | `plain` (the default) | any | no special role |
-| `group` | 0-D | its entities are groups: membership rows may name only a group of a `group` class |
+| `group` | 0-D | its entities are groups: dimension 1 of the membership classes |
 | `requires` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a requires b" |
 | `excludes` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a excludes b" |
+| `membership` | 2 or more dimensions, a `group` class at dimension 1 | its entities are group members: (g, m2, …) says (m2, …) is a member of g; no parameter definitions |
+| `membership_param` | as `membership` | group members that carry parameters |
 
 Set the role when the class is created, or change it later:
 

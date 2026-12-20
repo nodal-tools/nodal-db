@@ -128,6 +128,13 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   `"deleted_dependents"`). Without it the save is refused (RESTRICT, the
   default). The check runs once per save, so one flagged request widens
   the whole save; entities created without support are refused either way.
+- **The Spine importer imports entity groups.** The `entity_group` rows of
+  a 0-D class X become membership links: X gets the role `group` and a new
+  class `X__X` (`[X, X]`, role `membership`) one entity (group, member)
+  per row, with no activation rows; the report counts them as
+  `membership_links`. Rows of an N-D class, or of a class whose `X__X`
+  name the source already uses, stay in the residue (before, every
+  `entity_group` row was residue).
 
 ### Changed
 

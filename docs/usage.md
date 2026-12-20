@@ -1879,6 +1879,21 @@ the entry is left out and the report counts it ("N null map entries left
 out"). A tool that lists a map's indexes as a set may notice the
 difference; the values it reads are the same.
 
+**Entity groups.** Spine's `entity_group` rows of a 0-D class X become
+[group members](#groups-and-group-classes): the class X gets the role
+`group`, and a new class `X__X` (dimensions `[X, X]`, role `membership`,
+description "Spine entity_group of X") gets one entity (group, member)
+per row, under the derived name (`g__m`), in the structural commit. Spine
+has no group flag, so every entity of X counts as a group. The links have
+no activation rows: a link is on by its class default and off when its
+group or member is off, which is what a Spine reader sees once the
+scenario filter drops an inactive entity. The report counts them as
+`membership_links`. The rows of a class are not imported, and the report
+says so, when X has dimensions ("entity_group rows of X not imported: X
+has N dimensions; a group class must be 0-D") or when the source already
+has a class named `X__X` ("entity_group rows of X not imported: class
+name X__X is taken"); the importer invents no other class name.
+
 **The import creates a new file, all or nothing.** The importer builds
 the database in a temporary directory next to the target and moves it
 to the target path only when every write has succeeded. If the import

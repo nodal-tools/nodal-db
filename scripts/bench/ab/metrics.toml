@@ -133,14 +133,9 @@ build = "build_synth_axes"
 scaled = true
 compact = true
 
-# Nested groups at model scale (harness members.rs; membership_resolution_
-# perf_PLAN): ~16 000 entities, ~15 800 membership rows, 11 scenarios, a
-# 100-deep group chain. One size (the same at either scale), raw-SQL
-# structure in each arm's own schema plus core-written values; two commits,
-# so not compacted.
-[fixture.members]
-env = "NODAL_AB_MEMBERS"
-build = "build_members"
+# (The `members` fixture of nested membership rows was retired with the
+# membership table, specs/membership_roles_2026-12-20.md; its replacement,
+# membership links as entities, comes with that branch's last slice.)
 
 # ----------------------------------------------------------------- reads
 # Synthetic-fixture reads (the criterion gate's point and bulk groups) on
@@ -326,50 +321,6 @@ scaled = true
 needs = ["read_value_macro"]
 check = "every execution returns 8 760 rows; digest of the rendered rows"
 note = "read_value of one stored-axis value: a point read must stay key-scoped (plan D12)"
-
-# Scenario resolution over nested groups (membership_resolution_perf_PLAN;
-# engine_rules §13-§15), on `members`: a read of one scenario must cost one
-# scenario, and a 100-deep chain must not multiply the edges. 1 warm-up and
-# the median of 3 executions on one warm RO connection; the digest is of
-# the same rows joined to names (untimed). Before the fix the base arm's
-# deep-chain and all-scenario reads take seconds per execution. No layout
-# floor yet (no A/A calibration).
-
-[metric.rd_mb_act_one]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns one row per current entity; digest of (scenario, entity, active, active_source)"
-note = "entity_activation_in('s_7'): one scenario of 11"
-
-[metric.rd_mb_act_chain]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns one row per current entity; digest of (scenario, entity, active, active_source)"
-note = "entity_activation_in('chain'): the chain head off, a 100-deep propagation"
-
-[metric.rd_mb_act_all]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns entities x 11 scenarios rows; digest of (scenario, entity, active, active_source)"
-note = "entity_activation_resolved, every scenario"
-
-[metric.rd_mb_contents]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns rows; digest of the rows (names)"
-note = "scenario_contents('s_7')"
-
-[metric.rd_mb_flat_one]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns rows; digest of (group, member) names"
-note = "membership_flat WHERE scenario_id = 7: the filter must reach the recursion"
-
-[metric.rd_mb_values]
-class = "hot"
-fixtures = ["members"]
-check = "every execution returns rows; digest of (entity, parameter, alternative, v_float)"
-note = "resolved_value_rows('s_7'): value resolution and the inactive set of one scenario"
 
 # ---------------------------------------------------------------- writes
 #

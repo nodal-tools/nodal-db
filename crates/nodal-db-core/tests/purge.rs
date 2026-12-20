@@ -335,7 +335,12 @@ fn entities_purge_reaches_group_member_links_outside_its_scope() {
                     description: None,
                     role: Some(ClassRole::Group),
                 },
-                class("grp__node", &["grp", "node"]),
+                SC::CreateClass {
+                    name: "grp__node".into(),
+                    dims: vec!["grp".into(), "node".into()],
+                    description: None,
+                    role: Some(ClassRole::Membership),
+                },
                 entity("grp", "g1"),
                 nd("grp__node", &["g1", "n1"]),
                 nd("grp__node", &["g1", "n2"]),

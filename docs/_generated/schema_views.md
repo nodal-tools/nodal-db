@@ -90,6 +90,7 @@ From `schema/090_views_resolution.sql`.
 | `entity_element_closure` | view | The element rule's closure |
 | `entity_inactive_in(sid)` | macro | THE activation rule (one definition; entity_activation_resolved, resolved_value_rows and the single-scenario reads all read it) |
 | `excludes_edge` | view | The links of the 'excludes' classes |
+| `group_member` | view | Group members |
 | `link_edge` | view | Links as edges |
 | `link_entity` | view | Link entities |
 | `requires_edge` | view | The links of the 'requires' classes |
@@ -180,6 +181,7 @@ From `schema/120_views_audit.sql`.
 | `audit_entity_tuple_dup` | view | Live entities of one class that hold the same element tuple |
 | `audit_erasure` | view | Erasure inventory (reporting, NOT blocking — unlike the audit_* views above, a non-empty result is not damage: it is the truthful record that hard erasure … |
 | `audit_excludes_violation` | view | Excludes violations |
+| `audit_group_cycle` | view | Group cycles |
 | `audit_health` | view | Maintenance-health audit |
 | `audit_history_tiling` | view | Version-tiling + span coherence |
 | `audit_index_accelerator` | view | Index-accelerator audit |

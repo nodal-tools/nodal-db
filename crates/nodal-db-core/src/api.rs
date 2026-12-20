@@ -4776,6 +4776,9 @@ fn resolve_parameter(
             Ok((pd_id, matched.pt_id, matched.shape, Some(set), stored))
         }
     } else {
+        // A `membership` class has no definitions: refused like any other
+        // vocabulary refusal of the write (E6 in a bulk import).
+        crate::structural::refuse_definition_on_membership(conn, class_id)?;
         let pd_id: i64 = conn.query_row(
             "INSERT INTO parameter_definition (entity_class_id, name, valid_from_commit) \
              VALUES (?, ?, ?) RETURNING id",

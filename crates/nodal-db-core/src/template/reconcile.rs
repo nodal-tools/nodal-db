@@ -1398,6 +1398,96 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     }
 }
 
+/// The order of a class's role revision among the apply's `UpdateClass`
+/// actions (specs/membership_roles §3.3): entering `group` first (a
+/// membership class entering its role needs its dimension-1 class to be a
+/// group), then leaving a membership role (before its group class leaves
+/// `group`), then the rest. Stable within a rank (the template's order).
+fn role_revision_rank(from: ClassRole, to: ClassRole) -> u8 {
+    if from != ClassRole::Group && to == ClassRole::Group {
+        0
+    } else if from.is_membership() && !to.is_membership() {
+        1
+    } else {
+        2
+    }
+}
+
+/// Reorder the `UpdateClass` actions at `updates` (index, rank) by rank,
+/// in place: the other actions keep their slots.
+fn order_role_revisions(actions: &mut [Action], updates: &[(usize, u8)]) {
+    let mut ranked: Vec<(u8, Action)> = updates
+        .iter()
+        .map(|&(i, r)| (r, actions[i].clone()))
+        .collect();
+    ranked.sort_by_key(|(r, _)| *r);
+    for (&(i, _), (_, a)) in updates.iter().zip(ranked) {
+        actions[i] = a;
+    }
+}
+
+/// The role-change plan blockers of a declared class `c` that exists as
+/// `db` (specs/membership_roles §3.3), on the database's vocabulary after
+/// the simulated migration steps; pushed to `p.blocked` (true = blocked).
+/// With unknown counts (a `run:` program ran first) the definition check
+/// is a note and the apply's `check_role_change` decides.
+/// - entering `membership` (also from `membership_param`) while the class
+///   has parameter definitions;
+/// - leaving `group` while a membership class keeps the class at dimension
+///   1 after the apply (a class the template does not declare: a declared
+///   membership class has a declared group class at dimension 1, checked
+///   by `ir::validate`).
+fn role_blocked(
+    vocab: &DbVocab,
+    t: &Template,
+    c: &Class,
+    db: &super::dbvocab::DbClass,
+    p: &mut ReconcilePlan,
+) -> bool {
+    let mut blocked = false;
+    if c.role == ClassRole::Membership && db.role != ClassRole::Membership {
+        let n = db.params.len() as i64;
+        if db.live_entities.is_none() {
+            p.notes.push(format!(
+                "class {:?}: enters role membership; its parameter definitions are checked \
+                 after the migration steps",
+                c.name
+            ));
+        } else if n > 0 {
+            p.blocked.push(format!(
+                "{} (a migration step or the API) — the template declares role membership",
+                crate::structural::membership_with_definitions_error(&c.name, n)
+            ));
+            blocked = true;
+        }
+    }
+    if db.role == ClassRole::Group && c.role != ClassRole::Group {
+        let declared: HashSet<String> = t.classes.iter().map(|k| fold(&k.name)).collect();
+        let me = fold(&c.name);
+        let mut over: Vec<String> = vocab
+            .classes
+            .iter()
+            .filter(|(k, v)| {
+                !declared.contains(*k)
+                    && v.role.is_membership()
+                    && v.dims
+                        .first()
+                        .is_some_and(|d| !d.is_set() && fold(d.referent_name()) == me)
+            })
+            .map(|(_, v)| v.name.clone())
+            .collect();
+        over.sort_by_key(|n| fold(n));
+        if !over.is_empty() {
+            p.blocked.push(format!(
+                "{} (or declare role: group)",
+                crate::structural::leaving_group_error(&c.name, &over)
+            ));
+            blocked = true;
+        }
+    }
+    blocked
+}
+
 /// Can `step` change the counts the role-change blockers read (current
 /// entities per class) in a way the simulation does not follow? A `run:`
 /// program is opaque. `drop_class` closes entities, which
@@ -1821,6 +1911,9 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
 
     // --- classes (header + field updates; dims for new classes; blockers for
     //     reshape) ---
+    // (index in `p.actions`, rank) of every `UpdateClass` below: the role
+    // revisions are applied in rank order (`role_revision_rank`).
+    let mut updates: Vec<(usize, u8)> = Vec::new();
     for c in &t.classes {
         match vocab.classes.get(&fold(&c.name)) {
             None if renamed_away_class(vocab, t, c, &mut p.blocked) => {}
@@ -1900,12 +1993,16 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         )),
                     }
                 }
+                if role_blocked(vocab, t, c, db, &mut p) {
+                    continue;
+                }
                 if db.description != c.description
                     || db.active_by_default != c.active_by_default
                     || db.required != c.required
                     || db.display_order != c.display_order
                     || db.role != c.role
                 {
+                    updates.push((p.actions.len(), role_revision_rank(db.role, c.role)));
                     p.actions.push(Action::UpdateClass {
                         name: c.name.clone(),
                         description: c.description.clone(),
@@ -1918,6 +2015,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
             }
         }
     }
+
+    order_role_revisions(&mut p.actions, &updates);
 
     // --- class sets ---
     for s in &t.class_sets {
@@ -2887,7 +2986,7 @@ pub(crate) struct EcRow {
     pub(crate) valid_from: i64,
 }
 
-/// A stored `entity_class.role` tag (the DDL CHECKs the four values).
+/// A stored `entity_class.role` tag (the DDL CHECKs the six values).
 pub(crate) fn stored_role(tag: &str) -> Result<ClassRole, DbError> {
     ClassRole::parse(tag)
         .ok_or_else(|| DbError::Internal(format!("entity_class.role {tag:?} is not a role")))
@@ -3274,6 +3373,7 @@ pub(crate) fn insert_definition_row(
     required: bool,
     display_order: Option<i64>,
 ) -> Result<i64, DbError> {
+    crate::structural::refuse_definition_on_membership(conn, class_id)?;
     Ok(conn.query_row(
         "INSERT INTO parameter_definition \
            (entity_class_id, name, description, parameter_value_list_id, unit_id, \

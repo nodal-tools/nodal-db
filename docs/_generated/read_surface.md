@@ -144,6 +144,20 @@ View. The links of the 'excludes' classes.
     | 2 | `entity_id` | `BIGINT` |
     | 3 | `excluded_id` | `BIGINT` |
 
+#### `group_member`
+
+View. Group members.
+
+??? info "Columns of group_member (5)"
+
+    | # | Column | Type |
+    | --- | --- | --- |
+    | 1 | `class_id` | `BIGINT` |
+    | 2 | `link_id` | `BIGINT` |
+    | 3 | `group_entity_id` | `BIGINT` |
+    | 4 | `member_ids` | `BIGINT[]` |
+    | 5 | `member_names` | `VARCHAR[]` |
+
 #### `history_untrusted_span`
 
 View. Untrusted/stubbed history spans (left by the recovery protocol or the retention policy).
@@ -891,6 +905,7 @@ A non-empty result is a finding, one row per finding (`audit_health` and `audit_
 | `audit_entity_tuple_dup` | Live entities of one class that hold the same element tuple |
 | `audit_erasure` | Erasure inventory (reporting, NOT blocking — unlike the audit_* views above, a non-empty result is not damage: it is the truthful record that hard erasure … |
 | `audit_excludes_violation` | Excludes violations |
+| `audit_group_cycle` | Group cycles |
 | `audit_health` | Maintenance-health audit |
 | `audit_history_tiling` | Version-tiling + span coherence |
 | `audit_index_accelerator` | Index-accelerator audit |

@@ -977,12 +977,18 @@ pub enum StructuralChange {
         role: Option<ClassRole>,
     },
     /// Versioned change of an existing class's role ([`ClassRole`]):
-    /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one.
-    /// Moving a class that has current entities (links) away from its link
-    /// role (to any other role, the other link role included) is refused
-    /// unless `allow_role_mismatch`: the entities then stay and no longer
-    /// count as links (resolution reads links of link classes only). An
-    /// equal role is a NoOp.
+    /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one,
+    /// `Membership` and `MembershipParam` 2 or more dimensions with a class
+    /// of role `Group` at dimension 1 (set that class's role first, earlier
+    /// in the save). Entering `Membership` (also from `MembershipParam`) is
+    /// refused while the class has parameter definitions; a class leaves
+    /// `Group` only when no membership class has it at dimension 1 (no
+    /// override: change their role first, earlier in the save). Moving a
+    /// class that has current entities (links) away from its link role (to
+    /// any other role, the other link role included) is refused unless
+    /// `allow_role_mismatch`: the entities then stay and no longer count as
+    /// links (resolution reads links of link classes only); the flag covers
+    /// only that. An equal role is a NoOp.
     SetClassRole {
         class: String,
         role: ClassRole,
@@ -1051,16 +1057,27 @@ pub enum ClassRole {
     /// (`excludes_edge`). No effect on resolution; reported by the advisory
     /// `audit_excludes_violation`.
     Excludes,
+    /// An N-D class (2 or more dimensions) whose dimension 1 is a class of
+    /// role `Group`: an entity (g, m2, …, mn) says the tuple (m2, …, mn) is
+    /// a member of the group g (`group_member`). No parameter definitions.
+    /// Its entities are ordinary N-D entities (the element rule; no
+    /// propagation from a group to its members).
+    Membership,
+    /// `Membership` whose entities also carry parameters.
+    MembershipParam,
 }
 
 impl ClassRole {
-    /// The stored tag (`'plain'`, `'group'`, `'requires'`, `'excludes'`).
+    /// The stored tag (`'plain'`, `'group'`, `'requires'`, `'excludes'`,
+    /// `'membership'`, `'membership_param'`).
     pub fn tag(self) -> &'static str {
         match self {
             ClassRole::Plain => "plain",
             ClassRole::Group => "group",
             ClassRole::Requires => "requires",
             ClassRole::Excludes => "excludes",
+            ClassRole::Membership => "membership",
+            ClassRole::MembershipParam => "membership_param",
         }
     }
 
@@ -1071,6 +1088,8 @@ impl ClassRole {
             "group" => Some(ClassRole::Group),
             "requires" => Some(ClassRole::Requires),
             "excludes" => Some(ClassRole::Excludes),
+            "membership" => Some(ClassRole::Membership),
+            "membership_param" => Some(ClassRole::MembershipParam),
             _ => None,
         }
     }
@@ -1082,13 +1101,32 @@ impl ClassRole {
         matches!(self, ClassRole::Requires | ClassRole::Excludes)
     }
 
+    /// Whether this is a membership role (`Membership` or
+    /// `MembershipParam`): an N-D class whose dimension 1 is a group class.
+    pub fn is_membership(self) -> bool {
+        matches!(self, ClassRole::Membership | ClassRole::MembershipParam)
+    }
+
     /// The number of dimensions a class of this role must have, if fixed:
-    /// 0 for `Group`, 2 for the link roles.
+    /// 0 for `Group`, 2 for the link roles. `None` for the membership
+    /// roles, whose shape (2 or more dimensions, a group class at
+    /// dimension 1) is checked as a whole.
     pub fn required_dims(self) -> Option<usize> {
         match self {
-            ClassRole::Plain => None,
+            ClassRole::Plain | ClassRole::Membership | ClassRole::MembershipParam => None,
             ClassRole::Group => Some(0),
             ClassRole::Requires | ClassRole::Excludes => Some(2),
+        }
+    }
+
+    /// The smallest number of dimensions a class of this role may have: 2
+    /// for the membership roles (a group and at least one member
+    /// dimension), else the fixed count or 0.
+    pub fn min_dims(self) -> usize {
+        if self.is_membership() {
+            2
+        } else {
+            self.required_dims().unwrap_or(0)
         }
     }
 }

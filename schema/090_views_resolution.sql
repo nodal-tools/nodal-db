@@ -164,6 +164,33 @@ CREATE VIEW excludes_edge AS
 SELECT link_id, a_id AS entity_id, b_id AS excluded_id
 FROM link_edge WHERE role = 'excludes';
 
+-- Group members: every current entity of a membership-role class
+-- ('membership', 'membership_param'), with element 1 as the group and the
+-- elements 2..n, in position order, as the member tuple. Structural: no
+-- activation (join `link_id` to entity_activation_resolved; a member link
+-- follows the element rule, and a group never switches its members off).
+-- Only current elements are listed (the core closes the links of a
+-- deleted entity).
+-- @surface: stable
+CREATE VIEW group_member AS
+SELECT _gm_e.entity_class_id AS class_id,
+       _gm_e.id AS link_id,
+       max(_gm_ee.element_entity_id) FILTER (WHERE _gm_ee.position = 1) AS group_entity_id,
+       list(_gm_ee.element_entity_id ORDER BY _gm_ee.position)
+         FILTER (WHERE _gm_ee.position > 1) AS member_ids,
+       list(_gm_m.name ORDER BY _gm_ee.position)
+         FILTER (WHERE _gm_ee.position > 1) AS member_names
+FROM entity _gm_e
+JOIN entity_class _gm_ec
+  ON _gm_ec.id = _gm_e.entity_class_id AND _gm_ec.valid_to_commit IS NULL
+ AND _gm_ec.role IN ('membership', 'membership_param')
+JOIN entity_element _gm_ee
+  ON _gm_ee.entity_id = _gm_e.id AND _gm_ee.valid_to_commit IS NULL
+JOIN entity _gm_m
+  ON _gm_m.id = _gm_ee.element_entity_id AND _gm_m.valid_to_commit IS NULL
+WHERE _gm_e.valid_to_commit IS NULL
+GROUP BY _gm_e.entity_class_id, _gm_e.id;
+
 -- Own activation rows: per (scenario, entity), the entity_alternative row of
 -- the highest-ranked current alternative of the scenario. `sid` NULL = every
 -- scenario; a scenario id restricts the leaves to that scenario before the

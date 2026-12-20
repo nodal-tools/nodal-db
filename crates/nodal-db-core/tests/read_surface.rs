@@ -408,7 +408,7 @@ fn surface_tag_census() {
             count("advisory"),
             count("internal")
         ),
-        (37, 70, 30, 21)
+        (38, 70, 31, 21)
     );
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("census.duckdb");

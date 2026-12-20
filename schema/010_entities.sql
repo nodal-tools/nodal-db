@@ -19,14 +19,21 @@ CREATE TABLE entity_class (
   required          BOOLEAN NOT NULL DEFAULT FALSE,  -- completeness marker (#3133)
   display_order     INTEGER,                         -- authored template order (#691)
   -- The class's role (the core checks the shape on every write that sets it):
-  -- 'plain'; 'group' (0-D; its entities are groups);
+  -- 'plain'; 'group' (0-D; its entities are groups: dimension 1 of the
+  -- membership classes);
   -- the link roles, 2-D, whose entities are links between element 1 (a) and
   -- element 2 (b) that apply per their own activation rows only:
   -- 'requires' (a requires b: b deactivated => a inactive; `requires_edge`)
   -- and 'excludes' (a and b should not both be active; advisory,
-  -- `excludes_edge`, `audit_excludes_violation`).
+  -- `excludes_edge`, `audit_excludes_violation`);
+  -- the membership roles, 2 or more dimensions with a 'group' class at
+  -- dimension 1: an entity (g, m2, ..., mn) says the tuple (m2, ..., mn) is
+  -- a member of the group g (`group_member`); ordinary N-D entities for
+  -- activation (the element rule, no propagation): 'membership' (no
+  -- parameter definitions) and 'membership_param' (with parameters).
   role              VARCHAR NOT NULL DEFAULT 'plain'
-                    CHECK (role IN ('plain', 'group', 'requires', 'excludes')),
+                    CHECK (role IN ('plain', 'group', 'requires', 'excludes',
+                                    'membership', 'membership_param')),
   valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
   valid_to_commit   BIGINT REFERENCES commit(id),
   version           INTEGER  NOT NULL DEFAULT 1,

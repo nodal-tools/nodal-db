@@ -1,7 +1,9 @@
 //! Class roles and group membership (`specs/membership_roles_2026-12-20.md`).
 //! A class's role is a versioned column of its row (`entity_class.role`:
-//! `plain`, `group`, `requires`, `excludes`). There is no membership table:
-//! a group's members are N-D entities whose dimension 1 is the group class,
+//! `plain`, `group`, `requires`, `excludes`, `membership`,
+//! `membership_param`). There is no membership table: a group's members are
+//! the entities of the membership classes (role `membership` or
+//! `membership_param`, dimension 1 a group class, 2 or more dimensions),
 //! and they resolve by the ordinary element rule (no propagation from a
 //! group to its members).
 
@@ -22,6 +24,8 @@ use nodal_db_core::verbs::{ensure_alternative, ensure_class, ensure_entity, set_
 const U: &str = "tester";
 const G: ClassRole = ClassRole::Group;
 const P: ClassRole = ClassRole::Plain;
+const M: ClassRole = ClassRole::Membership;
+const MP: ClassRole = ClassRole::MembershipParam;
 
 /// node n1, n2 and region r1 (classes `node`, `region`), a 2-D `node__region`,
 /// and alternative `alt`. Every class is plain.
@@ -215,7 +219,7 @@ fn extract_and_compaction_keep_the_role_and_an_as_of_extract_sees_the_old_one() 
     assert_eq!(groups(&db), vec!["region".to_string()]);
 }
 
-/// `region` is a group class, `region__node` a plain 2-D class whose
+/// `region` is a group class, `region__node` a 2-D membership class whose
 /// dimension 1 is the group: the member `n1` of `r1` is the entity
 /// `r1__n1`, a seed entity like any other.
 const TEMPLATE_V1: &str = r#"
@@ -226,6 +230,7 @@ classes:
     role: group
   - name: region__node
     dimensions: [region, node]
+    role: membership
 seed:
   entities:
     - {class: node, name: n1}
@@ -265,6 +270,7 @@ fn a_template_declares_roles_and_seeds_members_as_entities() {
     let (t, _) = export(&db).unwrap();
     let role_of = |n: &str| t.classes.iter().find(|c| c.name == n).unwrap().role;
     assert_eq!(role_of("region"), G);
+    assert_eq!(role_of("region__node"), M);
     assert_eq!(role_of("node"), P);
     assert!(t
         .seed
@@ -277,23 +283,36 @@ fn a_template_declares_roles_and_seeds_members_as_entities() {
     assert!(plan(&db, &t).unwrap().no_op, "export round-trips");
 
     // The template owns the role of the classes it declares: a user's change
-    // is re-asserted by a changed template.
+    // is re-asserted by a changed template (the group class only after its
+    // membership class left the role: no override).
+    let err = set_class_role(&db, "region", P, false, U).unwrap_err();
+    assert!(is_api(&err, "dimension 1 of membership class(es)"), "{err}");
+    set_class_role(&db, "region__node", P, false, U).unwrap();
     set_class_role(&db, "region", P, false, U).unwrap();
     let v2 = TEMPLATE_V1.replace(r#"version: "1""#, r#"version: "2""#);
     let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
-    assert!(
-        p.actions
-            .iter()
-            .any(|a| a.to_string() == "update class region"),
-        "{p}"
-    );
+    for class in ["region", "region__node"] {
+        assert!(
+            p.actions
+                .iter()
+                .any(|a| a.to_string() == format!("update class {class}")),
+            "{p}"
+        );
+    }
     apply_text(&db, &v2).unwrap();
     assert_eq!(groups(&db), vec!["region".to_string()]);
+    assert_eq!(
+        with_role(&db, "membership"),
+        vec!["region__node".to_string()]
+    );
 
-    // Leaving `group` is no longer blocked by members (they are entities).
+    // Leaving `group` together with the membership role of its member
+    // class: the apply leaves `membership` first (the template lists the
+    // group class first), and the members stay plain 2-D entities.
     let v3 = v2
         .replace(r#"version: "2""#, r#"version: "3""#)
-        .replace("    role: group\n", "");
+        .replace("    role: group\n", "")
+        .replace("    role: membership\n", "");
     let p = plan(&db, &parse_str(&v3).unwrap()).unwrap();
     assert!(p.blocked.is_empty(), "{p}");
     apply_text(&db, &v3).unwrap();
@@ -562,7 +581,8 @@ fn a_drop_through_a_class_set_dimension_closes_the_links_in_the_plan() {
 // Membership links resolve by the element rule (slice 1 acceptance)
 // ---------------------------------------------------------------------------
 
-/// Classes `group` (role group), `node`, `group__node [group, node]`;
+/// Classes `group` (role group), `node`, `group__node [group, node]` (role
+/// membership);
 /// entities g1, n1, n2 and the links g1__n1, g1__n2; alternatives `alt`
 /// (rank 1) and `off` (rank 2); scenarios `on` = [alt] and `s` = [alt, off]
 /// with g1 switched off in `off`.
@@ -580,7 +600,16 @@ fn group_fixture(dir: &Path) -> PathBuf {
         }],
     )
     .unwrap();
-    ensure_class(&db, "group__node", &["group".into(), "node".into()], U).unwrap();
+    save(
+        &db,
+        vec![SC::CreateClass {
+            name: "group__node".into(),
+            dims: vec!["group".into(), "node".into()],
+            description: None,
+            role: Some(M),
+        }],
+    )
+    .unwrap();
     for n in ["n1", "n2"] {
         ensure_entity(&db, "node", Some(n), &[], U).unwrap();
     }
@@ -840,4 +869,686 @@ fn a_schema_9_file_is_refused_and_the_retired_names_stay_reserved() {
         ),
         311
     );
+}
+
+// ---------------------------------------------------------------------------
+// Roles `membership` / `membership_param` (slice 2; SPEC §3, §7, §9)
+// ---------------------------------------------------------------------------
+
+fn create(name: &str, dims: &[&str], role: Option<ClassRole>) -> SC {
+    SC::CreateClass {
+        name: name.into(),
+        dims: dims.iter().map(|d| d.to_string()).collect(),
+        description: None,
+        role,
+    }
+}
+
+fn set_role(class: &str, role: ClassRole) -> SC {
+    SC::SetClassRole {
+        class: class.into(),
+        role,
+        allow_role_mismatch: false,
+    }
+}
+
+fn param(class: &str, name: &str) -> SC {
+    SC::CreateParameter {
+        class: class.into(),
+        name: name.into(),
+        types: vec![],
+        value_list: None,
+        description: None,
+    }
+}
+
+/// The fixture plus `solo [node]` (1-D), `region__node__node` (3-D),
+/// `node__region` (dimension 1 plain) and `region__region` (a group class
+/// at dimension 2); `region` is a group class.
+fn shape_fixture(dir: &Path) -> PathBuf {
+    let db = fixture(dir);
+    set_class_role(&db, "region", G, false, U).unwrap();
+    ensure_class(&db, "solo", &["node".into()], U).unwrap();
+    ensure_class(
+        &db,
+        "region__node__node",
+        &["region".into(), "node".into(), "node".into()],
+        U,
+    )
+    .unwrap();
+    ensure_class(
+        &db,
+        "region__region",
+        &["region".into(), "region".into()],
+        U,
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn the_membership_shape_is_checked_on_set_role_and_create_class() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = shape_fixture(dir.path());
+    for role in [M, MP] {
+        // too few dimensions
+        let err = set_class_role(&db, "solo", role, false, U).unwrap_err();
+        assert!(
+            is_api(
+                &err,
+                &format!("class \"solo\" has 1 dimension(s); role {role} needs 2 or more")
+            ),
+            "{err}"
+        );
+        let err = set_class_role(&db, "region", role, false, U).unwrap_err();
+        assert!(is_api(&err, "has 0 dimension(s)"), "{err}");
+        // dimension 1 not a group class
+        let err = set_class_role(&db, "node__region", role, false, U).unwrap_err();
+        assert!(
+            is_api(
+                &err,
+                &format!(
+                    "class \"node__region\": dimension 1 (node) has role plain; role {role} \
+                     needs a group class at dimension 1"
+                )
+            ),
+            "{err}"
+        );
+        let err = save(&db, vec![create("x", &["node", "region"], Some(role))]).unwrap_err();
+        assert!(is_api(&err, "dimension 1 (node) has role plain"), "{err}");
+        let err = save(&db, vec![create("y", &["region"], Some(role))]).unwrap_err();
+        assert!(is_api(&err, "needs 2 or more"), "{err}");
+    }
+    // dimension 1 a group class: 2-D, 3-D, a group class at dimension 2
+    // (nesting), on both paths
+    set_class_role(&db, "region__node__node", M, false, U).unwrap();
+    set_class_role(&db, "region__region", MP, false, U).unwrap();
+    save(
+        &db,
+        vec![create("region__node", &["region", "node"], Some(M))],
+    )
+    .unwrap();
+    assert_eq!(
+        with_role(&db, "membership"),
+        vec!["region__node".to_string(), "region__node__node".into()]
+    );
+    assert_eq!(
+        with_role(&db, "membership_param"),
+        vec!["region__region".to_string()]
+    );
+    // entities may exist when a class enters the role
+    ensure_class(&db, "region__solo", &["region".into(), "solo".into()], U).unwrap();
+    ensure_entity(&db, "solo", Some("s1"), &["n1".into()], U).unwrap();
+    ensure_entity(&db, "region__solo", None, &["r1".into(), "s1".into()], U).unwrap();
+    set_class_role(&db, "region__solo", M, false, U).unwrap();
+    // membership -> plain is always allowed, entities stay
+    set_class_role(&db, "region__solo", P, false, U).unwrap();
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM entity_current WHERE name = 'r1__s1'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn dimension_one_may_not_be_a_class_set() {
+    const T: &str = r#"
+template: {name: sets, version: "1"}
+class_sets:
+  - name: anywhere
+    members: [region, zone]
+classes:
+  - name: node
+  - name: region
+    role: group
+  - name: zone
+    role: group
+  - name: where__node
+    dimensions: [{class_set: anywhere}, node]
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("s.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, T).unwrap();
+    let err = set_class_role(&db, "where__node", M, false, U).unwrap_err();
+    assert!(
+        is_api(
+            &err,
+            "class \"where__node\": dimension 1 is the class set anywhere; role membership \
+             needs a group class"
+        ),
+        "{err}"
+    );
+    // the template's static check says the same
+    let bad = T.replace(
+        "    dimensions: [{class_set: anywhere}, node]\n",
+        "    dimensions: [{class_set: anywhere}, node]\n    role: membership\n",
+    );
+    let e = nodal_db_core::template::ir::validate(&parse_str(&bad).unwrap())
+        .err()
+        .expect("a class set at dimension 1 is refused")
+        .to_string();
+    assert!(e.contains("dimension 1 is the class set anywhere"), "{e}");
+}
+
+#[test]
+fn a_same_save_role_order_is_the_item_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    // group first, then the membership class: one save
+    let err = save(
+        &db,
+        vec![
+            create("region__node", &["region", "node"], Some(M)),
+            set_role("region", G),
+        ],
+    )
+    .unwrap_err();
+    assert!(is_api(&err, "set region's role to group first"), "{err}");
+    save(
+        &db,
+        vec![
+            set_role("region", G),
+            create("region__node", &["region", "node"], Some(M)),
+        ],
+    )
+    .unwrap();
+    // leaving: the membership class first, then the group
+    let head = head_commit(&db).unwrap();
+    let err = save(
+        &db,
+        vec![set_role("region", P), set_role("region__node", P)],
+    )
+    .unwrap_err();
+    assert!(is_api(&err, "dimension 1 of membership class(es)"), "{err}");
+    assert_eq!(head_commit(&db).unwrap(), head);
+    save(
+        &db,
+        vec![set_role("region__node", P), set_role("region", P)],
+    )
+    .unwrap();
+    assert!(groups(&db).is_empty());
+}
+
+#[test]
+fn leaving_group_under_a_membership_class_is_refused_with_no_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = shape_fixture(dir.path());
+    set_class_role(&db, "region__node__node", M, false, U).unwrap();
+    set_class_role(&db, "region__region", MP, false, U).unwrap();
+    for allow in [false, true] {
+        let err = set_class_role(&db, "region", P, allow, U).unwrap_err();
+        assert!(
+            is_api(
+                &err,
+                "class \"region\" is dimension 1 of membership class(es) \"region__node__node\", \
+                 \"region__region\"; set their role to plain first"
+            ),
+            "{err}"
+        );
+    }
+    // a group class at dimension 2 only (nesting) does not hold it
+    set_class_role(&db, "region__node__node", P, false, U).unwrap();
+    set_class_role(&db, "region__region", P, false, U).unwrap();
+    set_class_role(&db, "region", P, false, U).unwrap();
+    assert!(groups(&db).is_empty());
+}
+
+fn scalar_batch(entity: &str, v: f64) -> duckdb::arrow::record_batch::RecordBatch {
+    use duckdb::arrow::array::{ArrayRef, Float64Array, StringArray};
+    use duckdb::arrow::datatypes::{DataType, Field, Schema};
+    use std::sync::Arc;
+    duckdb::arrow::record_batch::RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("entity", DataType::Utf8, false),
+            Field::new("value", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![entity])) as ArrayRef,
+            Arc::new(Float64Array::from(vec![v])) as ArrayRef,
+        ],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_membership_class_has_no_parameter_definitions_on_any_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = group_fixture(dir.path());
+    let msg = "class \"group__node\" has role membership: it cannot have parameter definitions \
+               (set its role to membership_param first)";
+    // structural CreateParameter
+    let err = save(&db, vec![param("group__node", "w")]).unwrap_err();
+    assert!(is_api(&err, msg), "{err}");
+    // the verb
+    let err = nodal_db_core::verbs::ensure_parameter(&db, "group__node", "w", &[], None, None, U)
+        .unwrap_err();
+    assert!(is_api(&err, msg), "{err}");
+    // the bulk / segment auto-create
+    let head = head_commit(&db).unwrap();
+    let err = nodal_db_core::api::write_parameter(
+        &db,
+        "group__node",
+        "w",
+        "alt",
+        scalar_batch("g1__n1", 1.0),
+        &[],
+        U,
+        "values",
+        WriteOptions::default(),
+    )
+    .unwrap_err();
+    assert!(is_api(&err, msg), "{err}");
+    assert_eq!(head_commit(&db).unwrap(), head, "nothing written");
+    // membership_param takes them
+    set_class_role(&db, "group__node", MP, false, U).unwrap();
+    nodal_db_core::api::write_parameter(
+        &db,
+        "group__node",
+        "w",
+        "alt",
+        scalar_batch("g1__n1", 1.0),
+        &[],
+        U,
+        "values",
+        WriteOptions::default(),
+    )
+    .unwrap();
+    // back to membership only without definitions
+    let err = set_class_role(&db, "group__node", M, false, U).unwrap_err();
+    assert!(
+        is_api(
+            &err,
+            "class \"group__node\" has 1 parameter definition(s); delete them first"
+        ),
+        "{err}"
+    );
+    // entering membership from plain with definitions: refused the same way
+    set_class_role(&db, "group__node", P, false, U).unwrap();
+    let err = set_class_role(&db, "group__node", M, false, U).unwrap_err();
+    assert!(is_api(&err, "has 1 parameter definition(s)"), "{err}");
+    delete_objects(
+        &db,
+        vec![(
+            ObjectDeleteKey {
+                kind: ObjectKind::Parameter,
+                class: Some("group__node".into()),
+                target: ObjectRef::Name("w".into()),
+            },
+            ObjectDeleteOpts { cascade: true },
+        )],
+        U,
+        "drop w",
+        WriteOptions::default(),
+    )
+    .unwrap();
+    set_class_role(&db, "group__node", M, false, U).unwrap();
+    assert_eq!(
+        with_role(&db, "membership"),
+        vec!["group__node".to_string()]
+    );
+}
+
+/// Activation of membership links: the element rule over every element
+/// (group and members), own rows, the class default; never propagation into
+/// the member entities.
+#[test]
+fn membership_links_follow_the_element_rule_over_every_element() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = group_fixture(dir.path());
+    // a member element off: its link goes, the group and other link stay
+    nodal_db_core::verbs::set_entity_activation(&db, "node", "n2", "alt", Some(false), U).unwrap();
+    nodal_db_core::verbs::set_entity_activation(&db, "group__node", "g1__n2", "alt", Some(true), U)
+        .unwrap();
+    assert_eq!(
+        activation(&db, "on"),
+        vec![
+            row("g1", true, "default"),
+            row("g1__n1", true, "default"),
+            row("g1__n2", false, "element"),
+            row("n1", true, "default"),
+            row("n2", false, "own"),
+        ]
+    );
+    // the class default switches the links off where they have no own row
+    nodal_db_core::verbs::set_class_active_by_default(&db, "group__node", false, U).unwrap();
+    let on = activation(&db, "on");
+    assert!(on.contains(&row("g1__n1", false, "default")), "{on:?}");
+    assert!(on.contains(&row("n1", true, "default")), "{on:?}");
+}
+
+/// `group_member`: one row per current entity of a membership-role class,
+/// element 1 the group, the members in position order; not the links of
+/// other classes.
+#[test]
+fn group_member_lists_the_member_tuples() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = shape_fixture(dir.path());
+    set_class_role(&db, "region__node__node", M, false, U).unwrap();
+    set_class_role(&db, "region__region", MP, false, U).unwrap();
+    ensure_entity(&db, "region", Some("r2"), &[], U).unwrap();
+    ensure_entity(
+        &db,
+        "region__node__node",
+        None,
+        &["r1".into(), "n2".into(), "n1".into()],
+        U,
+    )
+    .unwrap();
+    ensure_entity(&db, "region__region", None, &["r1".into(), "r2".into()], U).unwrap();
+    ensure_entity(&db, "node__region", None, &["n1".into(), "r1".into()], U).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.name, l.name, g.name, gm.member_names, \
+                    array_to_string(gm.member_ids, ',') = \
+                      (SELECT string_agg(e.id::VARCHAR, ',' ORDER BY u.o) \
+                       FROM (SELECT unnest(gm.member_names) AS n, \
+                                    generate_subscripts(gm.member_names, 1) AS o) u \
+                       JOIN entity_current e ON e.name = u.n) \
+             FROM group_member gm \
+             JOIN entity_class_current c ON c.id = gm.class_id \
+             JOIN entity_current l ON l.id = gm.link_id \
+             JOIN entity_current g ON g.id = gm.group_entity_id \
+             ORDER BY 1, 2",
+        )
+        .unwrap();
+    let rows: Vec<(String, String, String, Vec<String>, bool)> = stmt
+        .query_map([], |r| {
+            let names: duckdb::types::Value = r.get(3)?;
+            let names = match names {
+                duckdb::types::Value::List(v) => v
+                    .into_iter()
+                    .map(|x| match x {
+                        duckdb::types::Value::Text(s) => s,
+                        o => panic!("{o:?}"),
+                    })
+                    .collect(),
+                o => panic!("{o:?}"),
+            };
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, names, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "region__node__node".to_string(),
+                "r1__n2__n1".to_string(),
+                "r1".to_string(),
+                vec!["n2".to_string(), "n1".into()],
+                true
+            ),
+            (
+                "region__region".into(),
+                "r1__r2".into(),
+                "r1".into(),
+                vec!["r2".to_string()],
+                true
+            ),
+        ]
+    );
+    drop(stmt);
+    conn.close().unwrap();
+}
+
+/// `audit_group_cycle`: entities reachable from themselves over membership
+/// links whose member elements are groups; none on a DAG.
+#[test]
+fn audit_group_cycle_reports_two_and_three_cycles_not_a_dag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("c.duckdb");
+    init_schema(&db).unwrap();
+    save(
+        &db,
+        vec![
+            create("grp", &[], Some(G)),
+            create("node", &[], None),
+            create("grp__grp", &["grp", "grp"], Some(M)),
+            create("grp__node", &["grp", "node"], Some(M)),
+        ],
+    )
+    .unwrap();
+    for e in ["a", "b", "c", "d", "x", "y"] {
+        ensure_entity(&db, "grp", Some(e), &[], U).unwrap();
+    }
+    ensure_entity(&db, "node", Some("n"), &[], U).unwrap();
+    let link = |a: &str, b: &str| {
+        ensure_entity(&db, "grp__grp", None, &[a.into(), b.into()], U).unwrap();
+    };
+    let cycle = || -> Vec<String> {
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.name FROM audit_group_cycle a JOIN entity_current e \
+                 ON e.id = a.entity_id ORDER BY 1",
+            )
+            .unwrap();
+        let v = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        drop(stmt);
+        conn.close().unwrap();
+        v
+    };
+    // a DAG: a > b > c, a > c, and a node member
+    link("a", "b");
+    link("b", "c");
+    link("a", "c");
+    ensure_entity(&db, "grp__node", None, &["c".into(), "n".into()], U).unwrap();
+    assert!(cycle().is_empty());
+    // a 2-cycle x <-> y
+    link("x", "y");
+    link("y", "x");
+    assert_eq!(cycle(), ["x", "y"]);
+    // a 3-cycle a > b > c > a
+    link("c", "a");
+    assert_eq!(cycle(), ["a", "b", "c", "x", "y"]);
+    // a plain class with the same shape is no membership
+    save(&db, vec![set_role("grp__grp", P)]).unwrap();
+    assert!(cycle().is_empty());
+}
+
+/// The template declares the roles: load, export round trip, the static
+/// checks, `membership_param` with parameters.
+#[test]
+fn a_template_declares_membership_roles() {
+    const T: &str = r#"
+template: {name: mem, version: "1"}
+classes:
+  - name: node
+  - name: unit
+  - name: flowGroup
+    role: group
+  - name: flowGroup__unit__node
+    dimensions: [flowGroup, unit, node]
+    role: membership
+  - name: flowGroup__node
+    dimensions: [flowGroup, node]
+    role: membership_param
+    parameters:
+      - name: share
+        types: [{kind: float}]
+seed:
+  entities:
+    - {class: node, name: n1}
+    - {class: unit, name: u1}
+    - {class: flowGroup, name: fg}
+    - {class: flowGroup__unit__node, elements: [fg, u1, n1]}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, T).unwrap();
+    assert_eq!(
+        with_role(&db, "membership"),
+        vec!["flowGroup__unit__node".to_string()]
+    );
+    assert_eq!(
+        with_role(&db, "membership_param"),
+        vec!["flowGroup__node".to_string()]
+    );
+    assert_eq!(q_i64(&db, "SELECT count(*) FROM group_member"), 1);
+    let (t, _) = export(&db).unwrap();
+    let role_of = |n: &str| t.classes.iter().find(|c| c.name == n).unwrap().role;
+    assert_eq!(role_of("flowGroup__unit__node"), M);
+    assert_eq!(role_of("flowGroup__node"), MP);
+    assert!(plan(&db, &t).unwrap().no_op, "export round-trips the roles");
+    let text = nodal_db_core::template::to_yaml(&t).unwrap();
+    assert!(text.contains("role: membership_param"), "{text}");
+
+    // static checks: dimension 1 a declared group class; no parameters
+    // under `role: membership`
+    let bad = T.replace(
+        "  - name: flowGroup\n    role: group\n",
+        "  - name: flowGroup\n",
+    );
+    let e = nodal_db_core::template::ir::validate(&parse_str(&bad).unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains("class \"flowGroup__unit__node\": dimension 1 (flowGroup) has role plain"),
+        "{e}"
+    );
+    let bad = T.replace("role: membership_param", "role: membership");
+    let e = nodal_db_core::template::ir::validate(&parse_str(&bad).unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        e.contains(
+            "class \"flowGroup__node\" has role membership: it cannot have parameter definitions"
+        ),
+        "{e}"
+    );
+    let bad = T.replace(
+        "    dimensions: [flowGroup, node]\n",
+        "    dimensions: [flowGroup]\n",
+    );
+    let e = nodal_db_core::template::ir::validate(&parse_str(&bad).unwrap())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("role membership_param needs 2 or more"), "{e}");
+}
+
+/// The apply orders the role revisions: entering `group` before entering a
+/// membership role, leaving a membership role before leaving `group`,
+/// whatever the template's class order.
+#[test]
+fn a_template_apply_orders_role_revisions_both_ways() {
+    const V1: &str = r#"
+template: {name: ord, version: "1"}
+classes:
+  - name: node
+  - name: region__node
+    dimensions: [region, node]
+  - name: region
+seed:
+  entities:
+    - {class: node, name: n1}
+    - {class: region, name: r1}
+    - {class: region__node, elements: [r1, n1]}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("o.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, V1).unwrap();
+    // entering: the membership class is listed before its group class
+    let v2 = V1
+        .replace(r#"version: "1""#, r#"version: "2""#)
+        .replace(
+            "    dimensions: [region, node]\n",
+            "    dimensions: [region, node]\n    role: membership\n",
+        )
+        .replace("  - name: region\n", "  - name: region\n    role: group\n");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(p.blocked.is_empty(), "{p}");
+    apply_text(&db, &v2).unwrap();
+    assert_eq!(groups(&db), vec!["region".to_string()]);
+    assert_eq!(
+        with_role(&db, "membership"),
+        vec!["region__node".to_string()]
+    );
+    // leaving: the group class listed first
+    let v3 = "template: {name: ord, version: \"3\"}\nclasses:\n  - name: node\n  \
+              - name: region\n  - name: region__node\n    dimensions: [region, node]\n\
+              seed:\n  entities:\n    - {class: node, name: n1}\n    \
+              - {class: region, name: r1}\n    - {class: region__node, elements: [r1, n1]}\n";
+    apply_text(&db, v3).unwrap();
+    assert!(groups(&db).is_empty());
+    assert!(with_role(&db, "membership").is_empty());
+}
+
+/// Plan blockers on the database's vocabulary: leaving `group` while a
+/// membership class the template does not declare has the class at
+/// dimension 1; entering `membership` (also from `membership_param`) while
+/// the class has parameter definitions.
+#[test]
+fn template_role_blockers() {
+    const V1: &str = r#"
+template: {name: blk, version: "1"}
+classes:
+  - name: node
+  - name: region
+    role: group
+  - name: region__node
+    dimensions: [region, node]
+    role: membership_param
+    parameters:
+      - name: share
+        types: [{kind: float}]
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("b.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, V1).unwrap();
+    // a hand-made membership class over the template's group class
+    save(
+        &db,
+        vec![create("region__node2", &["region", "node"], Some(M))],
+    )
+    .unwrap();
+    let v2 = V1
+        .replace(r#"version: "1""#, r#"version: "2""#)
+        .replace("  - name: region\n    role: group\n", "  - name: region\n")
+        .replace("    role: membership_param\n", "")
+        .replace(
+            "    parameters:\n      - name: share\n        types: [{kind: float}]\n",
+            "",
+        );
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(
+        p.blocked.iter().any(|b| b
+            .contains("class \"region\" is dimension 1 of membership class(es) \"region__node2\"")),
+        "{p}"
+    );
+    let head = head_commit(&db).unwrap();
+    assert!(apply_text(&db, &v2).is_err());
+    assert_eq!(head_commit(&db).unwrap(), head);
+
+    // membership_param -> membership with a definition in the database
+    let v3 = V1
+        .replace(r#"version: "1""#, r#"version: "3""#)
+        .replace("role: membership_param", "role: membership")
+        .replace(
+            "    parameters:\n      - name: share\n        types: [{kind: float}]\n",
+            "",
+        );
+    let p = plan(&db, &parse_str(&v3).unwrap()).unwrap();
+    assert!(
+        p.blocked
+            .iter()
+            .any(|b| b.contains("class \"region__node\" has 1 parameter definition(s)")),
+        "{p}"
+    );
+    assert!(apply_text(&db, &v3).is_err());
+    assert_eq!(head_commit(&db).unwrap(), head);
 }

@@ -80,7 +80,8 @@ fn fixture(dir: &Path, name: &str, depth: i64) -> PathBuf {
          INSERT INTO commit (user, message) VALUES ('t', 'data');
          INSERT INTO entity_class (id, name, role, valid_from_commit) VALUES
            (1, 'node', 'plain', 2), (2, 'grp', 'group', 2), (3, 'needs', 'requires', 2),
-           (4, 'excl', 'excludes', 2), (5, 'grp__node', 'plain', 2), (6, 'grp__grp', 'plain', 2);
+           (4, 'excl', 'excludes', 2), (5, 'grp__node', 'membership', 2),
+           (6, 'grp__grp', 'membership', 2);
          INSERT INTO entity_class_dimension (entity_class_id, position, dimension_class_id, valid_from_commit)
            VALUES (3, 1, 1, 2), (3, 2, 1, 2), (4, 1, 1, 2), (4, 2, 1, 2), (5, 1, 2, 2), (5, 2, 1, 2),
                   (6, 1, 2, 2), (6, 2, 2, 2);
@@ -246,6 +247,7 @@ const RECURSIVE: &[&str] = &[
     "SELECT * FROM resolved_value_rows('off')",
     "SELECT * FROM entity_element_closure",
     "SELECT * FROM audit_requires_cycle",
+    "SELECT * FROM audit_group_cycle",
     "SELECT * FROM audit_excludes_violation",
     "SELECT * FROM audit_requires_violation",
     "SELECT * FROM audit_missing_required_value",

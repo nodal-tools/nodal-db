@@ -79,6 +79,7 @@ advisory	audit_excludes_violation	view		1	scenario_id	BIGINT
 advisory	audit_excludes_violation	view		2	link_id	BIGINT
 advisory	audit_excludes_violation	view		3	entity_id	BIGINT
 advisory	audit_excludes_violation	view		4	excluded_id	BIGINT
+advisory	audit_group_cycle	view		1	entity_id	BIGINT
 advisory	audit_health	view		1	surface	VARCHAR
 advisory	audit_health	view		2	live_rows	BIGINT
 advisory	audit_health	view		3	dead_rows	BIGINT
@@ -504,6 +505,11 @@ mirror	entity_parameter_unit_current	view		6	version	INTEGER
 stable	excludes_edge	view		1	link_id	BIGINT
 stable	excludes_edge	view		2	entity_id	BIGINT
 stable	excludes_edge	view		3	excluded_id	BIGINT
+stable	group_member	view		1	class_id	BIGINT
+stable	group_member	view		2	link_id	BIGINT
+stable	group_member	view		3	group_entity_id	BIGINT
+stable	group_member	view		4	member_ids	BIGINT[]
+stable	group_member	view		5	member_names	VARCHAR[]
 stable	history_untrusted_span	view		1	entity_id	BIGINT
 stable	history_untrusted_span	view		2	parameter_definition_id	BIGINT
 stable	history_untrusted_span	view		3	alternative_id	BIGINT

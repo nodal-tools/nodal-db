@@ -515,7 +515,7 @@ fn a_group_does_not_propagate_but_requires_does() {
                 name: "region__plant".into(),
                 dims: vec!["region".into(), "plant".into()],
                 description: None,
-                role: None,
+                role: Some(ClassRole::Membership),
             },
             SC::CreateClass {
                 name: "region_plant".into(),

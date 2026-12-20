@@ -267,7 +267,10 @@ pub struct Class {
     #[serde(default)]
     pub required: bool,
     /// The class's role (`plain` when absent): `group` (0-D; its entities
-    /// are groups), `requires` or `excludes` (2-D; links).
+    /// are groups), `requires` or `excludes` (2-D; links), `membership` or
+    /// `membership_param` (2 or more dimensions, dimension 1 a class this
+    /// template declares with `role: group`; `membership` declares no
+    /// parameters).
     /// The template owns it for the classes it declares.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub role: crate::types::ClassRole,
@@ -1584,6 +1587,29 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                     c.role,
                     c.dimensions.len()
                 ));
+            }
+        } else if c.role.is_membership() {
+            // The shape rule of every path (`structural::role_shape_error`):
+            // dimension 1 a class the template declares with `role: group`.
+            use crate::structural::FirstDim;
+            let dim1 = c.dimensions.first().and_then(|d| match d {
+                DimRef::Set { class_set } => Some(FirstDim::Set(class_set)),
+                DimRef::Class(n) => class_ix.get(&fold(n)).map(|&i| FirstDim::Class {
+                    name: n,
+                    role: t.classes[i].role,
+                }),
+            });
+            if let Some(e) = crate::structural::role_shape_error(
+                &c.name,
+                c.role,
+                c.dimensions.len(),
+                dim1,
+                "declare {} with role: group",
+            ) {
+                errs.push(e);
+            }
+            if c.role == crate::types::ClassRole::Membership && !c.parameters.is_empty() {
+                errs.push(crate::structural::membership_definition_error(&c.name));
             }
         }
         if c.dimensions.len() > 4 {

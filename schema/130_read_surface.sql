@@ -29,4 +29,4 @@
 CREATE MACRO nodal_read_surface() AS TABLE
 SELECT CAST(3 AS INTEGER) AS contract_major,
        CAST(11 AS INTEGER) AS revision,
-       CAST('6b82fbb32e4f3ceb' AS VARCHAR) AS ddl_hash;
+       CAST('07f2e8b69a0682f0' AS VARCHAR) AS ddl_hash;

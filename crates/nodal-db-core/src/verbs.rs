@@ -331,7 +331,9 @@ pub fn set_class_active_by_default(
 /// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
 /// entities are groups), the link roles
 /// `Requires` and `Excludes` (a 2-D class whose entities are links,
-/// `requires_edge` / `excludes_edge`) or `Plain`.
+/// `requires_edge` / `excludes_edge`), the membership roles `Membership`
+/// and `MembershipParam` (a group class at dimension 1; `group_member`) or
+/// `Plain`, with the checks of [`StructuralChange::SetClassRole`].
 /// The role is a versioned column of the class row
 /// (`entity_class.role`), so it follows renames and goes with the class.
 ///

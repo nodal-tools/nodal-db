@@ -124,6 +124,7 @@ const DERIVED_VIEWS: &[&str] = &[
     "scenario_value_conflict",
     "requires_edge",
     "excludes_edge",
+    "group_member",
     "entity_activation_own",
     "deact_edge",
     "entity_activation_resolved",

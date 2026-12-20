@@ -152,8 +152,8 @@ fn gen(seed: u64) -> (String, Vec<Val>) {
         (LTAG, "ltag", true, "plain", false),
         (LREQ, "lreq", true, "requires", false),
         (RNU, "node_needs_un", true, "requires", false),
-        (GRP_NODE, "grp__node", r.chance(80), "plain", false),
-        (GRP_GRP, "grp__grp", true, "plain", false),
+        (GRP_NODE, "grp__node", r.chance(80), "membership", false),
+        (GRP_GRP, "grp__grp", true, "membership", false),
     ];
     for (id, name, abd, role, req) in classes {
         writeln!(
@@ -937,13 +937,14 @@ impl Adv {
         }
     }
     /// A membership link (g, m): an entity of the 2-D class `member_of`
-    /// (created on first use, no dimension rows: raw SQL), named `g>m`.
+    /// (role `membership`; created on first use, no dimension rows: raw
+    /// SQL), named `g>m`.
     /// `alt` None: the link itself (`cl` = closed out); `alt` Some: the
     /// link's own activation row `inc` in that alternative (the link is
     /// created first if it does not exist, or exists only closed).
     fn mem(&mut self, g: &str, m: &str, alt: Option<&str>, inc: bool, cl: bool) {
         if !self.cls.contains_key("member_of") {
-            self.class("member_of", "plain", true, &[], false);
+            self.class("member_of", "membership", true, &[], false);
         }
         let mut name = format!("{g}>{m}");
         while self.ent.contains_key(name.as_str()) && (alt.is_none() || self.closed.contains(&name))

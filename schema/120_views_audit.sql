@@ -842,6 +842,37 @@ reach(entity_id, required_id) AS (
 )
 SELECT entity_id FROM reach WHERE entity_id = required_id;
 
+-- Group cycles: a group that is, through membership links whose member
+-- elements are groups, a member of itself (g contains h contains ... g).
+-- Edges g -> x for every current entity of a membership-role class with
+-- element 1 g and an element x at a position >= 2 whose class has role
+-- 'group'. Structural and advisory: membership links never propagate, so
+-- a cycle is only a modelling smell; nothing in core loops. Reports every
+-- entity reachable from itself. The edges are MATERIALIZED once, not
+-- re-joined per iteration (engine_rules §14).
+-- @surface: advisory
+CREATE VIEW audit_group_cycle AS
+WITH RECURSIVE
+_agc_edge AS MATERIALIZED (
+  SELECT DISTINCT g.element_entity_id AS group_id, x.element_entity_id AS member_id
+  FROM entity l
+  JOIN entity_class lc ON lc.id = l.entity_class_id AND lc.valid_to_commit IS NULL
+   AND lc.role IN ('membership', 'membership_param')
+  JOIN entity_element g ON g.entity_id = l.id AND g.position = 1 AND g.valid_to_commit IS NULL
+  JOIN entity_element x ON x.entity_id = l.id AND x.position > 1 AND x.valid_to_commit IS NULL
+  JOIN entity xe ON xe.id = x.element_entity_id AND xe.valid_to_commit IS NULL
+  JOIN entity_class xc ON xc.id = xe.entity_class_id AND xc.valid_to_commit IS NULL
+   AND xc.role = 'group'
+  WHERE l.valid_to_commit IS NULL
+),
+reach(group_id, member_id) AS (
+  SELECT group_id, member_id FROM _agc_edge
+  UNION
+  SELECT r.group_id, e.member_id
+  FROM reach r JOIN _agc_edge e ON e.group_id = r.member_id
+)
+SELECT group_id AS entity_id FROM reach WHERE group_id = member_id;
+
 -- The requires violations of audit_requires_violation for `sid` (NULL =
 -- every current scenario, a scenario id = that one): the requires links
 -- that apply in the scenario (requires_edge_in) whose requiring entity

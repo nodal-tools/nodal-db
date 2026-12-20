@@ -1905,7 +1905,9 @@ pub(crate) fn apply_create_entity_class(
         return Ok((cid, StructuralEffect::NoOp));
     }
     let role = role.unwrap_or_default();
-    check_role_dims(name, role, dims.len())?;
+    if let Some(e) = role_shape_error(name, role, dims.len(), None, "") {
+        return Err(DbError::Api(e));
+    }
     // Resolve every dimension class BEFORE inserting anything.
     let mut dim_ids: Vec<i64> = Vec::with_capacity(dims.len());
     for d in dims {
@@ -1918,6 +1920,16 @@ pub(crate) fn apply_create_entity_class(
             .noted(folds, "entity_class", d);
         dim_ids.push(id);
     }
+    if role.is_membership() {
+        let (d1, d1_role) = class_name_role(conn, dim_ids[0])?;
+        let dim1 = FirstDim::Class {
+            name: &d1,
+            role: d1_role,
+        };
+        if let Some(e) = role_shape_error(name, role, dims.len(), Some(dim1), STRUCTURAL_HINT) {
+            return Err(DbError::Api(e));
+        }
+    }
     let cid = insert_class_row(conn, c, name, description, true, false, None, role)?;
     for (i, did) in dim_ids.iter().enumerate() {
         insert_class_dim_row(conn, c, cid, (i + 1) as i64, Some(*did), None)?;
@@ -1929,15 +1941,128 @@ pub(crate) fn apply_create_entity_class(
 // Class roles (`entity_class.role`)
 // ---------------------------------------------------------------------------
 
-/// A class of `role` must have the role's number of dimensions: 0 for a
-/// group class, 2 for a link class (`requires`, `excludes`).
-fn check_role_dims(class: &str, role: ClassRole, dims: usize) -> Result<(), DbError> {
-    match role.required_dims() {
-        Some(n) if n != dims => Err(DbError::Api(format!(
-            "class {class:?} has {dims} dimension(s); role {role} needs {n}"
-        ))),
-        _ => Ok(()),
+/// Dimension 1 of a class, as the role shape check sees it.
+pub(crate) enum FirstDim<'a> {
+    /// A class, with its current role (or, in a template, its declared one).
+    Class { name: &'a str, role: ClassRole },
+    /// A class set.
+    Set(&'a str),
+}
+
+/// The hint the structural paths add to a dimension-1 refusal.
+const STRUCTURAL_HINT: &str = "set {}'s role to group first, earlier in the save";
+
+/// The one role shape rule (specs/membership_roles §3.2), for every path
+/// that creates a class with a role or changes a role (structural
+/// `CreateClass` / `SetClassRole`, the verb, the template's static check
+/// and its `UpdateClass`). A class of `role` has the role's number of
+/// dimensions: 0 for a group class, 2 for a link class (`requires`,
+/// `excludes`); a membership class (`membership`, `membership_param`) has 2
+/// or more and a class of role `group` at dimension 1 (not a class set).
+/// `dim1` is `None` when the caller checks only the count (its dimensions
+/// are not resolved yet); `hint` (with `{}` for the dimension-1 class) is
+/// appended in parentheses to the dimension-1 refusal. `None` = valid.
+pub(crate) fn role_shape_error(
+    class: &str,
+    role: ClassRole,
+    dims: usize,
+    dim1: Option<FirstDim<'_>>,
+    hint: &str,
+) -> Option<String> {
+    if let Some(n) = role.required_dims() {
+        return (n != dims)
+            .then(|| format!("class {class:?} has {dims} dimension(s); role {role} needs {n}"));
     }
+    if !role.is_membership() {
+        return None;
+    }
+    if dims < role.min_dims() {
+        return Some(format!(
+            "class {class:?} has {dims} dimension(s); role {role} needs {} or more",
+            role.min_dims()
+        ));
+    }
+    match dim1? {
+        FirstDim::Set(set) => Some(format!(
+            "class {class:?}: dimension 1 is the class set {set}; role {role} needs a group class"
+        )),
+        FirstDim::Class {
+            role: ClassRole::Group,
+            ..
+        } => None,
+        FirstDim::Class { name, role: have } => {
+            let hint = if hint.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", hint.replace("{}", name))
+            };
+            Some(format!(
+                "class {class:?}: dimension 1 ({name}) has role {have}; role {role} needs a \
+                 group class at dimension 1{hint}"
+            ))
+        }
+    }
+}
+
+/// The refusal of a parameter definition on a class of role `membership`
+/// (every definition create path: structural `CreateParameter`, the verb
+/// `ensure_parameter`, the template loader, the bulk / segment auto-create).
+pub(crate) fn membership_definition_error(class: &str) -> String {
+    format!(
+        "class {class:?} has role membership: it cannot have parameter definitions \
+         (set its role to membership_param first)"
+    )
+}
+
+/// Refuse a new parameter definition on class `cid` when its role is
+/// `membership` (one point query of the class row).
+pub(crate) fn refuse_definition_on_membership(conn: &Connection, cid: i64) -> Result<(), DbError> {
+    let (name, role) = class_name_role(conn, cid)?;
+    if role == ClassRole::Membership {
+        return Err(DbError::Api(membership_definition_error(&name)));
+    }
+    Ok(())
+}
+
+/// The current name and role of class `cid`.
+fn class_name_role(conn: &Connection, cid: i64) -> Result<(String, ClassRole), DbError> {
+    let (name, role): (String, String) = conn.query_row(
+        "SELECT name, role FROM entity_class WHERE cur_id = ?",
+        params![cid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((name, crate::template::reconcile::stored_role(&role)?))
+}
+
+/// The current membership-role classes whose dimension 1 is class `cid`,
+/// by name (what holds `cid` in the `group` role).
+pub(crate) fn membership_classes_over(conn: &Connection, cid: i64) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT ec.name FROM entity_class_dimension d \
+         JOIN entity_class ec ON ec.id = d.entity_class_id AND ec.valid_to_commit IS NULL \
+         WHERE d.valid_to_commit IS NULL AND d.position = 1 AND d.dimension_class_id = ? \
+           AND ec.role IN ('membership', 'membership_param') \
+         ORDER BY lower(ec.name)",
+    )?;
+    let v = stmt
+        .query_map(params![cid], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+/// The refusal of leaving `group` while membership classes have the class
+/// at dimension 1 (no override).
+pub(crate) fn leaving_group_error(class: &str, over: &[String]) -> String {
+    let names: Vec<String> = over.iter().map(|n| format!("{n:?}")).collect();
+    format!(
+        "class {class:?} is dimension 1 of membership class(es) {}; set their role to plain first",
+        names.join(", ")
+    )
+}
+
+/// The refusal of entering `membership` with parameter definitions.
+pub(crate) fn membership_with_definitions_error(class: &str, n: i64) -> String {
+    format!("class {class:?} has {n} parameter definition(s); delete them first")
 }
 
 /// The number of current entities of class `cid`.
@@ -1952,9 +2077,12 @@ pub(crate) fn class_live_entities(conn: &Connection, cid: i64) -> Result<i64, Db
 /// The checks of a role change of class `cid` (named `class`) from `old`
 /// to `new`, on every path that sets a role of an existing class (the
 /// structural `SetClassRole`, the template's `UpdateClass`): the new role's
-/// dimension count, and leaving a link role (`Requires`, `Excludes`: to any
-/// other role, the other link role included), no current entity (link) of
-/// the class, unless `allow_role_mismatch` (the entities then stay and no
+/// shape ([`role_shape_error`]); entering `membership` (also from
+/// `membership_param`), no current parameter definition; leaving `group`,
+/// no current membership class with the class at dimension 1 (no
+/// override); leaving a link role (`Requires`, `Excludes`: to any other
+/// role, the other link role included), no current entity (link) of the
+/// class, unless `allow_role_mismatch` (the entities then stay and no
 /// longer count as links).
 pub(crate) fn check_role_change(
     conn: &Connection,
@@ -1967,12 +2095,50 @@ pub(crate) fn check_role_change(
     if old == new {
         return Ok(());
     }
-    let dims: i64 = conn.query_row(
-        "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
-        params![cid],
-        |r| r.get(0),
-    )?;
-    check_role_dims(class, new, dims as usize)?;
+    // (count, dimension-1 class name and role, dimension-1 set name)
+    let (dims, d1_class, d1_role, d1_set): (i64, Option<String>, Option<String>, Option<String>) =
+        conn.query_row(
+            "SELECT count(*), \
+                    max(dc.name) FILTER (WHERE d.position = 1), \
+                    max(dc.role) FILTER (WHERE d.position = 1), \
+                    max(cs.name) FILTER (WHERE d.position = 1) \
+             FROM entity_class_dimension d \
+             LEFT JOIN entity_class dc ON dc.id = d.dimension_class_id \
+              AND dc.valid_to_commit IS NULL \
+             LEFT JOIN class_set cs ON cs.id = d.dimension_class_set_id \
+              AND cs.valid_to_commit IS NULL \
+             WHERE d.cur_c = ?",
+            params![cid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    let d1_role = d1_role
+        .map(|r| crate::template::reconcile::stored_role(&r))
+        .transpose()?;
+    let dim1 = match (&d1_class, d1_role, &d1_set) {
+        (Some(name), Some(role), _) => Some(FirstDim::Class { name, role }),
+        (_, _, Some(set)) => Some(FirstDim::Set(set)),
+        _ => None,
+    };
+    if let Some(e) = role_shape_error(class, new, dims as usize, dim1, STRUCTURAL_HINT) {
+        return Err(DbError::Api(e));
+    }
+    if new == ClassRole::Membership {
+        let n: i64 = conn.query_row(
+            "SELECT count(*) FROM parameter_definition \
+             WHERE entity_class_id = ? AND valid_to_commit IS NULL",
+            params![cid],
+            |r| r.get(0),
+        )?;
+        if n > 0 {
+            return Err(DbError::Api(membership_with_definitions_error(class, n)));
+        }
+    }
+    if old == ClassRole::Group {
+        let over = membership_classes_over(conn, cid)?;
+        if !over.is_empty() {
+            return Err(DbError::Api(leaving_group_error(class, &over)));
+        }
+    }
     if old.is_link() && !allow_role_mismatch {
         let n = class_live_entities(conn, cid)?;
         if n > 0 {

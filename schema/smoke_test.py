@@ -378,6 +378,7 @@ def activation_checks(workdir):
     # follow the element rule (uG off => its links off, also over an own
     # active row) and never switch the members off
     ug = cls("u__member", True, (u[0], u[0]))
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [ug[0]])
     for m in ("uM_member", "uM2_own_active"):
         ent("uG__" + m, ug, ("uG_group", m))
     act("uG__uM_member", "hi", True)
@@ -513,6 +514,18 @@ def activation_checks(workdir):
     check("scenario_contents: a closed-out group is not listed, its member once",
           (n_incl, n_def) == (1, 1),
           f"{n_incl}, {n_def}")
+    # group cycles over the membership links whose members are groups: none
+    # in the nesting above; a link gC_on -> gA closes gA > gC_on > gA
+    # (rolled back: the later checks count this fixture's entities)
+    cyc = "SELECT e.name FROM audit_group_cycle a JOIN entity e ON e.id = a.entity_id ORDER BY 1"
+    check("audit_group_cycle: nested membership links without a cycle report nothing",
+          q(cyc) == [], str(q(cyc)))
+    con.execute("BEGIN")
+    ent("gC_on__gA", ug, ("gC_on", "gA"))
+    got = [r[0] for r in q(cyc)]
+    con.execute("ROLLBACK")
+    check("audit_group_cycle: a 2-cycle gA > gC_on > gA reports both groups",
+          got == ["gA", "gC_on"], str(got))
     # a second scenario without `hi`: uA active again, so its lo value is back
     s2 = nextval(con, "seq_scenario")
     con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S2', ?)", [s2, c])
@@ -1008,6 +1021,7 @@ def main():
                    "entity_class_id, position, dimension_class_id, valid_from_commit",
                    [cls_, pos, d, c2])
     con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [node_req_group])
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [west_member])
     west_a = new_link(west_member, "west__node_a", west, node_a)
     west_b = new_link(west_member, "west__node_b", west, node_b)
     new_link(node_req_group, "node_a__west", node_a, west)
@@ -1267,6 +1281,16 @@ def main():
               ("node_group", "west"), ("node", "node_a"),
               ("node_group__node", "west__node_a"), ("node_group__node", "west__node_b")))
           and ("node", "node_b") not in diff, str(diff))
+    gm = allrows("SELECT g.name, l.name, gm.member_ids, gm.member_names FROM group_member gm"
+                 " JOIN entity g ON g.id = gm.group_entity_id AND g.valid_to_commit IS NULL"
+                 " JOIN entity l ON l.id = gm.link_id AND l.valid_to_commit IS NULL"
+                 " WHERE gm.class_id = ? ORDER BY l.name", west_member)
+    check("group_member: one row per membership link, the group and the member tuple"
+          " (no activation: the excluded west__node_b is listed)",
+          gm == [("west", "west__node_a", [node_a], ["node_a"]),
+                 ("west", "west__node_b", [node_b], ["node_b"])], str(gm))
+    check("group_member: requires links are no membership",
+          one("SELECT count(*) FROM group_member WHERE class_id = ?", node_req_group) == (0,))
 
     # ---- update commit: history on both mechanisms ------------------------
     con.execute("BEGIN")
@@ -1378,6 +1402,7 @@ def main():
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
+                 "audit_group_cycle",
                  "audit_dangling_semantic_ref",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
@@ -2212,7 +2237,12 @@ def main():
         bad = False
     except duckdb.ConstraintException:
         bad = True
-    check("class roles: the CHECK refuses a role outside plain/group/requires/excludes", bad)
+    check("class roles: the CHECK refuses a role outside plain/group/requires/excludes/"
+          "membership/membership_param", bad)
+    con.execute("UPDATE entity_class SET role = 'membership_param' WHERE id = ?", [west_member])
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [west_member])
+    check("class roles: the CHECK accepts membership and membership_param",
+          one("SELECT role FROM entity_class WHERE id = ?", west_member) == ("membership",))
 
     # ---- M1: value_metadata_link dangling entity / dangling triple
     con.execute("BEGIN")
@@ -2633,6 +2663,7 @@ def main():
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
+                 "audit_group_cycle",
                  "audit_dangling_semantic_ref",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:

@@ -87,7 +87,9 @@ Design points:
 - **Scenario resolution is done in views.** Alternatives are stacked by
   rank, and activation propagation (requires edges, `requires_edge`: the links of the classes whose `entity_class.role`
   is `requires`, never a naming rule, that apply in the scenario by
-  their own activation rows) is a recursive view. The activation rule (own row, propagation, class default, N-D
+  their own activation rows) is a recursive view. Group membership adds
+  no rule: member links are N-D entities of `membership` classes and
+  follow the element rule. The activation rule (own row, propagation, class default, N-D
   elements) has one definition, the internal macro `entity_inactive_in`,
   which `entity_activation_resolved` and `resolved_value_rows` both read. Structural *resolution* lives
   in SQL; value *transforms* stay in tool code.
@@ -200,6 +202,7 @@ Cargo workspace, three crates: `nodal-db-core`, `nodal-db-cli`,
 | `history` | The history write protocol: from/to close-out, array `_hist` pre-image, version counter, tier transitions; the columnar-bind bulk inserts; one set-based writer per tier and the set-based delete (rounds per commit). |
 | `api` | The public write/read surface: `commit`, `write_parameter`, `write_segments`, `delete_values`, `commit_structural`, `delete_objects`, `preview_object_deletes`, `read_parameter`, `read_values`, `db_identity`. |
 | `object_delete` | Close-out of objects and their dependents, driven by one leg registry (cascade, RESTRICT report and preview cannot drift apart). |
+| `relevance` | Relevance rules: the static check of a rule against class shapes (one function for the structural applier and the template validator), the one writer of `relevance_rule` rows, and the end-of-save data check every saving path calls. |
 | `structural` | The structural (non-value) write path: create/rename alternatives and scenarios, scenario ranking, activation, entity / class / parameter creation, and class / parameter renames and description revisions (with the per-call rename checks and the rewrite of the name-keyed template documents). |
 | `verbs` | Idempotent single-purpose write verbs (`ensure_entity`, `set_scenario_alternatives`, …) used by template migration programs and importers; thin wrappers over the `structural` and `api` paths. |
 | `erasure` | Hard erasure of one alternative's data, with an `erasure_marker` trace, in one transaction. |
@@ -542,6 +545,18 @@ commit records its commit range), and a declared class, parameter or
 value list closed by any other commit is *removed locally*, which blocks
 a changed apply until `recreate_removed`. A local close of vocabulary
 also withdraws `template_content_hash`, so the same template replans.
+
+**Relevance rules** (`relevance.rs`) are checked once per save, after
+the purges and before the metadata channel, by `relevance::check(conn,
+c)`, which every saving path calls (`api::commit`, `ensure_entity`, the
+template apply and each of its migration steps). Like a deferred foreign
+key, the check is order-independent: it reads what commit `c` touched
+from the rows (entities created or closed at `c`, rules changed at `c`),
+not from per-call bookkeeping, and runs one anti-join per affected rule.
+A file without rules pays one probe statement. A save that leaves an
+entity without support fails with `DbError::RelevanceViolation` and
+rolls back; the save-level `delete_dependents` option widens the save's
+deletes to those entities instead.
 
 What cascades is decided by one question: does the delete punch a hole
 in a live N-dimensional container? The cascade follows those edges and

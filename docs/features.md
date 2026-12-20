@@ -15,22 +15,29 @@ that are tuples of entities from other classes. This is how relationships
 such as "unit feeds node" are modelled.
 
 Entities can also be grouped, and each entity can be switched on or off
-per alternative (activation). Groups are the entities of **group
-classes**, 0-D classes whose `role` is `group` (a class's role is
-`plain`, `group`, `requires`, `excludes`, `membership` or
-`membership_param`); a group's members are the entities of a membership
-class, an N-D class whose first dimension is the group class.
-Activation is resolved per scenario in SQL. An entity without an
-activation row in the scenario follows its class's `active_by_default`;
-an N-D entity is off when any of its elements is off, so switching off a
-group switches off its member entities, not the members themselves. Links
-(entities of `requires` and `excludes` classes) say that one entity
-requires another (switching the required one off switches the requiring
-one off) or excludes it (an audit reports scenarios where both are on);
-a link applies per its own activation rows, so scenarios choose which
-links hold.
+per alternative (activation). A class has a `role`: `plain`, `group`,
+`requires`, `excludes`, `membership` or `membership_param`. Groups are
+the entities of **group classes** (0-D, role `group`), with parameters
+of their own; a group's members are the entities of a **membership
+class**, an N-D class whose first dimension is the group class, so a
+member can be a single entity, a tuple (a flow `(unit, node)`) or
+another group. Activation is resolved per scenario in SQL. An entity
+without an activation row in the scenario follows its class's
+`active_by_default`; an N-D entity is off when any of its elements is
+off, so switching off a group switches off its member links, not the
+members themselves. Links (entities of `requires` and `excludes`
+classes) say that one entity requires another (switching the required
+one off switches the requiring one off) or excludes it (an audit reports
+scenarios where both are on); a link applies per its own activation
+rows, so scenarios choose which links hold.
 The table macros `scenario_contents(scenario)` and `scenario_diff(a, b)`
 show the result.
+
+**Relevance rules** state that an N-D entity needs a matching entity of
+another class: a flow-group member `(fg, u, n)` only where `(u, n)` is an
+input or output arc. They are checked once at the end of every save, so
+a save that would leave an entity without support (creating it alone,
+or deleting its support alone) is refused, with the entities listed.
 
 **Why:** a single, generic structure covers model topology without a
 table per object type, and the same structure works for any model.
@@ -423,14 +430,17 @@ that is **Planned**.
 
 ## Completeness and audit views
 
-Validation in nodal-db is reported, not enforced by blocking writes. The
-schema includes views that report problems as rows:
+Validation in nodal-db is reported, not enforced by blocking writes
+(the exceptions are structural: entity shapes, class roles and the
+relevance rules a model declares). The schema includes views that report
+problems as rows:
 
 - Completeness: `audit_missing_required_value`, `audit_required_class_empty`,
   `audit_scenario_empty`.
 - Integrity: `audit_dangling_ref`, `audit_type_conformance`,
   `audit_value_list_membership`, `audit_axis_integrity`,
-  `audit_requires_cycle` and others.
+  `audit_requires_cycle`, `audit_group_cycle`,
+  `audit_relevance_violation` and others.
 - History and maintenance: `audit_history_tiling`, `audit_erasure`, and
   `audit_health`, a one-glance summary of live versus dead rows and file
   size.
@@ -476,8 +486,9 @@ complete write path that still goes through the one canonicalizer.
 ## Templates
 
 A **template** is a YAML or JSON document that declares a model's
-vocabulary: classes and their dimensions, parameter definitions with
-types, defaults and units, value lists and parameter groups. The CLI can
+vocabulary: classes and their dimensions, roles and relevance rules,
+parameter definitions with types, defaults and units, value lists and
+parameter groups, and seed entities. The CLI can
 load a template into a new database (`init --template` or
 `template load`), show what reconciling a database to a newer template
 version would do (`template plan`), apply it (`template apply`), and
@@ -507,7 +518,8 @@ in 0.1.0 it is not published as a package, run it from a checkout)
 imports a Spine Toolbox database (read through `spinedb_api`) into a new
 nodal-db database. It writes through the Python skin, declares parameter
 types from the shapes of the values actually found, and reports
-everything it could not import instead of dropping it silently.
+everything it could not import instead of dropping it silently. Spine
+entity groups become member links of a membership class `X__X`.
 Tool-specific details, such as the template name and how to name index
 dimensions, are supplied by a small `Profile` subclass.
 

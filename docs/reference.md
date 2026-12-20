@@ -101,6 +101,7 @@ NodalDbError
 │   ├── UndeclaredValueType a batch matches none of the declared value types
 │   ├── ValueMetadataUnstated  a changed value with metadata links needs a statement
 │   ├── ReadSurfaceStale    a read needs a view the file's older read surface lacks
+│   ├── RelevanceViolation  a save would leave entities without relevance support (violations)
 │   ├── TemplateStampedRename  a class/parameter rename on a template-stamped file
 │   └── TemplateStampedPurge   a vocabulary purge on a template-stamped file
 ├── VersionTooOld           the bundled DuckDB is older than the verified line
@@ -145,7 +146,9 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 | `rename_scenario` | `current`, `new_name`, `description`? |
 | `set_scenario_alternatives` | `scenario`, `alternatives` (ranked list) |
 | `set_entity_activation` | `class`, `entity`, `alternative`, `active` (`True`/`False`; `None` clears) |
-| `create_class` | `name`, `dims` (class names), `description`? |
+| `create_class` | `name`, `dims` (class names), `description`?, `role`? |
+| `set_class_role` | `class`, `role`, `allow_role_mismatch`? |
+| `set_relevance_rule` | `class`, `positions` (1-based), `within` (`[{"class", "positions"}, …]`; empty or absent drops the rule) |
 | `rename_class` | `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_parameter` | `class`, `name`, `types`? (list of type dicts, as `ensure_parameter`), `value_list`?, `description`? |
 | `rename_parameter` | `class`, `current`, `new_name`, `description`?, `allow_on_template`? |
@@ -241,7 +244,7 @@ the call's list for that channel:
 | metadata | `item_index`, `kind`, `id`, `effect`, `links_closed`, `blockers` |
 
 Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
-`activation`, `entity`, `class`, `parameter`. Metadata
+`activation`, `entity`, `class`, `parameter`, `relevance_rule`. Metadata
 `kind`: `source`, `license`, `source_licenses`, `pair`, `role`,
 `property`, `link`, `value_link`, `value_metadata`.
 

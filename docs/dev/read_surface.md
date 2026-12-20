@@ -101,11 +101,13 @@ other names, for example a prefix of your tool's.
 | One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row, nor has an entity inactive in the scenario (`include_inactive := TRUE` keeps those; see [Activation](#activation)). |
 | One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. It lists inactive entities too: join `entity_activation_resolved` on (`scenario_id`, `entity_id`). |
 | Which entities are active in a scenario, and why | `entity_activation_in(scenario)` | It computes that one scenario; `entity_activation_resolved` (every scenario, same columns) costs that much only when filtered by a constant `scenario_id`. |
-| One scenario's entities with their activation, membership links included | `scenario_contents(scenario)` (by name) | It computes that one scenario. A group's members are entities of an N-D class whose dimension 1 is the group class. |
+| One scenario's entities with their activation, membership links included | `scenario_contents(scenario)` (by name) | It computes that one scenario. A group's members are entities of a membership class (dimension 1 the group class): see [Groups and membership classes](../usage.md#groups-and-membership-classes). |
+| A group's members | `group_member` (`link_id`, `group_entity_id`, `member_ids`, `member_names`) | It reads every membership class; join `link_id` to `entity_activation_in(scenario)` for whether a membership holds in a scenario. |
+| A class's relevance rules | `class_relevance` (one row per source) | Group by `class_id`, `positions`; see [Relevance rules](../usage.md#relevance-rules). |
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
-| Which classes hold groups (empty groups included) | `entity_class_current WHERE role = 'group'` | See [Class roles](../usage.md#class-roles). |
+| Which classes hold groups (empty groups included), and their members | `entity_class_current WHERE role = 'group'`; the membership classes `WHERE role IN ('membership', 'membership_param')` | See [Class roles](../usage.md#class-roles). |
 | Past state | `<table>_asof(c)`, `value_array_asof_for(c, …)` | They fail loudly instead of answering when an erasure removed content of that commit. |
 | Every position of every axis | `axis_position` | For audits and exports only: it expands every axis of the file, so never join it in a read path. |
 
@@ -211,6 +213,12 @@ and the reason, `active_source`:
 A **link** (an entity of a class with role `requires` or `excludes`) is
 only ever `own` or `default`: its activation says whether the link applies
 in the scenario, and neither propagation nor the element rule changes it.
+A **member link** (an entity of a class with role `membership` or
+`membership_param`, dimension 1 the group) is an ordinary N-D entity:
+`own`, `default` or `element` (its group or a member is inactive). A
+group's deactivation reaches its member links by the element rule and
+never the members; `audit_group_cycle` (structural) lists groups that are
+members of themselves through member links.
 
 Activation rows of alternatives outside the scenario play no part.
 
@@ -242,10 +250,11 @@ Activation rows of alternatives outside the scenario play no part.
 - Defaults are not applied to an inactive entity: it has no values in the
   scenario.
 
-This matches spinedb_api's scenario filter, with two differences that are
-nodal-db concepts: a group's explicit deactivation switches off its
-members (Spine leaves members active), and requires links propagate (links
-themselves exempt from the element rule).
+This matches spinedb_api's scenario filter, group members included (a
+member link is an N-D entity: off with its group or a member, while the
+members stay as they are), with one difference that is a nodal-db
+concept: requires links propagate (links themselves exempt from the
+element rule).
 
 ## The commit log
 

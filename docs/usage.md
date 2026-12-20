@@ -623,7 +623,7 @@ Every class has a **role**, the `role` column of `entity_class_current`:
 | `group` | 0-D | its entities are groups: dimension 1 of the membership classes |
 | `requires` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a requires b" |
 | `excludes` | 2-D | its entities are [links](#links-requires-and-excludes): (a, b) reads "a excludes b" |
-| `membership` | 2 or more dimensions, a `group` class at dimension 1 | its entities are group members: (g, m2, …) says (m2, …) is a member of g; no parameter definitions |
+| `membership` | 2 or more dimensions, a `group` class at dimension 1 | its entities are [group members](#groups-and-membership-classes): (g, m2, …) says (m2, …) is a member of g; no parameter definitions |
 | `membership_param` | as `membership` | group members that carry parameters |
 
 Set the role when the class is created, or change it later:
@@ -633,6 +633,8 @@ Set the role when the class is created, or change it later:
     ```python
     db.commit_structural([
         {"op": "create_class", "name": "region", "role": "group"},
+        {"op": "create_class", "name": "region__node",
+         "dims": ["region", "node"], "role": "membership"},
         {"op": "create_entity", "class": "region", "name": "north"},
     ], user="alice")
     db.set_class_role("unit_needs_node", "requires", user="alice")
@@ -649,72 +651,162 @@ Set the role when the class is created, or change it later:
 
     `nodal-db class set-role model.duckdb region group`
 
-The items of one save apply in order, so a class created as a group (or
-given the role by an earlier `set_class_role` item) can get members in the
-same save. The role is a versioned column of the class row: it follows
-renames and goes with the class when it is deleted. A class's role is
-checked against its shape whenever it is set: `group` needs a 0-D class,
-`requires` and `excludes` a 2-D one, `membership` and `membership_param`
-2 or more dimensions with a class of role `group` at dimension 1 (not a
-class set). A `membership` class has no parameter definitions (entering
-the role with definitions is refused; `membership_param` has them), and a
-class leaves `group` only while no membership class has it at dimension 1
-(no override: change their role first, earlier in the same save). A
-template declares a class's role with `role:` (see below).
+The role is a versioned column of the class row: it follows renames and
+goes with the class when it is deleted. The items of one save apply in
+order, so a class created as a group (or given the role by an earlier
+`set_class_role` item) can be dimension 1 of a membership class created
+later in the same save.
 
-#### Groups and group classes
+**Shape.** A role is checked against the class's shape whenever it is
+set (a create, `set_class_role`, a template apply):
 
-A group is an entity with members. Its members are entities of an N-D
-class whose dimension 1 is the group's class (a `group__node` entity
-(g, n) says n is a member of g). They resolve by the ordinary element
-rule: switching a group off switches its member links off, never the
-members themselves (see [Activation](dev/read_surface.md#activation)).
+- `group`: a 0-D class.
+- `requires`, `excludes`: exactly 2 dimensions.
+- `membership`, `membership_param`: 2 or more dimensions, and dimension 1
+  a class (not a class set) whose current role is `group` (else:
+  `class "region__node": dimension 1 (region) has role plain; role
+  membership needs a group class at dimension 1 (set region's role to
+  group first, earlier in the save)`). Dimensions 2 and up are free: classes or class
+  sets, group classes included (nested groups).
+- `membership`: no parameter definitions. Every path that would create
+  one on such a class refuses it: `create_parameter`, `ensure_parameter`,
+  a template's `parameters:` or `move_parameter` step, and a value write
+  or `nodal-db import` segment that would auto-create the definition
+  (`class "region__node" has role membership: it cannot have parameter
+  definitions (set its role to membership_param first)`).
 
-Groups live in **group classes**: 0-D classes with role `group`, named for
-their purpose (`region`, `zone`, `portfolio`, or a generic `group`). A
-client offers membership editing on the entities of these classes, and
-shows each of them as a group, also an empty one.
+**Changing a role.**
 
-Rules:
-
-- A membership write that adds a row (a new row, or a change of
-  `included`) with a group of a class whose role is not `group` is refused,
-  so a `node` cannot become a group by a scripting slip. The write can set
-  `allow_role_mismatch` (Python dict key, Rust field) to allow it; such
-  rows are reported by the advisory view `audit_membership_non_group_class`.
-- Closing a membership row (`included: None`) is always allowed.
-- Changing the role of a class that still has membership (current rows
-  with a group of the class) away from `group` is refused unless the call
-  sets `allow_role_mismatch` (CLI `--allow-role-mismatch`); the
-  membership then stays, and the audit reports it. Close it first (or
-  `purge` scope `memberships`) to change the role cleanly.
-- **The role is the switch.** The resolution views
-  (`membership_resolved`, `membership_flat`, `membership_base_flat`,
-  `scenario_contents`, `scenario_diff`, and the propagation of a group's
-  deactivation) read only membership whose group is of a class with role
-  `group`. Rows with any other group (written with the flag, or left by a
-  role change with it) are kept and reported, but they have no effect
-  until the class is a group class again.
-- **Templates own the roles of the classes they declare**, as they own
-  `active_by_default`: a template declares `role: group` (or `requires`,
-  `excludes`), and a class it declares without `role:` is `plain`. A
-  changed template's apply sets the role of every class it declares to the
-  declared one, so a role you set by hand on a template class is undone
-  unless the template declares it too. An apply that would move a class
-  with membership away from `group` is refused (the plan lists it as
-  blocked): declare `role: group`, or close the membership first; the same
-  holds for moving a class with entities away from `requires` or
-  `excludes`. A
-  template's seed memberships must use groups of classes it declares
-  `role: group`. Classes the template does not declare are never touched.
+| From → to | Rule |
+|---|---|
+| `membership` → `membership_param` | always |
+| `membership_param` → `membership` | only with no parameter definitions |
+| any → `membership` / `membership_param` | the shape rule above; the class may have entities (they are ordinary N-D entities) |
+| `membership` / `membership_param` → `plain` | always: the entities stay as plain N-D entities |
+| `group` → any other role | only while no current membership class has the class at dimension 1 (`class "region" is dimension 1 of membership class(es) "region__node"; set their role to plain first`). No override: change those classes' roles first, earlier in the same save |
+| `requires` / `excludes` → any other role | only without entities, unless the call sets `allow_role_mismatch` (the links stay as entities of the new role) |
 
 **`allow_role_mismatch`** is the one override for data that does not
-match its class's role, and it covers one case: a link class that leaves
-its role (`requires` or `excludes`, also for the other one) while it has
-entities. Leaving `group` under a membership class has no override. It is
-a field of `SetClassRole` (Python dict key), a keyword of
-`set_class_role`, and `--allow-role-mismatch` on `nodal-db class set-role`.
-Templates have no override.
+match its class's role, and it covers that last case only: a link class
+that leaves its role (`requires` or `excludes`, also for the other one)
+while it has entities. It is a field of `SetClassRole` (Python dict key),
+a keyword of `set_class_role`, and `--allow-role-mismatch` on
+`nodal-db class set-role`. Templates have no override.
+
+**Templates own the roles of the classes they declare**, as they own
+`active_by_default`: a template declares `role: group` (or any other
+role), and a class it declares without `role:` is `plain`. A changed
+template's apply sets the role of every class it declares to the
+declared one, so a role you set by hand on a template class is undone
+unless the template declares it too. Classes the template does not
+declare are never touched. A template declares a membership class's
+dimension 1 as a class it declares `role: group`; the apply orders its
+role changes (a class enters `group` before a class over it enters a
+membership role, and leaves a membership role before its group class
+leaves `group`), and the plan lists a role change the rules above refuse
+as blocked: a class with entities leaving `requires` or `excludes`, a
+class with parameter definitions entering `membership`, a class leaving
+`group` under a membership class the template does not declare.
+
+#### Groups and membership classes
+
+A **group** is an entity of a **group class**, a 0-D class with role
+`group` named for its purpose (`region`, `zone`, `portfolio`, or a
+generic `group`). A group has its own parameters, like any entity, and a
+client shows every entity of a group class as a group, also an empty
+one.
+
+Its **members** are the entities of a **membership class**: a class with
+role `membership` or `membership_param`, 2 or more dimensions, and the
+group class at dimension 1. An entity (g, m2, …, mn) of such a class (a
+**member link**) says that the tuple (m2, …, mn) is a member of g:
+
+- `region__node` over `[region, node]`: the link (north, n1) makes node
+  n1 a member of region north;
+- `flowGroup__unit__node` over `[flowGroup, unit, node]`: the link
+  (fg, u1, n1) makes the flow (u1, n1) a member of flow group fg (a tuple
+  member);
+- `region__region` over `[region, region]`: a region that is a member of
+  another (nested groups).
+
+A group class can have several membership classes (`region__node`,
+`region__unit`). Use `membership` when the members carry no data: such a
+class has no parameter definitions, and an editor shows it only in the
+group's member pane. Use `membership_param` when they do (a share, a
+weight): its links have parameters like any N-D entity.
+
+Members are ordinary N-D entities, so everything about N-D entities
+applies (see [N-D entities](#n-d-entities-elements-names-and-duplicates)):
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        # add a member: create the link (derived name "north__n1")
+        {"op": "create_entity", "class": "region__node",
+         "elements": ["north", "n1"]},
+        # leave it out in one alternative
+        {"op": "set_entity_activation", "class": "region__node",
+         "entity": "north__n1", "alternative": "no_n1", "active": False},
+    ], user="alice")
+    # remove a member: delete the link
+    db.commit(object_deletes=[{"kind": "entity", "class": "region__node",
+                               "elements": ["north", "n1"], "cascade": True}],
+              user="alice")
+    ```
+
+=== "Rust"
+
+    `StructuralChange::CreateEntity { class: "region__node", name: None,
+    elements: vec!["north", "n1"] }` (strings), `SetEntityActivation` on
+    the link, and an object delete of the link entity.
+
+A template seeds members as entities of the membership class
+(`seed: entities: [{class: region__node, elements: [north, n1]}]`).
+
+**Activation: the element rule, no propagation.** A member link is
+active in a scenario by the ordinary rule for N-D entities: it is
+inactive when its group or any member element is inactive (whatever its
+own row says), and otherwise follows its own activation row, else its
+class's `active_by_default`. Switching a group off switches its member
+links off, **never the members themselves**: the nodes of a region that
+is off stay as they are. This is spinedb_api's scenario filter, and what
+a group means when it scopes a constraint (the group's constraint goes,
+its members stay). Read a link's state from `entity_activation_resolved`
+/ `entity_activation_in` (`active_source = 'element'` when its group or
+a member is off); `scenario_contents` lists member links as entities of
+their class.
+
+**"Group off, members off", when wanted.** A tool that wants a group's
+deactivation to switch its members off declares it with
+[requires links](#links-requires-and-excludes): a `requires` class over
+`[node, region]` with a link (n1, north) for each member that should
+follow the group. Switching north off then switches n1 off (`'propagated'`),
+unless n1 has its own row. Only those links propagate; membership links
+never do.
+
+**Nested groups and cycles.** A membership class whose member dimension
+is a group class nests groups. Nothing flattens or propagates through
+nesting: a member of a member is not a member, and an inactive outer
+group switches off only its own member links. The advisory view
+`audit_group_cycle (entity_id)` lists the groups that are, through
+member links whose members are groups, members of themselves; nothing
+loops on them.
+
+**Reads.** `group_member (class_id, link_id, group_entity_id,
+member_ids, member_names)` lists every current member link: its class,
+the link entity, the group and the member tuple in position order. It
+has no activation: join `link_id` to `entity_activation_resolved` (or
+`entity_activation_in`) for whether the membership holds in a scenario.
+`entity_class_current WHERE role = 'group'` lists the group classes,
+`role IN ('membership', 'membership_param')` the membership classes.
+
+**Deleting.** As for any N-D element: an object delete of a group, or
+of a member element, with `cascade` closes the member links that use it
+(without `cascade`, they block it), and a delete of a group class does
+the same with the membership classes over it. A purge of `entities`
+reaches the member links of a purged entity as N-D entities of another
+class (see [Purge](#purge)).
 
 #### Links: requires and excludes
 
@@ -726,9 +818,10 @@ A **link** is an entity of a 2-D class whose role is `requires` or
   deactivation propagated to b) also switches a off, unless a has its own
   row (own row wins). `entity_activation_resolved` reports a as
   `active_source = 'propagated'`. The deactivation goes from b to a only,
-  never the other way. Requires links and group membership form one
-  graph: a group's deactivation reaches its members, a requires link
-  carries it on to whatever requires them, and so on.
+  never the other way, and it continues along chains: an entity that
+  requires a goes off with a. Only requires links propagate; group
+  membership does not (see
+  [Groups and membership classes](#groups-and-membership-classes)).
 
     !!! warning "Only an explicit switch-off propagates"
         `requires` carries a deactivation that someone made: b's own
@@ -761,10 +854,9 @@ its class's `active_by_default`, and by nothing else:
   is inactive, so its parameters stay in `resolved_value_rows` (they are
   left out only when the link itself is switched off). An entity that has
   a link as an element looks at the link's activation, not at a and b.
-- Links are never switched off by propagation: a group that contains
-  links does not switch them off, nor does a requires link whose a is a
-  link. To switch a set of links together, give them rows in one
-  alternative.
+- Links are never switched off by propagation: a requires link whose a
+  is a link does not switch that link off. To switch a set of links
+  together, give them rows in one alternative.
 
 Read the links with the views `requires_edge (link_id, entity_id,
 required_id)` and `excludes_edge (link_id, entity_id, excluded_id)` (every
@@ -813,10 +905,9 @@ db.commit_structural([
 `plant` or as three units `u1`, `u2`, `u3`. An excludes class
 `unit_excludes_plant` holds the links (`u1`, `plant`), (`u2`, `plant`),
 (`u3`, `plant`). Scenarios choose the representation by activation: one
-alternative switches `plant` off, another switches the three units off
-(or their group, a group class `plant_units` whose deactivation reaches
-its members). `audit_excludes_violation` reports a scenario where both
-representations are left on.
+alternative switches `plant` off, another switches the three units off.
+`audit_excludes_violation` reports a scenario where both representations
+are left on.
 
 **Network reduction.** An aggregate node `A` stands for nodes `N1` and
 `N2`. The links (`A`, `N1`) and (`A`, `N2`) of an excludes class
@@ -831,6 +922,149 @@ while `N1` and `N2` are switched off.
 (`storage__node`, role `requires`): switching the node off switches the
 storage off. Investment option `X` excludes option `Y` (`option__option`,
 role `excludes`): the audit flags scenarios that keep both.
+
+#### Relevance rules
+
+A **relevance rule** says that an N-D entity makes sense only where some
+other entity exists. A flow-group member `flowGroup__unit__node (fg, u,
+n)` is meaningful only if the flow `(u, n)` exists: an input or output
+arc, `unit__inputNode (u, n)` or `unit__outputNode (u, n)`. nodal-db
+checks such rules on every save.
+
+A rule on class K has:
+
+- **`positions`** P: one or more distinct dimension positions of K
+  (1-based), here `[2, 3]` (unit, node);
+- **`within`**: one or more **sources**, each a class C (other than K)
+  and as many distinct positions Q of C, here `unit__inputNode [1, 2]`
+  and `unit__outputNode [1, 2]`.
+
+An entity e of K **holds** the rule when, for some source, a current
+entity f of C has the elements at Q equal to e's elements at P, position
+by position. The sources of a rule are alternatives (OR); several rules
+on one class must all hold (AND). A rule is identified by its class and
+its positions (in ascending order: `[3, 2]` within `C [2, 1]` is the
+rule `[2, 3]` within `C [1, 2]`), so setting a rule on the same
+positions replaces it. Rules are structural: they look at the current
+entities, not at scenarios or activation. K can be any class with
+dimensions, of any role.
+
+=== "Python"
+
+    ```python
+    db.set_relevance_rule(
+        "flowGroup__unit__node", [2, 3],
+        [{"class": "unit__inputNode", "positions": [1, 2]},
+         {"class": "unit__outputNode", "positions": [1, 2]}],
+        user="alice")
+    # or as a structural item of a save:
+    #   {"op": "set_relevance_rule", "class": ..., "positions": [2, 3],
+    #    "within": [...]}
+    # an empty `within` drops the rule
+    ```
+
+=== "Rust"
+
+    `StructuralChange::SetRelevanceRule { class, positions, within:
+    vec![RelevanceSource { class, positions }, …] }`, or the own-commit
+    verb `verbs::set_relevance_rule(db_path, class, &positions, &within,
+    user)`.
+
+=== "CLI"
+
+    ```bash
+    nodal-db class set-relevance model.duckdb flowGroup__unit__node \
+        --positions 2,3 \
+        --within unit__inputNode:1,2 --within unit__outputNode:1,2
+    ```
+
+    Without `--within`, the rule on those positions is dropped.
+
+=== "Template"
+
+    ```yaml
+      - name: flowGroup__unit__node
+        dimensions: [flowGroup, unit, node]
+        role: membership
+        relevance:
+          - positions: [2, 3]
+            within:
+              - {class: unit__inputNode,  positions: [1, 2]}
+              - {class: unit__outputNode, positions: [1, 2]}
+    ```
+
+**Static checks.** Setting a rule is refused unless the classes exist;
+the positions are in range and distinct, with as many on each source as
+on K; no source is K itself or listed twice; and each position pair can
+ever match: the two dimensions are the same class, a class and a class
+set containing it, or two class sets with a common member (`relevance
+rule on flowGroup__unit__node (2, 3): position 2 (unit) can never equal
+connection__node__node position 1 (connection)`).
+
+**Checked once, at the end of the save.** The data check runs after
+every channel of the save (structural changes, writes, object deletes,
+purges), as a deferred foreign key would, so the order of the items does
+not matter. It runs on every save: `commit` and its wrappers, object
+deletes, purges, `ensure_entity`, a template apply (with its migration
+steps), and the Spine importer's save. It looks only at what the save
+touched: the entities of K it created, the entities of K whose support
+it closed, and every entity of K when it changed the rule. A file
+without rules pays one statement per save.
+
+- Creating an entity of K without support is refused. Its support may be
+  created in the same save, before or after it.
+- Deleting (or purging) a supporting entity is refused while an entity
+  of K depends only on it (RESTRICT, the default). Delete the dependents
+  in the same save; deleting an element of both (unit `u1`, which closes
+  the arc `u1__n1` and the member `fg__u1__n1` by the N-D cascade) passes.
+  The save-level option `delete_dependents` widens the save's deletes to
+  the entities left without relevance support (it applies to the whole
+  save); the report lists them in `deleted_dependents`.
+- Setting a rule over entities that do not hold it is refused; there is
+  no override. Delete or support them first, or in the same save
+  (deletes run before the check).
+
+A refused save writes nothing and raises `RelevanceViolation`
+(`DbError::RelevanceViolation { violations }` in Rust; in Python
+`nodal_db.RelevanceViolation`, a subclass of `ApiError`; the CLI exits
+with code 1). The message lists the first 20 entities and why each was
+checked:
+
+```text
+relevance rule refused the save: 2 entit(y/ies) without support
+  flowGroup__unit__node "fg__u9__n1" (created): (unit, node) = (u9, n1) is not (1, 2) of any unit__inputNode or unit__outputNode
+  flowGroup__unit__node "fg__u1__n1": its support unit__inputNode "u1__n1" was deleted; delete "fg__u1__n1" in the same save, or keep a supporting entity
+```
+
+The Python exception's `violations` is a list of dicts with `class`,
+`entity`, `positions`, `elements` (the unsupported elements, by name),
+`within` (the sources as `(class, positions)`), `cause` (`"created"`,
+`"support_closed"` or `"rule_changed"`) and, for a closed support,
+`support_class` and `support_entity`.
+
+**Templates own the rules of the classes they declare**, as they own
+roles: the apply sets each declared class's rules to exactly the
+declared ones (a rule added by hand to a declared class is dropped), and
+leaves undeclared classes alone. The sources must be classes the
+template declares. The rules are part of the template's content hash,
+`template export` writes them, and the plan lists as blocked a rule or a
+seed the data would violate (`class "flowGroup__unit__node": relevance
+rule (2, 3) within unit__inputNode (1, 2) | unit__outputNode (1, 2): 3
+entit(y/ies) have no support (e.g. "fg__u9__n1": (u9, n1)); delete them
+or create their support first (a migration step or the API)`).
+
+**Reads, renames and deletes.** `class_relevance (class_id, class,
+positions, target_class_id, target_class, target_positions)` lists one
+row per source of every current rule (group the rows by `class_id` and
+`positions` for the rules); `relevance_rule_current` and
+`relevance_rule_asof(c)` are the table's mirrors. The advisory
+`audit_relevance_violation (class_id, entity_id, positions,
+element_ids)` lists the current entities that break a rule, for data
+written outside the writer (plain SQL). Rules refer to classes by id, so
+class and entity renames keep them. A class delete or purge closes the
+rules of the class and the sources that name it; the delete and purge
+counts list `relevance_rule`, and a delete without `cascade` names the
+rules as blockers.
 
 ### Renaming objects and editing descriptions
 
@@ -940,9 +1174,9 @@ db.commit_structural([
 ], user="alice")
 ```
 
-The entity keeps its id, so its values, activations, memberships,
-location, metadata links and the N-D entities that use it as an element
-all follow the rename; `entity_asof(commit)` shows the old name at
+The entity keeps its id, so its values, activations, location,
+metadata links and the N-D entities that use it as an element (its
+member links, for a group) all follow the rename; `entity_asof(commit)` shows the old name at
 earlier commits. In addition:
 
 - **Uniqueness.** Entity names are unique within their class, compared
@@ -955,7 +1189,7 @@ earlier commits. In addition:
   the class belongs to (rename in two commits).
 - **The old name in the same call.** A segment, a value delete, an
   object delete (by name or by element tuple), an activation, a
-  membership, a `CreateEntity` element or a metadata item that uses the
+  `CreateEntity` element or a metadata item that uses the
   old name is refused, naming the new one. Without this a 0-D segment
   label spelled with the old name would create a new, empty entity.
   `CreateEntity` of the old name creates a new entity (a new id); after
@@ -1023,14 +1257,20 @@ stored string.
   they are and every other operation on them works, but a new create of
   such a tuple is refused (listing all holders), and template export
   refuses until they are resolved.
+- **Member links and rules.** A group's
+  [member links](#groups-and-membership-classes) are N-D entities under
+  these rules: create one without a name to get the derived name
+  (`north__n1`), and read its group and members from `group_member` or
+  `entity_byname`, never from the name. A create is also checked against
+  the class's [relevance rules](#relevance-rules) at the end of the save.
 - **Templates and renamed seeds.** A template apply does not recognize
   renames. It creates what the template declares where it can and skips
   what it cannot, with a note in the plan and apply report: a 0-D seed
   that was renamed away is created again, empty, under its declared
   name; an N-D seed whose name is taken by an entity over other elements,
   or whose elements an entity already holds under another name, is
-  skipped, and so are the seeds and seed memberships that depend on a
-  skipped seed. An apply with skips is not stamped converged
+  skipped, and so are the seeds that depend on a skipped seed (an N-D
+  seed over it, a member link of a skipped group). An apply with skips is not stamped converged
   (`template_content_hash` is withheld), so every later apply of the same
   template reports the skips again until they are resolved (by renaming
   back, deleting the clashing entity, or a template that drops the seed).
@@ -1080,11 +1320,11 @@ scope and anything it no longer states must go.
 | Scope | Closes |
 |---|---|
 | `values` (`class`, `parameter` (needs `class`), `alternative`) | values of every tier and their value metadata |
-| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, units, metadata, annotations, and the N-D entities that use them as elements |
+| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, units, metadata, annotations, and the N-D entities that use them as elements (member links included) |
 | `activations` (`class`, `alternative`) | activation rows |
 | `alternatives` (`except`) | every alternative but those listed, with their values, activations and scenario rankings |
 | `scenarios` | every scenario and its ranking |
-| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, class-set membership, annotations, and the classes that use them as a dimension |
+| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, class-set membership, annotations, relevance rules (theirs, and the sources that name them), and the classes that use them as a dimension |
 | `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata and annotations |
 | `value_lists` (`except`) | every list but those listed, with its members and annotations |
 
@@ -1101,8 +1341,8 @@ writes nothing make no commit.
 
 **True replace.** A purge closes everything in its scope *except
 exactly what the same call writes*, at each scope's own level: the value
-keys it writes (unchanged ones included), the activations, memberships
-and scenario rankings it sets, and the objects it names or creates.
+keys it writes (unchanged ones included), the activations and scenario
+rankings it sets, and the objects it names or creates.
 Sparing goes upward: a spared value keeps its entity, parameter and
 alternative; a spared entity keeps its class and its elements; a spared
 parameter keeps its class and the value list it binds. A spared object
@@ -1110,7 +1350,7 @@ keeps only its own row and identity (an N-D entity's elements, a
 parameter's types and defaults, a list's members); everything else under
 it closes unless the call states it too. So `entities` plus a
 re-import keeps the re-imported entities and closes their unstated
-values, activations and memberships. A re-import cannot move an N-D
+values and activations. A re-import cannot move an N-D
 entity's element tuple to a new name: the old holder is still live when
 the create runs, so the create is refused (see [N-D entities: elements, names and
 duplicates](#n-d-entities-elements-names-and-duplicates)); use `RenameEntity`. Three limits:
@@ -1137,7 +1377,8 @@ that no request of the call has in scope is refused, with nothing
 written, and the error lists them per kind and class. The refusal comes
 only after the call's writes have run (and been rolled back), so preview
 first. The objects it lists are N-D entities of
-other classes that use a purged entity as an element, classes that keep
+other classes that use a purged entity as an element (a group's or a
+member's member links among them), classes that keep
 a purged class as a dimension (also through a class set), and, for
 `value_lists`, the parameters outside every scope that still bind a
 purged list. Add those objects to the call's scopes, or set
@@ -1147,6 +1388,11 @@ its values stay as they are, and as-of reads before the purge still show
 the binding. Only the value-list audit stops checking it, and an audit
 rule whose selector lost its list is dropped. A later re-import does not
 re-bind the definition.
+
+**Relevance rules.** The [relevance check](#relevance-rules) runs after
+the purges: a purge that closes the support of an entity it does not
+close is refused (`RelevanceViolation`), as an object delete is. Purge
+the dependents too, or use the save-level `delete_dependents` option.
 
 **Template-stamped databases.** On a database a template stamped, a
 `classes`, `parameters` or `value_lists` request that would close
@@ -1880,7 +2126,7 @@ out"). A tool that lists a map's indexes as a set may notice the
 difference; the values it reads are the same.
 
 **Entity groups.** Spine's `entity_group` rows of a 0-D class X become
-[group members](#groups-and-group-classes): the class X gets the role
+[group members](#groups-and-membership-classes): the class X gets the role
 `group`, and a new class `X__X` (dimensions `[X, X]`, role `membership`,
 description "Spine entity_group of X") gets one entity (group, member)
 per row, under the derived name (`g__m`), in the structural commit. Spine

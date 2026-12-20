@@ -182,6 +182,22 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    RelevanceViolation,
+    ApiError,
+    "A save would leave entities without relevance support \
+     (DbError::RelevanceViolation): an entity of a class with a relevance \
+     rule (`class_relevance`) whose elements at the rule's positions are \
+     not the elements at the source positions of any current entity of the \
+     rule's sources, checked once at the end of the save. Nothing was \
+     written. Attribute `violations`: a list of dicts with `class`, \
+     `entity`, `positions`, `elements` (the unsupported sub-tuple, by \
+     name), `within` (list of (class, positions)), `cause` (\"created\", \
+     \"support_closed\" or \"rule_changed\") and, for support_closed, \
+     `support_class` and `support_entity`. Delete the dependents in the \
+     same save, or create their support. A subclass of ApiError."
+);
+create_exception!(
+    nodal_db,
     ValueMetadataUnstated,
     ApiError,
     "A save gave a new version to values that carry metadata links without \
@@ -626,7 +642,9 @@ impl Database {
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
-    ///   `allow_role_mismatch`?). `create_class` takes `role`? (`"plain"`,
+    ///   `allow_role_mismatch`?), `set_relevance_rule` (`class`,
+    ///   `positions`, `within`: list of `{"class", "positions"}`; an empty
+    ///   `within` drops the rule). `create_class` takes `role`? (`"plain"`,
     ///   `"group"`, `"requires"`, `"excludes"`, `"membership"`,
     ///   `"membership_param"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
@@ -1228,6 +1246,32 @@ impl Database {
         .and_then(|v| with_notices(py, v))
     }
 
+    /// Set the relevance rule of `class_name` on `positions` (1-based
+    /// dimension positions) to exactly `within`: a list of
+    /// `{"class": ..., "positions": [...]}` sources (or `(class, positions)`
+    /// pairs), OR'ed; an empty `within` drops the rule. An entity of the
+    /// class is valid iff its elements at `positions` are the elements at
+    /// a source's positions in some current entity of that source's
+    /// class; several rules of one class must all hold. The rule is
+    /// checked statically (`ApiError`), and the data at the end of the save
+    /// (`RelevanceViolation`, nothing written). Read the rules from
+    /// `class_relevance`. Idempotent (no commit when nothing changes).
+    #[pyo3(signature = (class_name, positions, within, *, user))]
+    fn set_relevance_rule(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        positions: Vec<u32>,
+        within: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let within = convert::relevance_sources_from_py(within)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_relevance_rule(&path, &class_name, &positions, &within, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
+    }
+
     /// Drop an orphan value list at runtime. Refuses a list a current
     /// definition still binds — rebind/drop those definitions first.
     /// Idempotent: a missing list is a no-op.
@@ -1733,6 +1777,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ValueMetadataUnstated",
         py.get_type::<ValueMetadataUnstated>(),
     )?;
+    m.add("RelevanceViolation", py.get_type::<RelevanceViolation>())?;
     m.add("SchemaMismatch", py.get_type::<SchemaMismatch>())?;
     m.add("ReadSurfaceStale", py.get_type::<ReadSurfaceStale>())?;
     m.add(

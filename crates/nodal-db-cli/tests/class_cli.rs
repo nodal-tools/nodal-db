@@ -124,3 +124,123 @@ fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes() {
     assert!(ok, "{err}");
     assert_eq!(role(&db, "pair"), "requires");
 }
+
+#[test]
+fn set_relevance_sets_and_drops_a_rule_and_reports_violations() {
+    use nodal_db_core::verbs::set_class_role;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.duckdb");
+    let (ok, _, err) = run(bin().arg("init").arg(&db));
+    assert!(ok, "{err}");
+    for c in ["unit", "node", "flowGroup"] {
+        ensure_class(&db, c, &[], "t").unwrap();
+    }
+    set_class_role(
+        &db,
+        "flowGroup",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
+    ensure_class(&db, "unit__inputNode", &["unit".into(), "node".into()], "t").unwrap();
+    ensure_class(
+        &db,
+        "flowGroup__unit__node",
+        &["flowGroup".into(), "unit".into(), "node".into()],
+        "t",
+    )
+    .unwrap();
+    for (c, e) in [
+        ("unit", "u1"),
+        ("unit", "u9"),
+        ("node", "n1"),
+        ("flowGroup", "fg"),
+    ] {
+        ensure_entity(&db, c, Some(e), &[], "t").unwrap();
+    }
+    ensure_entity(
+        &db,
+        "unit__inputNode",
+        None,
+        &["u1".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    let rel = |args: &[&str]| {
+        run(bin()
+            .args(["class", "set-relevance"])
+            .arg(&db)
+            .arg("flowGroup__unit__node")
+            .args(args))
+    };
+    let (ok, out, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode:1,2"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("relevance rule set on positions [2, 3]"),
+        "{out}"
+    );
+    let conn = Connection::open(&db).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM class_relevance", [], |r| r.get(0))
+        .unwrap();
+    conn.close().unwrap();
+    assert_eq!(n, 1);
+
+    // A member without support: the API error, with the violation listed.
+    let err = ensure_entity(
+        &db,
+        "flowGroup__unit__node",
+        None,
+        &["fg".into(), "u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("(u9, n1)"), "{err}");
+
+    // Refusals: a malformed --within, a static check.
+    let (ok, _, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode"]);
+    assert!(!ok);
+    assert!(err.contains("expected CLASS:POSITIONS"), "{err}");
+    let (ok, _, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode:2,1"]);
+    assert!(!ok);
+    assert!(err.contains("can never equal"), "{err}");
+
+    // Purging the support of a member is refused (exit 1).
+    ensure_entity(
+        &db,
+        "unit__inputNode",
+        None,
+        &["u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    ensure_entity(
+        &db,
+        "flowGroup__unit__node",
+        None,
+        &["fg".into(), "u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    let out = bin()
+        .args(["purge"])
+        .arg(&db)
+        .args(["--scope", "entities", "--class", "unit__inputNode"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("relevance rule refused the save: 1 entit(y/ies) without support"),
+        "{err}"
+    );
+
+    // No --within drops the rule.
+    let (ok, out, err) = rel(&["--positions", "2,3"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("no relevance rule on positions [2, 3]"),
+        "{out}"
+    );
+}

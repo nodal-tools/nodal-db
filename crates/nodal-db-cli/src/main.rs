@@ -347,6 +347,32 @@ enum ClassCommand {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Set a class's relevance rule on some of its dimension positions.
+    ///
+    /// An entity of CLASS is valid only if its elements at --positions are
+    /// the elements at the positions of some --within source in a current
+    /// entity of that source's class (the sources are alternatives; several
+    /// rules of one class must all hold). Example: --positions 2,3 --within
+    /// unit__inputNode:1,2 --within unit__outputNode:1,2. The rule replaces
+    /// the class's rule on the same positions; no --within drops it. A save
+    /// that would leave entities without support is refused, listing them
+    /// (so is a rule over such entities). Read the rules from
+    /// class_relevance. Makes no commit when nothing changes.
+    SetRelevance {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// Its dimension positions, 1-based, comma-separated (e.g. 2,3).
+        #[arg(long, value_delimiter = ',', required = true)]
+        positions: Vec<u32>,
+        /// A source: CLASS:POSITIONS (e.g. unit__inputNode:1,2); repeatable.
+        #[arg(long = "within")]
+        within: Vec<String>,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -990,6 +1016,49 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             let user = import::resolve_user_from(user.as_deref())?;
             nodal_db_core::verbs::set_class_role(&db, &class, role, allow_role_mismatch, &user)?;
             say!("class '{class}' has role {role}");
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetRelevance {
+                    db,
+                    class,
+                    positions,
+                    within,
+                    user,
+                },
+        } => {
+            let within = within
+                .iter()
+                .map(|w| {
+                    // The positions follow the LAST colon: a class name may
+                    // contain one.
+                    let (c, p) = w.rsplit_once(':').ok_or_else(|| {
+                        anyhow::anyhow!("--within {w:?}: expected CLASS:POSITIONS, e.g. arcs:1,2")
+                    })?;
+                    let positions = p
+                        .split(',')
+                        .map(|x| x.trim().parse::<u32>())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "--within {w:?}: positions must be comma-separated numbers"
+                            )
+                        })?;
+                    Ok(nodal_db_core::types::RelevanceSource {
+                        class: c.to_string(),
+                        positions,
+                    })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            nodal_db_core::verbs::set_relevance_rule(&db, &class, &positions, &within, &user)?;
+            if within.is_empty() {
+                say!("class '{class}': no relevance rule on positions {positions:?}");
+            } else {
+                say!("class '{class}': relevance rule set on positions {positions:?}");
+            }
             Ok(())
         }
         Command::Template { command } => template::run(command),

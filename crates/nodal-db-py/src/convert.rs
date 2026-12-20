@@ -23,16 +23,18 @@ use nodal_db_core::types::{
     Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
     LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
     ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
-    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RoleSel, Scope,
-    SourceFields, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, Subject,
-    TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
+    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource,
+    RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect, StructuralKind,
+    StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning,
+    WarningKind, WriteReport,
 };
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, SchemaError, SchemaMismatch,
-    ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, UndeclaredValueType,
-    UnreplayableWal, ValueMetadataUnstated, VersionTooOld, WriteAndDeleteSameKey,
+    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, RelevanceViolation, SchemaError,
+    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename,
+    UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
+    WriteAndDeleteSameKey,
 };
 
 /// `DbError` -> the one exception hierarchy. Message text is the core's own
@@ -47,6 +49,7 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             value_metadata_unstated_err(msg, count, sample)
         }
         DbError::Stale { expected, found } => stale_err(msg, expected, found),
+        DbError::RelevanceViolation { violations, .. } => relevance_violation_err(msg, violations),
         DbError::CoveredWrite(d) => {
             covered_write_err(msg, d.key_index, d.kind, d.target, d.class, d.resolved)
         }
@@ -108,6 +111,74 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             InternalError::new_err(msg)
         }
     }
+}
+
+/// A `RelevanceViolation` exception carrying `violations` (a list of
+/// dicts).
+fn relevance_violation_err(
+    msg: String,
+    violations: Vec<nodal_db_core::types::RelevanceViolation>,
+) -> PyErr {
+    use nodal_db_core::types::ViolationCause;
+    let err = RelevanceViolation::new_err(msg);
+    Python::attach(|py| {
+        let v = err.value(py);
+        // Best-effort: the message carries the first 20 in any case.
+        let list = PyList::empty(py);
+        for x in &violations {
+            let d = PyDict::new(py);
+            let _ = d.set_item("class", &x.class);
+            let _ = d.set_item("entity", &x.entity);
+            let _ = d.set_item("positions", x.positions.clone());
+            let _ = d.set_item("elements", x.elements.clone());
+            let _ = d.set_item("within", x.within.clone());
+            let _ = d.set_item("cause", x.cause.tag());
+            if let ViolationCause::SupportClosed { class, entity } = &x.cause {
+                let _ = d.set_item("support_class", class);
+                let _ = d.set_item("support_entity", entity);
+            }
+            let _ = list.append(d);
+        }
+        let _ = v.setattr("violations", list);
+    });
+    err
+}
+
+/// The `within` sources of a relevance rule: a list of `{"class",
+/// "positions"}` dicts or `(class, positions)` pairs.
+pub(crate) fn relevance_sources_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RelevanceSource>> {
+    let mut out = Vec::new();
+    for item in obj.try_iter()? {
+        let item = item?;
+        if let Ok(d) = item.cast::<PyDict>() {
+            for k in d.keys() {
+                let k: String = k.extract()?;
+                if k != "class" && k != "positions" {
+                    return Err(ApiError::new_err(format!(
+                        "a relevance source takes \"class\" and \"positions\", not {k:?}"
+                    )));
+                }
+            }
+            out.push(RelevanceSource {
+                class: req_str(&item, "set_relevance_rule", "class")?,
+                positions: item
+                    .get_item("positions")
+                    .map_err(|_| {
+                        ApiError::new_err("a relevance source is missing key \"positions\"")
+                    })?
+                    .extract()?,
+            });
+        } else {
+            let (class, positions): (String, Vec<u32>) = item.extract().map_err(|_| {
+                ApiError::new_err(
+                    "a relevance source is a {\"class\", \"positions\"} dict or a \
+                     (class, positions) pair",
+                )
+            })?;
+            out.push(RelevanceSource { class, positions });
+        }
+    }
+    Ok(out)
 }
 
 /// A `Stale` exception carrying `expected` / `found` as attributes.
@@ -777,6 +848,19 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             class: req_str(obj, &op, "class")?,
             role: class_role_from_str(&req_str(obj, &op, "role")?)?,
             allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
+        },
+        "set_relevance_rule" => StructuralChange::SetRelevanceRule {
+            class: req_str(obj, &op, "class")?,
+            positions: obj
+                .get_item("positions")
+                .map_err(|_| {
+                    ApiError::new_err(format!("structural {op:?} is missing key \"positions\""))
+                })?
+                .extract()?,
+            within: match obj.get_item("within") {
+                Ok(w) if !w.is_none() => relevance_sources_from_py(&w)?,
+                _ => Vec::new(),
+            },
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,

@@ -190,6 +190,55 @@ def test_membership_roles(db):
         db.set_class_role("region__node", "member", user="t")
 
 
+def test_relevance_rules(db):
+    db.commit_structural([
+        {"op": "create_class", "name": "unit"},
+        {"op": "create_class", "name": "node"},
+        {"op": "create_class", "name": "flowGroup", "role": "group"},
+        {"op": "create_class", "name": "unit__inputNode", "dims": ["unit", "node"]},
+        {"op": "create_class", "name": "flowGroup__unit__node",
+         "dims": ["flowGroup", "unit", "node"], "role": "membership"},
+        {"op": "create_entity", "class": "unit", "name": "u1"},
+        {"op": "create_entity", "class": "unit", "name": "u9"},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "flowGroup", "name": "fg"},
+        {"op": "create_entity", "class": "unit__inputNode", "elements": ["u1", "n1"]},
+    ], user="t")
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                          [{"class": "unit__inputNode", "positions": [1, 2]}], user="t")
+    rows = db.query("SELECT positions, target_class FROM class_relevance").read_all().to_pylist()
+    assert rows == [{"positions": [2, 3], "target_class": "unit__inputNode"}]
+    r = db.commit_structural([{"op": "create_entity", "class": "flowGroup__unit__node",
+                               "elements": ["fg", "u1", "n1"]}], user="t")
+    assert r["commit_id"] > 0
+    with pytest.raises(nodal_db.RelevanceViolation) as e:
+        db.commit_structural([{"op": "create_entity", "class": "flowGroup__unit__node",
+                               "elements": ["fg", "u9", "n1"]}], user="t")
+    assert isinstance(e.value, nodal_db.ApiError)
+    v = e.value.violations
+    assert v == [{"class": "flowGroup__unit__node", "entity": "fg__u9__n1",
+                  "positions": [2, 3], "elements": ["u9", "n1"],
+                  "within": [("unit__inputNode", [1, 2])], "cause": "created"}]
+    with pytest.raises(nodal_db.RelevanceViolation) as e:
+        db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
+                                   "name": "u1__n1", "cascade": True}], user="t")
+    v = e.value.violations[0]
+    assert (v["cause"], v["support_class"], v["support_entity"]) == (
+        "support_closed", "unit__inputNode", "u1__n1")
+    # The structural op; tuples are accepted as sources; an empty within drops.
+    r = db.commit_structural([{"op": "set_relevance_rule", "class": "flowGroup__unit__node",
+                               "positions": [3, 2], "within": [("unit__inputNode", [2, 1])]}],
+                             user="t")
+    assert r["structural"][0]["kind"] == "relevance_rule"
+    assert r["structural"][0]["effect"] == "no_op"
+    with pytest.raises(nodal_db.ApiError, match="can never equal"):
+        db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                              [("unit__inputNode", [2, 1])], user="t")
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3], [], user="t")
+    assert db.query("SELECT count(*) AS n FROM class_relevance").read_all().to_pylist() == [
+        {"n": 0}]
+
+
 def test_requires_and_excludes_links(db):
     # g1 requires p1 (requires link); g1 excludes p2 (excludes link)
     db.ensure_class("plant", user="t")

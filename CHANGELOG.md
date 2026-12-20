@@ -78,6 +78,45 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   `link_id` to `entity_activation_resolved`). Advisory
   `audit_group_cycle (entity_id)`: groups that are, through membership
   links whose members are groups, members of themselves.
+- **Relevance rules.** A class-level rule that an entity's elements at
+  some of its dimension positions must be the elements at given positions
+  of a current entity of another class: e.g. a flow-group member
+  `flowGroup__unit__node (fg, u, n)` must have its `(u, n)` as
+  `(1, 2)` of some `unit__inputNode` or `unit__outputNode`. A rule is
+  (class, positions) with one or more sources (class, positions), OR'ed;
+  several rules of one class must all hold. Set with the structural
+  `SetRelevanceRule { class, positions, within }` (Python op
+  `set_relevance_rule`, method `db.set_relevance_rule(class_name,
+  positions, within, *, user)`, CLI `nodal-db class set-relevance DB
+  CLASS --positions 2,3 --within unit__inputNode:1,2 …`, verb
+  `verbs::set_relevance_rule`); an empty `within` drops the rule. Checked
+  statically (positions in range and distinct, as many on each source,
+  compatible dimension types, no self-source, no source twice; positions
+  are stored in canonical form, ascending), and on the data once, at the
+  end of every save (after the object deletes and purges, like a deferred
+  foreign key; also `ensure_entity` and the template apply): a save that
+  leaves an entity without support is refused with the new
+  `DbError::RelevanceViolation { violations }` (Python
+  `nodal_db.RelevanceViolation`, a subclass of `ApiError`, with
+  `.violations`), naming each entity, its unsupported elements and why it
+  was checked (created, its support deleted, the rule changed). Deleting
+  a supporting entity alone is refused; deleting it with its dependents,
+  or an element of both (the N-D cascade), passes. A rule over entities
+  without support is refused (no override). A file without rules pays one
+  statement per save. Storage: the new table `relevance_rule` (one row
+  per source, versioned; class ids, so renames follow); a class delete or
+  purge closes the rules of the class and the sources that name it (purge
+  and delete counts list `relevance_rule`; a restricted class delete
+  names it as a blocker). Reads: stable `class_relevance (class_id, class,
+  positions, target_class_id, target_class, target_positions)`, advisory
+  `audit_relevance_violation (class_id, entity_id, positions,
+  element_ids)` (violations written outside the writer), mirrors
+  `relevance_rule_current` and `relevance_rule_asof(c)`. Templates declare
+  rules per class (`relevance: [{positions, within: [{class,
+  positions}]}]`, sources declared in the template); the template owns the
+  rules of its declared classes (an apply resets hand-set rules there),
+  the rules are part of the content hash, export writes them, and a rule
+  or seed the data would violate is a plan blocker.
 
 ### Changed
 

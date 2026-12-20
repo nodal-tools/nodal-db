@@ -699,11 +699,11 @@ role), and a class it declares without `role:` is `plain`. A changed
 template's apply sets the role of every class it declares to the
 declared one, so a role you set by hand on a template class is undone
 unless the template declares it too. Classes the template does not
-declare are never touched. A template declares a membership class's
-dimension 1 as a class it declares `role: group`; the apply orders its
-role changes (a class enters `group` before a class over it enters a
-membership role, and leaves a membership role before its group class
-leaves `group`), and the plan lists a role change the rules above refuse
+declare are never touched. In a template, a membership class's
+dimension 1 must be a class the template declares `role: group`. The
+apply orders its role changes (a class enters `group` before a class
+over it enters a membership role, and leaves a membership role before
+its group class leaves `group`), and the plan lists a role change the rules above refuse
 as blocked: a class with entities leaving `requires` or `excludes`, a
 class with parameter definitions entering `membership`, a class leaving
 `group` under a membership class the template does not declare.

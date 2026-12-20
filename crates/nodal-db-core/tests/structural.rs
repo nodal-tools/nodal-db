@@ -553,10 +553,7 @@ fn a_min_over_non_contiguous_ranks() {
                 class: None,
                 target: ObjectRef::Name("B".into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         "t",
         "m",
@@ -789,13 +786,7 @@ fn scenario_delete_cascade_preview_and_restrict() {
     // cascade:false with a live ranking row ⇒ Restricted.
     let r = delete_objects(
         &db,
-        vec![(
-            key.clone(),
-            ObjectDeleteOpts {
-                cascade: false,
-                ..Default::default()
-            },
-        )],
+        vec![(key.clone(), ObjectDeleteOpts { cascade: false })],
         "t",
         "m",
         o(),
@@ -809,13 +800,7 @@ fn scenario_delete_cascade_preview_and_restrict() {
     // cascade:true ⇒ scenario + ranking closed.
     let r = delete_objects(
         &db,
-        vec![(
-            key,
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
-        )],
+        vec![(key, ObjectDeleteOpts { cascade: true })],
         "t",
         "m",
         o(),
@@ -915,10 +900,7 @@ fn prepare_guards() {
                     class: None,
                     target: ObjectRef::Name("victim".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..ChangeSet::default()
         },
@@ -946,10 +928,7 @@ fn prepare_guards() {
                     class: None,
                     target: ObjectRef::Name("X".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..ChangeSet::default()
         },
@@ -1012,10 +991,7 @@ fn composed_editor_save_one_commit() {
                     class: None,
                     target: ObjectRef::Name("old".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..ChangeSet::default()
         },

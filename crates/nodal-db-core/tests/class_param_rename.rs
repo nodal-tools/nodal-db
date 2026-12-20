@@ -299,10 +299,7 @@ fn okey(kind: ObjectKind, class: Option<&str>, name: &str) -> (ObjectDeleteKey, 
             class: class.map(Into::into),
             target: ObjectRef::Name(name.into()),
         },
-        ObjectDeleteOpts {
-            cascade: true,
-            ..Default::default()
-        },
+        ObjectDeleteOpts { cascade: true },
     )
 }
 

@@ -98,10 +98,7 @@ fn okey(kind: ObjectKind, class: Option<&str>, name: &str) -> ObjectDeleteKey {
 }
 
 fn cascade(c: bool) -> ObjectDeleteOpts {
-    ObjectDeleteOpts {
-        cascade: c,
-        ..Default::default()
-    }
+    ObjectDeleteOpts { cascade: c }
 }
 
 fn exec(db: &Path, sql: &str) {

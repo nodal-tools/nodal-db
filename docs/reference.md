@@ -30,12 +30,12 @@ exactly that id, else they raise `Stale` with nothing written.
 
 | Method | What it does |
 |---|---|
-| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata, clears)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
+| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata, clears, delete_dependents)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
 | `write_parameter(class_name, parameter, alternative, batch, *, user, message, domains, retain_content, expect_commit, value_metadata)` | Write one parameter's values for one alternative. |
 | `commit_structural(changes, *, user, message, expect_commit)` | Structural changes only. |
 | `delete_values(keys, *, user, message, expect_commit)` | Delete values by `(class, parameter, alternative, entity)` tuples. |
 | `clear_values(keys, *, user, message, retain_content, expect_commit)` | Clear values by `(class, parameter, alternative, entity)` tuples: each gets a cleared value ("no value here"). |
-| `purge(requests, *, user, message, retain_content, expect_commit)` | Purges only. |
+| `purge(requests, *, user, message, retain_content, expect_commit, delete_dependents)` | Purges only. |
 | `template_apply(template_path, *, user, message, programs, expect_commit, allow_retarget, allow_downgrade, recreate_removed)` | Apply a template (migration chain, then the additive diff). |
 | `ensure_alternative(name, *, description, user)` | Create an alternative if absent; returns its id. |
 | `ensure_class(name, dims=[], *, user)` | Create a class (0-D or N-D) if absent; returns its id. |
@@ -62,6 +62,11 @@ version stays in history only as a content-less stub), and `True` keeps
 the content even where the parameter's setting says not to. New
 versions are written either way, and values equal to the stored ones
 are not rewritten.
+
+`delete_dependents=True` applies to the whole save: the entities its
+object deletes and purges leave without relevance support are closed
+too, transitively, and listed in the report's `"deleted_dependents"`,
+instead of raising `RelevanceViolation`.
 
 ### Reading and previews
 

@@ -1,7 +1,7 @@
-//! `delete_dependents` (specs/membership_roles_2026-12-20.md §18 Q4): an
-//! opt-in on object deletes and purges that widens the save to the entities
-//! its deletes leave without relevance support, transitively. RESTRICT
-//! (refuse the save) stays the default.
+//! `delete_dependents` (specs/membership_roles_2026-12-20.md §18 Q4; a save
+//! option since owner decision O4): an opt-in that widens the save to the
+//! entities its object deletes and purges leave without relevance support,
+//! transitively. RESTRICT (refuse the save) stays the default.
 
 use std::path::{Path, PathBuf};
 
@@ -63,22 +63,23 @@ fn rule(class: &str, positions: &[u32], within: &[(&str, &[u32])]) -> SC {
     }
 }
 
-fn del_entity(
-    class: &str,
-    name: &str,
-    delete_dependents: bool,
-) -> (ObjectDeleteKey, ObjectDeleteOpts) {
+fn del_entity(class: &str, name: &str) -> (ObjectDeleteKey, ObjectDeleteOpts) {
     (
         ObjectDeleteKey {
             kind: ObjectKind::Entity,
             class: Some(class.into()),
             target: ObjectRef::Name(name.into()),
         },
-        ObjectDeleteOpts {
-            cascade: true,
-            delete_dependents,
-        },
+        ObjectDeleteOpts { cascade: true },
     )
+}
+
+/// The save option.
+fn dd() -> WriteOptions {
+    WriteOptions {
+        delete_dependents: true,
+        ..WriteOptions::default()
+    }
 }
 
 /// The hand fixture with a member fg__u1__n1 over the arc u1__n1, and a
@@ -142,7 +143,7 @@ fn delete_dependents_widens_the_delete_transitively_and_reports_it() {
     // RESTRICT by default.
     let err = delete_objects(
         &db,
-        vec![del_entity("unit__inputNode", "u1__n1", false)],
+        vec![del_entity("unit__inputNode", "u1__n1")],
         U,
         "d",
         WriteOptions::default(),
@@ -154,10 +155,10 @@ fn delete_dependents_widens_the_delete_transitively_and_reports_it() {
     // fg__u1__n1).
     let r = delete_objects(
         &db,
-        vec![del_entity("unit__inputNode", "u1__n1", true)],
+        vec![del_entity("unit__inputNode", "u1__n1")],
         U,
         "d",
-        WriteOptions::default(),
+        dd(),
     )
     .unwrap();
     let widened: Vec<(String, String)> = r
@@ -189,12 +190,12 @@ fn delete_dependents_does_not_excuse_a_created_entity() {
         &db,
         ChangeSet {
             structural: vec![entity("unit", "u5"), link(FG, &["fg", "u5", "n1"])],
-            object_deletes: vec![del_entity("unit__inputNode", "u1__n1", true)],
+            object_deletes: vec![del_entity("unit__inputNode", "u1__n1")],
             ..ChangeSet::default()
         },
         U,
         "d",
-        WriteOptions::default(),
+        dd(),
     )
     .unwrap_err();
     let DbError::RelevanceViolation { violations, .. } = &err else {
@@ -213,12 +214,11 @@ fn delete_dependents_does_not_excuse_a_created_entity() {
 fn a_purge_with_delete_dependents_widens_too() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    let mut req = PurgeRequest::new(PurgeScope::Entities {
+    let req = PurgeRequest::new(PurgeScope::Entities {
         class: Some("unit__inputNode".into()),
     });
     assert!(purge(&db, vec![req.clone()], U, "p", WriteOptions::default()).is_err());
-    req.delete_dependents = true;
-    let r = purge(&db, vec![req], U, "p", WriteOptions::default()).unwrap();
+    let r = purge(&db, vec![req], U, "p", dd()).unwrap();
     assert_eq!(r.deleted_dependents.len(), 3, "{:?}", r.deleted_dependents);
     assert!(current(&db, FG).is_empty());
     assert!(current(&db, "fg_note").is_empty());

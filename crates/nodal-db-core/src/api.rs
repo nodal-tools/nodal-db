@@ -906,13 +906,9 @@ pub fn commit(
         // order-independent like a deferred foreign key
         // (specs/membership_roles §5.4). One statement on a file without
         // rules.
-        // `delete_dependents` (an object delete or a purge of this call)
-        // first closes what the deletes left without support.
-        if prepared_object_deletes
-            .iter()
-            .any(|p| p.opts.delete_dependents)
-            || purges.iter().any(|r| r.delete_dependents)
-        {
+        // `delete_dependents` (a save option, owner decision O4) first
+        // closes what the deletes left without support.
+        if opts.delete_dependents {
             crate::relevance::widen(conn, commit_id, &mut report)?;
         }
         crate::relevance::check(conn, commit_id)?;

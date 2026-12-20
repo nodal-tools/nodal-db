@@ -706,10 +706,7 @@ fn overlap_with_an_object_delete_counts_once() {
                     class: None,
                     target: ObjectRef::Name("high".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             purges: vec![
                 req(PS::Alternatives { except: vec![] }),
@@ -1670,10 +1667,7 @@ fn a_rename_and_a_purge_rewrite_the_documents_once() {
                     class: Some("gen".into()),
                     target: ObjectRef::Name("eff".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..Default::default()
         },
@@ -1703,10 +1697,7 @@ fn a_rename_and_a_purge_rewrite_the_documents_once() {
                 class: Some("unit".into()),
                 target: ObjectRef::Name("rate".into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         "t",
         "m",

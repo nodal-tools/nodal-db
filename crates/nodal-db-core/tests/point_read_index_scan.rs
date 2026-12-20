@@ -277,10 +277,7 @@ fn fixture(dir: &Path) -> PathBuf {
                 class: Some("node".into()),
                 target: ObjectRef::Name(ent(N_ENT - 1)),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         "tester",
         "delete n59",

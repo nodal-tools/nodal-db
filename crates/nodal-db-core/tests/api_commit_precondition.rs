@@ -234,10 +234,7 @@ fn every_wrapper_honors_expect_commit() {
                             class: None,
                             target: ObjectRef::Name("Alt2".into()),
                         },
-                        ObjectDeleteOpts {
-                            cascade: true,
-                            ..Default::default()
-                        },
+                        ObjectDeleteOpts { cascade: true },
                     )],
                     "tester",
                     "",

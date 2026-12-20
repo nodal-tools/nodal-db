@@ -604,23 +604,24 @@ pub(crate) fn object_key_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ObjectDelet
     })
 }
 
-/// The commit-side variant: same dict plus `"cascade": bool` and
-/// `"delete_dependents": bool` (both default false).
+/// The commit-side variant: same dict plus `"cascade": bool` (default
+/// false). `delete_dependents` is a save option (`commit(...,
+/// delete_dependents=True)`), refused here so a stale key is not ignored.
 pub(crate) fn object_delete_from_py(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<(ObjectDeleteKey, ObjectDeleteOpts)> {
+    if obj.get_item("delete_dependents").is_ok() {
+        return Err(ApiError::new_err(
+            "an object delete does not take \"delete_dependents\": it is a save option \
+             (commit(..., delete_dependents=True)) and applies to the whole save",
+        ));
+    }
     let key = object_key_from_py(obj)?;
     let cascade: bool = match obj.get_item("cascade") {
         Ok(c) if !c.is_none() => c.extract()?,
         _ => false,
     };
-    Ok((
-        key,
-        ObjectDeleteOpts {
-            cascade,
-            delete_dependents: opt_bool(obj, "delete_dependents")?.unwrap_or(false),
-        },
-    ))
+    Ok((key, ObjectDeleteOpts { cascade }))
 }
 
 // ---------------------------------------------------------------------------
@@ -684,16 +685,16 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         .map_err(|_| ApiError::new_err("a purge request is a dict"))?;
     for k in dict.keys() {
         let k: String = k.extract()?;
-        let common = [
-            "scope",
-            "allow_outside_scope",
-            "allow_on_template",
-            "delete_dependents",
-        ];
+        let common = ["scope", "allow_outside_scope", "allow_on_template"];
         if !common.contains(&k.as_str()) && !filters.contains(&k.as_str()) {
+            let hint = if k == "delete_dependents" {
+                " (delete_dependents is a save option: purge(..., delete_dependents=True))"
+            } else {
+                ""
+            };
             return Err(ApiError::new_err(format!(
                 "purge scope {scope_name:?} does not take {k:?} (it takes {filters:?}, \
-                 allow_outside_scope, allow_on_template, delete_dependents)"
+                 allow_outside_scope, allow_on_template){hint}"
             )));
         }
     }
@@ -729,7 +730,6 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         scope,
         allow_outside_scope: opt_bool(obj, "allow_outside_scope")?.unwrap_or(false),
         allow_on_template: opt_bool(obj, "allow_on_template")?.unwrap_or(false),
-        delete_dependents: opt_bool(obj, "delete_dependents")?.unwrap_or(false),
     })
 }
 

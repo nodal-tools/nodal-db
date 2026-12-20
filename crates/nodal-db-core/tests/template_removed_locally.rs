@@ -77,10 +77,7 @@ fn delete(db: &Path, kind: ObjectKind, class: Option<&str>, name: &str) {
                 class: class.map(Into::into),
                 target: ObjectRef::Name(name.into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         "t",
         "local delete",
@@ -223,10 +220,7 @@ fn a_class_a_run_program_closes_never_blocks() {
                     class: None,
                     target: ObjectRef::Name("unit".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             user,
             "program",

@@ -768,10 +768,7 @@ fn an_object_delete_closes_cleared_values() {
                     class: Some("unit".into()),
                     target: ObjectRef::Name("u1".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..Default::default()
         },
@@ -1193,10 +1190,7 @@ fn delete_wins_drops_a_clear_an_object_delete_covers() {
                         class: Some("unit".into()),
                         target: ObjectRef::Name("u9".into()),
                     },
-                    ObjectDeleteOpts {
-                        cascade: true,
-                        ..Default::default()
-                    },
+                    ObjectDeleteOpts { cascade: true },
                 ),
                 (
                     ObjectDeleteKey {
@@ -1204,10 +1198,7 @@ fn delete_wins_drops_a_clear_an_object_delete_covers() {
                         class: None,
                         target: ObjectRef::Name("alt2".into()),
                     },
-                    ObjectDeleteOpts {
-                        cascade: true,
-                        ..Default::default()
-                    },
+                    ObjectDeleteOpts { cascade: true },
                 ),
             ],
             ..Default::default()
@@ -1258,10 +1249,7 @@ fn delete_wins_drops_a_clear_an_object_delete_covers() {
                     class: None,
                     target: ObjectRef::Name("nope".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..Default::default()
         },
@@ -1301,10 +1289,7 @@ fn delete_wins_drops_a_clear_an_object_delete_covers() {
                     class: None,
                     target: ObjectRef::Name("unit".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..Default::default()
         },

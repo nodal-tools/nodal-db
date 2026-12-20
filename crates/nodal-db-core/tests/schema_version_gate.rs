@@ -336,7 +336,6 @@ fn a_pre_0_6_layout_file_is_named_by_its_own_version() {
                 },
                 allow_outside_scope: false,
                 allow_on_template: false,
-                delete_dependents: false,
             }],
         )
         .map(|_| ()),

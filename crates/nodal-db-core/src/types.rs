@@ -110,6 +110,20 @@ pub struct WriteOptions {
     /// such a batch opts into [`CoveredWrites::DeleteWins`]. Meaningless
     /// outside the `api` entry points (like `expect_commit`).
     pub covered_writes: CoveredWrites,
+    /// Widen the save to the entities its object deletes and purges leave
+    /// without relevance support (specs/membership_roles §5.4, owner
+    /// decisions Q4 and O4): instead of refusing the save, close them too,
+    /// transitively (a closed dependent can be another rule's support), and
+    /// list them in [`WriteReport::deleted_dependents`]. Off by default
+    /// (RESTRICT: the save is refused with
+    /// [`crate::error::DbError::RelevanceViolation`]).
+    ///
+    /// It applies to the whole save: the relevance check runs once, at
+    /// the end of the save, and cannot attribute a closed support to one
+    /// request. An entity created in the save without support is refused
+    /// either way. Meaningless outside the `api` entry points (like
+    /// `expect_commit`).
+    pub delete_dependents: bool,
 }
 
 /// The policy for a value write that a delete in the same `api::commit`
@@ -665,8 +679,8 @@ pub struct WriteReport {
     /// Additive, like `object_deletes`.
     pub purges: Vec<PurgeOutcome>,
     /// The entities this commit closed because its deletes left them
-    /// without relevance support (`delete_dependents` on an object delete
-    /// or a purge), in the order they were closed.
+    /// without relevance support ([`WriteOptions::delete_dependents`]), in
+    /// the order they were closed.
     pub deleted_dependents: Vec<DeletedDependent>,
     /// Set when the database file's read surface was older than this
     /// build's and the refresh that runs before the write failed (a user
@@ -818,20 +832,11 @@ pub struct ObjectDeleteKey {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectDeleteOpts {
     pub cascade: bool,
-    /// Widen the save to the entities its deletes leave without relevance
-    /// support (specs/membership_roles §5.4, Q4): instead of refusing the
-    /// save, close them too (each with its entity cascade), transitively,
-    /// and list them in [`WriteReport::deleted_dependents`]. Off by default
-    /// (RESTRICT: the save is refused with
-    /// [`crate::error::DbError::RelevanceViolation`]). The check runs once
-    /// per save, so one request with the flag widens the whole save. An
-    /// entity created in the save without support is refused either way.
-    #[serde(default)]
-    pub delete_dependents: bool,
 }
 
 /// An entity a save closed because its deletes left it without relevance
-/// support (`delete_dependents`, [`WriteReport::deleted_dependents`]).
+/// support ([`WriteOptions::delete_dependents`],
+/// [`WriteReport::deleted_dependents`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeletedDependent {
     pub class: String,
@@ -1399,10 +1404,6 @@ pub struct PurgeRequest {
     /// `DbError::TemplateStampedPurge`.
     #[serde(default)]
     pub allow_on_template: bool,
-    /// Widen the save to the entities it leaves without relevance support,
-    /// as [`ObjectDeleteOpts::delete_dependents`].
-    #[serde(default)]
-    pub delete_dependents: bool,
 }
 
 impl PurgeRequest {
@@ -1412,7 +1413,6 @@ impl PurgeRequest {
             scope,
             allow_outside_scope: false,
             allow_on_template: false,
-            delete_dependents: false,
         }
     }
 }

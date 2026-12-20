@@ -77,10 +77,7 @@ fn del(class: Option<&str>, kind: ObjectKind, name: &str) -> (ObjectDeleteKey, O
             class: class.map(str::to_string),
             target: ObjectRef::Name(name.into()),
         },
-        ObjectDeleteOpts {
-            cascade: true,
-            ..Default::default()
-        },
+        ObjectDeleteOpts { cascade: true },
     )
 }
 
@@ -629,13 +626,7 @@ fn class_deletes_close_their_rules() {
     let (k, _) = del(None, ObjectKind::Class, "unit__outputNode");
     let r = delete_objects(
         &db,
-        vec![(
-            k,
-            ObjectDeleteOpts {
-                cascade: false,
-                ..Default::default()
-            },
-        )],
+        vec![(k, ObjectDeleteOpts { cascade: false })],
         U,
         "d",
         WriteOptions::default(),

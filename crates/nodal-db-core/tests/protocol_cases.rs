@@ -197,6 +197,7 @@ fn run_case(path: &std::path::Path) {
             retain_content: step.retain_content,
             expect_commit: None,
             covered_writes: nodal_db_core::types::CoveredWrites::Refuse,
+            delete_dependents: false,
         };
         let value = build_value(&step.op);
         let commit_id = with_write_txn(&db, "tester", "protocol step", |conn, c| {

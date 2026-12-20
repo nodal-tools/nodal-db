@@ -627,12 +627,9 @@ impl Database {
     ///   `clear_index`). See `clear_values`.
     /// * `object_deletes`: list of dicts `{"kind": "entity"|"parameter"|
     ///   "alternative"|"class"|"scenario", "class"?: str, "name": str | "elements":
-    ///   [str], "cascade": bool, "delete_dependents"?: bool}`.
-    ///   `delete_dependents` widens the save to the entities its deletes
-    ///   leave without relevance support (closed too, transitively, listed
-    ///   in the report's `"deleted_dependents"`: dicts with `class`,
-    ///   `entity`, `id`, `support_class`, `support_entity`, `closed_out`)
-    ///   instead of raising `RelevanceViolation`.
+    ///   [str], "cascade": bool}`. A delete that leaves entities without
+    ///   relevance support raises `RelevanceViolation`, unless the save sets
+    ///   `delete_dependents` (below).
     /// * `structural`: list of dicts, each keyed on `"op"` (e.g.
     ///   `{"op": "create_scenario", "name": "high_hydro"}`,
     ///   `{"op": "set_scenario_alternatives", "scenario": "s", "alternatives":
@@ -663,7 +660,7 @@ impl Database {
     /// * `purges`: list of dicts `{"scope": "values"|"entities"|"activations"|
     ///   "alternatives"|"scenarios"|"classes"|"parameters"|
     ///   "value_lists", <filters>, "allow_outside_scope"?,
-    ///   "allow_on_template"?, "delete_dependents"?}`; filters: `class`, `parameter`, `alternative`
+    ///   "allow_on_template"?}`; filters: `class`, `parameter`, `alternative`
     ///   (values), `class` (entities, parameters), `class`, `alternative`
     ///   (activations), `except` (alternatives,
     ///   classes, value_lists). Run last, under the same commit: each closes
@@ -671,8 +668,7 @@ impl Database {
     ///   (true replace). Outcomes land in the report's `"purges"` list.
     ///   A reach outside the scopes raises `ApiError` unless allowed; a
     ///   vocabulary purge on a template-stamped database raises
-    ///   `TemplateStampedPurge` unless `"allow_on_template": True`;
-    ///   `"delete_dependents": True` as for object deletes.
+    ///   `TemplateStampedPurge` unless `"allow_on_template": True`.
     /// * `metadata`: list of `"op"`-keyed dicts, applied last: `put_source`
     ///   (`source`, `rename`?, `fields`?), `put_license` (`license`,
     ///   `rename`?, `fields`? incl. `spdx`, `policy`), `set_source_licenses`
@@ -705,6 +701,13 @@ impl Database {
     ///   even where the parameter says not to.
     /// * `covered_writes`: `"refuse"` (the default) or `"delete_wins"`; see
     ///   below.
+    /// * `delete_dependents`: applies to the whole save. The entities its
+    ///   object deletes and purges leave without relevance support are
+    ///   closed too, transitively, and listed in the report's
+    ///   `"deleted_dependents"` (dicts with `class`, `entity`, `id`,
+    ///   `support_class`, `support_entity`, `closed_out`), instead of
+    ///   raising `RelevanceViolation`. An entity created without support
+    ///   is refused either way.
     ///
     /// Unchanged values are not rewritten (`values_unchanged`), and a call
     /// whose every item changes nothing (unchanged values, deletes that
@@ -726,7 +729,7 @@ impl Database {
                         object_deletes = None, purges = None, metadata = None, user,
                         message = String::new(), retain_content = None,
                         expect_commit = None, covered_writes = "refuse",
-                        value_metadata = None, clears = None))]
+                        value_metadata = None, clears = None, delete_dependents = false))]
     #[allow(clippy::too_many_arguments)]
     fn commit<'py>(
         &self,
@@ -744,6 +747,7 @@ impl Database {
         covered_writes: &str,
         value_metadata: Option<&Bound<'py, PyAny>>,
         clears: Option<&Bound<'py, PyAny>>,
+        delete_dependents: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let metadata = metadata_from_py(metadata, value_metadata)?;
         let mut clrs = Vec::new();
@@ -778,6 +782,7 @@ impl Database {
             retain_content,
             expect_commit,
             covered_writes,
+            delete_dependents,
         };
         // The one write entry point: every channel in one change set.
         let set = api::ChangeSet {
@@ -917,8 +922,10 @@ impl Database {
     /// `purges` for the request dicts). A purge keeps history and never
     /// shrinks the file. Returns the report; its `"purges"` list has one
     /// outcome per request (`closed_out`, `objects`, `spared`, `unbound`).
+    /// `delete_dependents`: as for `commit` (applies to the whole save).
     #[pyo3(signature = (requests, *, user, message = String::new(), retain_content = None,
-                        expect_commit = None))]
+                        expect_commit = None, delete_dependents = false))]
+    #[allow(clippy::too_many_arguments)]
     fn purge<'py>(
         &self,
         py: Python<'py>,
@@ -927,12 +934,14 @@ impl Database {
         message: String,
         retain_content: Option<bool>,
         expect_commit: Option<i64>,
+        delete_dependents: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let reqs = purge_requests_from_py(Some(requests))?;
         let path = self.path.clone();
         let opts = WriteOptions {
             retain_content,
             expect_commit,
+            delete_dependents,
             ..Default::default()
         };
         let report = py

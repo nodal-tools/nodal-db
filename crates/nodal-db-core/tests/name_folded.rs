@@ -330,10 +330,7 @@ fn value_and_object_deletes_warn_in_their_own_groups() {
                 class: Some("NODE".into()),
                 target: ObjectRef::Name("n2".into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
     );
     assert_eq!(

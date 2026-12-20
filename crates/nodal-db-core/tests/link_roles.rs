@@ -698,10 +698,7 @@ fn the_role_survives_a_rename_and_links_go_with_their_endpoints() {
                     class: class.map(Into::into),
                     target: ObjectRef::Name(name.into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             U,
             "delete",

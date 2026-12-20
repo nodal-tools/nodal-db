@@ -547,10 +547,7 @@ fn churned_source_with(dir: &Path, erase: bool) -> Fixture {
                 class: Some("Node".into()),
                 target: ObjectRef::Name("n4".into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         "tester",
         "delete n4",
@@ -1677,6 +1674,7 @@ fn t9_asof_refusals() {
             retain_content: Some(false),
             expect_commit: None,
             covered_writes: nodal_db_core::types::CoveredWrites::Refuse,
+            delete_dependents: false,
         },
     )
     .unwrap();

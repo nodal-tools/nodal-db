@@ -1600,10 +1600,7 @@ seed:
                     class: Some("link".into()),
                     target: nodal_db_core::types::ObjectRef::Name("l1".into()),
                 },
-                nodal_db_core::types::ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                nodal_db_core::types::ObjectDeleteOpts { cascade: true },
             )],
             ..nodal_db_core::api::ChangeSet::default()
         },

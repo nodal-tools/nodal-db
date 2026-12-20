@@ -289,7 +289,8 @@ enum Command {
         #[arg(long)]
         allow_on_template: bool,
         /// Also close the entities the purge leaves without relevance
-        /// support (transitively), instead of refusing the purge.
+        /// support (transitively), instead of refusing the purge. A save
+        /// option: it applies to the whole save (here, the one purge).
         #[arg(long)]
         delete_dependents: bool,
         /// Report what WOULD be closed and exit without writing.
@@ -807,7 +808,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 scope: s,
                 allow_outside_scope,
                 allow_on_template,
-                delete_dependents,
             };
             if preview {
                 let p = nodal_db_core::api::preview_purge(&db, vec![req])?;
@@ -860,7 +860,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 vec![req],
                 &user,
                 &message,
-                nodal_db_core::types::WriteOptions::default(),
+                nodal_db_core::types::WriteOptions {
+                    delete_dependents,
+                    ..Default::default()
+                },
             )?;
             for w in &r.warnings {
                 if let nodal_db_core::types::WarningKind::PurgeLarge {

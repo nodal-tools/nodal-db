@@ -285,10 +285,7 @@ fn a_delete_and_a_re_create_of_a_tuple_in_one_call_is_refused() {
                     class: Some("unit__node".into()),
                     target: ObjectRef::Name("u1__n1".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             ..ChangeSet::default()
         },

@@ -150,10 +150,7 @@ fn entity_key(class: &str, target: ObjectRef) -> (ObjectDeleteKey, ObjectDeleteO
             class: Some(class.into()),
             target,
         },
-        ObjectDeleteOpts {
-            cascade: true,
-            ..Default::default()
-        },
+        ObjectDeleteOpts { cascade: true },
     )
 }
 
@@ -678,10 +675,7 @@ fn a_renamed_entity_cannot_be_deleted_in_the_same_call() {
                 class: None,
                 target: ObjectRef::Name("node".into()),
             },
-            ObjectDeleteOpts {
-                cascade: true,
-                ..Default::default()
-            },
+            ObjectDeleteOpts { cascade: true },
         )],
         ..Default::default()
     });

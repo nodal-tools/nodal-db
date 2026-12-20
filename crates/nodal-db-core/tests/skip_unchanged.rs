@@ -697,10 +697,7 @@ fn every_no_op_call_shape_commits_nothing() {
                     class: None,
                     target: ObjectRef::Name("nope".into()),
                 },
-                ObjectDeleteOpts {
-                    cascade: true,
-                    ..Default::default()
-                },
+                ObjectDeleteOpts { cascade: true },
             )],
             "t",
             "m",

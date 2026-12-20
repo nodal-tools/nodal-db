@@ -45,6 +45,7 @@ const DELETE_WINS: WriteOptions = WriteOptions {
     retain_content: None,
     expect_commit: None,
     covered_writes: CoveredWrites::DeleteWins,
+    delete_dependents: false,
 };
 
 // ---------------------------------------------------------------------------
@@ -135,10 +136,7 @@ fn okey(kind: ObjectKind, class: Option<&str>, name: &str) -> ObjectDeleteKey {
 }
 
 fn cascade(c: bool) -> ObjectDeleteOpts {
-    ObjectDeleteOpts {
-        cascade: c,
-        ..Default::default()
-    }
+    ObjectDeleteOpts { cascade: c }
 }
 
 fn exec(db: &Path, sql: &str) {

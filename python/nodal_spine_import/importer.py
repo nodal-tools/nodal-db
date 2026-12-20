@@ -16,7 +16,10 @@ Mechanics
    loader keeps one write path for vocabulary (the core's) and
    stamps ``template_name``/``template_version`` in the same stroke.
 4. Write sections through the skin, one commit (group) per section:
-   alternatives -> scenarios -> entities -> activation (ALL classes' rows,
+   alternatives -> entities -> entity groups (one ``X__X`` membership link
+   per Spine ``entity_group`` row of a 0-D class X, which the bootstrap
+   template declares ``role: group``; other rows are residue) -> scenarios
+   -> activation (ALL classes' rows,
    as found — no class allowlist) -> values (bind-by-
    construction: every batch instantiates the member its observed shape
    declared) -> the final, non-optional identity stamp (an idempotent
@@ -268,6 +271,7 @@ _NAME_REFS = (
     "entity_class_name", "parameter_definition_name", "entity_name",
     "alternative_name", "scenario_name", "parameter_value_list_name",
     "dimension_name_list", "element_name_list", "entity_byname",
+    "group_name", "member_name",
 )
 
 
@@ -515,6 +519,10 @@ class ImportReport:
     #: source names with leading or trailing whitespace, one
     #: :class:`TrimmedName` per name: the import used the trimmed name.
     trimmed_names: list = field(default_factory=list)
+    #: entity_group links not under their derived name ``group__member``
+    #: (another link takes it: Spine names may contain ``__``), one line per
+    #: link with the explicit name it was given. The data is kept.
+    renamed_links: list = field(default_factory=list)
 
     def summary(self) -> str:
         lines = [
@@ -526,6 +534,8 @@ class ImportReport:
             f"duplicate keys: {len(self.duplicate_keys)} (last entry kept)",
             f"trimmed names: {len(self.trimmed_names)} (imported without "
             "leading/trailing whitespace)",
+            f"renamed links: {len(self.renamed_links)} (entity_group links "
+            "whose derived name another link takes)",
         ]
         # Names and map keys the core stored in Unicode NFC (one warning
         # per write and kind; the core's `text_normalized`).
@@ -553,6 +563,8 @@ class ImportReport:
                 f"  case-folded {g['object_type']}: {len(g['names'])}, e.g. "
                 f"{first['written']!r} is stored as {first['stored']!r} "
                 f"(in {len(g['places'])} place(s): {places})")
+        for r in self.renamed_links[:50]:
+            lines.append(f"  renamed link: {r}")
         for t in self.trimmed_names[:50]:
             lines.append(f"  trimmed name: {t.describe()}")
         for w in normalized[:50]:
@@ -716,6 +728,7 @@ class SpineImporter:
             ent_alts = ext(src.find_entity_alternatives())
             values = ext(src.find_parameter_values())
             declared_types = ext(src.find_parameter_types())
+            entity_groups = ext(src.find_entity_groups())
 
             # nodal-db names are trimmed: import whitespace-padded names
             # trimmed (a warning per name), and every reference with them.
@@ -725,6 +738,7 @@ class SpineImporter:
                 "scenarios": scenarios, "scen_alts": scen_alts,
                 "entities": entities, "ent_alts": ent_alts, "values": values,
                 "declared_types": declared_types,
+                "entity_groups": entity_groups,
             }, rep)
             classes, defs = trimmed["classes"], trimmed["defs"]
             value_lists, list_values = trimmed["value_lists"], trimmed["list_values"]
@@ -732,6 +746,7 @@ class SpineImporter:
             scen_alts, entities = trimmed["scen_alts"], trimmed["entities"]
             ent_alts, values = trimmed["ent_alts"], trimmed["values"]
             declared_types = trimmed["declared_types"]
+            entity_groups = trimmed["entity_groups"]
 
             # nodal-db name resolution is case-insensitive and compares
             # names in Unicode NFC; Spine's compares bytes. Names that
@@ -775,7 +790,6 @@ class SpineImporter:
 
             # unconsumed constructs — counted and named (loud residue)
             for probe, label in (
-                ("find_entity_groups", "entity_group row"),
                 ("find_superclass_subclasses", "superclass_subclass row"),
             ):
                 try:
@@ -784,6 +798,8 @@ class SpineImporter:
                     n = 0
                 if n:
                     rep.residue.append(f"{n} {label}(s) present, not imported")
+
+            group_rows = self._group_rows(classes, entity_groups, rep)
 
             # ---- flatten all values; observe shapes ----------------------
             # (class, param) -> observed member signatures
@@ -886,7 +902,7 @@ class SpineImporter:
 
             tpl = self._bootstrap_template(
                 name, version, classes, defs, value_lists, lists_by_id_members,
-                observed, rep,
+                observed, rep, group_classes=set(group_rows),
             )
 
             db = nodal_db.init(nodal_path)
@@ -922,7 +938,8 @@ class SpineImporter:
             #   1. create_alternative      (referenced by scenarios/activation)
             #   2. create_entity           (in the current sorted-by-ndims
             #                               order, so an N-D entity's element
-            #                               entities precede it in the same txn)
+            #                               entities precede it in the same txn;
+            #                               then the entity_group links)
             #   3. set_scenario_alternatives (references alternatives)
             #   4. set_entity_activation     (references entities + alternatives)
 
@@ -952,6 +969,25 @@ class SpineImporter:
                     "description": e.get("description"),
                 })
             rep.counts["entities"] = len(entities)
+
+            # -- entity groups: one X__X membership link per row, under the
+            # derived name (an explicit one where derived names collide:
+            # `_link_names`). No activation rows: the link is on by its class
+            # default and off with its group or member (the element rule) —
+            # what a Spine reader sees once the scenario filter drops an
+            # inactive entity.
+            link_names = self._link_names(group_rows, db, rep)
+            link_changes = [
+                {
+                    "op": "create_entity",
+                    "class": f"{cls}__{cls}",
+                    "name": link_names[(cls, g["group_name"], g["member_name"])],
+                    "elements": [g["group_name"], g["member_name"]],
+                }
+                for cls in sorted(group_rows)
+                for g in group_rows[cls]
+            ]
+            rep.counts["membership_links"] = len(link_changes)
 
             # -- scenarios --
             order_by_scen: dict[str, list] = {}
@@ -990,12 +1026,13 @@ class SpineImporter:
             rep.counts["activation_rows"] = len(ent_alts)
 
             structural = (
-                alt_changes + entity_changes + scenario_changes + activation_changes
+                alt_changes + entity_changes + link_changes + scenario_changes
+                + activation_changes
             )
             repd = db.commit(
                 structural=structural, user=self.user,
                 message="spine import: structural (alternatives, entities, "
-                        "scenarios, activation)",
+                        "entity groups, scenarios, activation)",
             )
             rep.commits.append(("structural", repd.get("commit_id")))
             for w in repd.get("warnings", []):
@@ -1301,10 +1338,111 @@ class SpineImporter:
                         return True
         return False
 
+    @staticmethod
+    def _group_rows(classes, entity_groups, rep) -> dict:
+        """The Spine ``entity_group`` rows that import, by class: a 0-D class
+        X whose ``X__X`` name no source class takes. Rows of any other class
+        are loud residue, and nothing of theirs is imported (no class name
+        is invented)."""
+        import nodal_db
+
+        ndims = {c["name"]: len(c.get("dimension_name_list") or ()) for c in classes}
+        taken = {nodal_db.fold_name(c["name"]) for c in classes}
+        by_cls: dict[str, list] = {}
+        for g in entity_groups:
+            by_cls.setdefault(g["entity_class_name"], []).append(g)
+        out = {}
+        for cls, rows in sorted(by_cls.items()):
+            link_cls = f"{cls}__{cls}"
+            if ndims.get(cls, 0):
+                rep.residue.append(
+                    f"entity_group rows of {cls} not imported: {cls} has "
+                    f"{ndims[cls]} dimensions; a group class must be 0-D")
+            elif nodal_db.fold_name(link_cls) in taken:
+                rep.residue.append(
+                    f"entity_group rows of {cls} not imported: class name "
+                    f"{link_cls} is taken")
+            else:
+                out[cls] = sorted(rows, key=lambda g: (g["group_name"], g["member_name"]))
+        return out
+
+    @staticmethod
+    def _link_names(group_rows, db, rep) -> dict:
+        """The name of each entity_group link, by ``(class, group, member)``:
+        ``None`` (the core derives ``group__member``), or an explicit name
+        where the derived one is taken. Spine 0-D names may contain ``__``,
+        so (a ∋ b__c) and (a__b ∋ c) both derive ``a__b__c``. A link already
+        in the target keeps its name; derived names are then given in
+        (group, member) order, each free one first, so no link takes another
+        link's natural name; a colliding link gets the first free
+        ``<derived>_2``, ``_3``, … (the editor's convention, SPEC §13).
+        Every link not under its derived name is listed in
+        ``rep.renamed_links`` (a warning: the data is kept)."""
+        out: dict = {}
+        if not group_rows:
+            return out
+        link_classes = {f"{cls}__{cls}": cls for cls in group_rows}
+        taken: dict[str, dict] = {cls: {} for cls in group_rows}
+        have: dict[str, dict] = {cls: {} for cls in group_rows}
+        why: dict = {}
+        # The target's current X__X entities (empty on a new file; the
+        # write stream replayed on an existing one keeps its names).
+        in_list = ", ".join("'" + c.replace("'", "''") + "'" for c in sorted(link_classes))
+        for r in db.query(
+            "SELECT c.name AS class, e.name AS name, g.name AS grp, gm.member_names "
+            "FROM entity_current e "
+            "JOIN entity_class_current c ON c.id = e.entity_class_id "
+            "LEFT JOIN group_member gm ON gm.link_id = e.id "
+            "LEFT JOIN entity_current g ON g.id = gm.group_entity_id "
+            f"WHERE c.name IN ({in_list})"
+        ).read_all().to_pylist():
+            cls = link_classes.get(r["class"])
+            if cls is None:
+                continue
+            taken[cls][_name_key(r["name"])] = f"the existing link {r['name']}"
+            if r["grp"] is not None and len(r["member_names"] or ()) == 1:
+                have[cls][(_name_key(r["grp"]), _name_key(r["member_names"][0]))] = r["name"]
+        for cls in sorted(group_rows):
+            rows = group_rows[cls]
+            pending = []
+            for g in rows:
+                grp, mem = g["group_name"], g["member_name"]
+                derived = f"{grp}__{mem}"
+                name = have[cls].get((_name_key(grp), _name_key(mem)))
+                if name is not None:
+                    out[(cls, grp, mem)] = None if name == derived else name
+                    continue
+                key = _name_key(derived)
+                if key in taken[cls]:
+                    pending.append((grp, mem, derived, taken[cls][key]))
+                    continue
+                taken[cls][key] = f"the link {grp} -> {mem}"
+                out[(cls, grp, mem)] = None
+            for grp, mem, derived, by in pending:
+                n = 2
+                while _name_key(f"{derived}_{n}") in taken[cls]:
+                    n += 1
+                name = f"{derived}_{n}"
+                taken[cls][_name_key(name)] = f"the link {grp} -> {mem}"
+                out[(cls, grp, mem)] = name
+                why[(cls, grp, mem)] = f"its derived name {derived} is taken by {by}"
+        for cls in sorted(group_rows):
+            for g in group_rows[cls]:
+                k = (cls, g["group_name"], g["member_name"])
+                if out[k] is not None:
+                    rep.renamed_links.append(
+                        f"{cls}__{cls}: link {k[1]} -> {k[2]} named {out[k]}: "
+                        + why.get(k, "the name it has in the target"))
+        return out
+
     def _bootstrap_template(self, name, version, classes, defs, value_lists,
-                            list_members, observed, rep):
+                            list_members, observed, rep, group_classes=frozenset()):
         """Synthesize the vocabulary-as-found bootstrap template (dict —
-        dumped as JSON, which the IR's YAML 1.2 parser reads natively)."""
+        dumped as JSON, which the IR's YAML 1.2 parser reads natively).
+
+        Each class of ``group_classes`` (0-D, with Spine ``entity_group``
+        rows) gets ``role: group`` and a membership class ``X__X``
+        (``dimensions: [X, X]``) that holds its group -> member links."""
         from spinedb_api import from_database
 
         for c in classes:
@@ -1342,6 +1480,8 @@ class SpineImporter:
             }
             if c.get("description"):
                 cls_out["description"] = c["description"]
+            if c["name"] in group_classes:
+                cls_out["role"] = "group"
             dim_list = list(c.get("dimension_name_list") or ())
             if dim_list:
                 cls_out["dimensions"] = dim_list
@@ -1399,6 +1539,13 @@ class SpineImporter:
             if params:
                 cls_out["parameters"] = params
             out_classes.append(cls_out)
+        for g in sorted(group_classes):
+            out_classes.append({
+                "name": f"{g}__{g}",
+                "description": f"Spine entity_group of {g}",
+                "dimensions": [g, g],
+                "role": "membership",
+            })
 
         return {
             "template": {

@@ -20,20 +20,21 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, EntityAddr,
-    LicenseFields, LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome,
-    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview,
-    ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest,
-    PurgeScope, Ref, RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect,
-    StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr,
-    ValueLinkCounts, Warning, WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
+    LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
+    ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
+    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource,
+    RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect, StructuralKind,
+    StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning,
+    WarningKind, WriteReport,
 };
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, SchemaError, SchemaMismatch,
-    ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, UndeclaredValueType,
-    UnreplayableWal, ValueMetadataUnstated, VersionTooOld, WriteAndDeleteSameKey,
+    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, RelevanceViolation, SchemaError,
+    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename,
+    UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
+    WriteAndDeleteSameKey,
 };
 
 /// `DbError` -> the one exception hierarchy. Message text is the core's own
@@ -48,6 +49,7 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             value_metadata_unstated_err(msg, count, sample)
         }
         DbError::Stale { expected, found } => stale_err(msg, expected, found),
+        DbError::RelevanceViolation { violations, .. } => relevance_violation_err(msg, violations),
         DbError::CoveredWrite(d) => {
             covered_write_err(msg, d.key_index, d.kind, d.target, d.class, d.resolved)
         }
@@ -109,6 +111,74 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             InternalError::new_err(msg)
         }
     }
+}
+
+/// A `RelevanceViolation` exception carrying `violations` (a list of
+/// dicts).
+fn relevance_violation_err(
+    msg: String,
+    violations: Vec<nodal_db_core::types::RelevanceViolation>,
+) -> PyErr {
+    use nodal_db_core::types::ViolationCause;
+    let err = RelevanceViolation::new_err(msg);
+    Python::attach(|py| {
+        let v = err.value(py);
+        // Best-effort: the message carries the first 20 in any case.
+        let list = PyList::empty(py);
+        for x in &violations {
+            let d = PyDict::new(py);
+            let _ = d.set_item("class", &x.class);
+            let _ = d.set_item("entity", &x.entity);
+            let _ = d.set_item("positions", x.positions.clone());
+            let _ = d.set_item("elements", x.elements.clone());
+            let _ = d.set_item("within", x.within.clone());
+            let _ = d.set_item("cause", x.cause.tag());
+            if let ViolationCause::SupportClosed { class, entity } = &x.cause {
+                let _ = d.set_item("support_class", class);
+                let _ = d.set_item("support_entity", entity);
+            }
+            let _ = list.append(d);
+        }
+        let _ = v.setattr("violations", list);
+    });
+    err
+}
+
+/// The `within` sources of a relevance rule: a list of `{"class",
+/// "positions"}` dicts or `(class, positions)` pairs.
+pub(crate) fn relevance_sources_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RelevanceSource>> {
+    let mut out = Vec::new();
+    for item in obj.try_iter()? {
+        let item = item?;
+        if let Ok(d) = item.cast::<PyDict>() {
+            for k in d.keys() {
+                let k: String = k.extract()?;
+                if k != "class" && k != "positions" {
+                    return Err(ApiError::new_err(format!(
+                        "a relevance source takes \"class\" and \"positions\", not {k:?}"
+                    )));
+                }
+            }
+            out.push(RelevanceSource {
+                class: req_str(&item, "set_relevance_rule", "class")?,
+                positions: item
+                    .get_item("positions")
+                    .map_err(|_| {
+                        ApiError::new_err("a relevance source is missing key \"positions\"")
+                    })?
+                    .extract()?,
+            });
+        } else {
+            let (class, positions): (String, Vec<u32>) = item.extract().map_err(|_| {
+                ApiError::new_err(
+                    "a relevance source is a {\"class\", \"positions\"} dict or a \
+                     (class, positions) pair",
+                )
+            })?;
+            out.push(RelevanceSource { class, positions });
+        }
+    }
+    Ok(out)
 }
 
 /// A `Stale` exception carrying `expected` / `found` as attributes.
@@ -534,10 +604,18 @@ pub(crate) fn object_key_from_py(obj: &Bound<'_, PyAny>) -> PyResult<ObjectDelet
     })
 }
 
-/// The commit-side variant: same dict plus `"cascade": bool` (default false).
+/// The commit-side variant: same dict plus `"cascade": bool` (default
+/// false). `delete_dependents` is a save option (`commit(...,
+/// delete_dependents=True)`), refused here so a stale key is not ignored.
 pub(crate) fn object_delete_from_py(
     obj: &Bound<'_, PyAny>,
 ) -> PyResult<(ObjectDeleteKey, ObjectDeleteOpts)> {
+    if obj.get_item("delete_dependents").is_ok() {
+        return Err(ApiError::new_err(
+            "an object delete does not take \"delete_dependents\": it is a save option \
+             (commit(..., delete_dependents=True)) and applies to the whole save",
+        ));
+    }
     let key = object_key_from_py(obj)?;
     let cascade: bool = match obj.get_item("cascade") {
         Ok(c) if !c.is_none() => c.extract()?,
@@ -588,18 +666,17 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
     let scope_name = req_str(obj, "purge", "scope")?;
     // The scope name first (an unknown scope is named as such), then: a key
     // the scope does not take is refused, since ignoring it would silently
-    // widen the purge (e.g. memberships with "class" purges every group).
+    // widen the purge (e.g. scenarios with "class" purges every scenario).
     let filters: &[&str] = match scope_name.as_str() {
         "values" => &["class", "parameter", "alternative"],
         "entities" | "parameters" => &["class"],
         "activations" => &["class", "alternative"],
-        "memberships" => &["group_class"],
         "alternatives" | "classes" | "value_lists" => &["except"],
         "scenarios" => &[],
         other => {
             return Err(ApiError::new_err(format!(
                 "unknown purge scope {other:?} (expected values, entities, activations, \
-                 memberships, alternatives, scenarios, classes, parameters or value_lists)"
+                 alternatives, scenarios, classes, parameters or value_lists)"
             )))
         }
     };
@@ -610,9 +687,14 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         let k: String = k.extract()?;
         let common = ["scope", "allow_outside_scope", "allow_on_template"];
         if !common.contains(&k.as_str()) && !filters.contains(&k.as_str()) {
+            let hint = if k == "delete_dependents" {
+                " (delete_dependents is a save option: purge(..., delete_dependents=True))"
+            } else {
+                ""
+            };
             return Err(ApiError::new_err(format!(
                 "purge scope {scope_name:?} does not take {k:?} (it takes {filters:?}, \
-                 allow_outside_scope, allow_on_template)"
+                 allow_outside_scope, allow_on_template){hint}"
             )));
         }
     }
@@ -630,9 +712,6 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
             class: opt_str(obj, "class")?,
             alternative: opt_str(obj, "alternative")?,
         },
-        "memberships" => PurgeScope::Memberships {
-            group_class: opt_str(obj, "group_class")?,
-        },
         "alternatives" => PurgeScope::Alternatives { except: except()? },
         "scenarios" => PurgeScope::Scenarios,
         "classes" => PurgeScope::Classes { except: except()? },
@@ -643,7 +722,7 @@ pub(crate) fn purge_request_from_py(obj: &Bound<'_, PyAny>) -> PyResult<PurgeReq
         other => {
             return Err(ApiError::new_err(format!(
                 "unknown purge scope {other:?} (expected values, entities, activations, \
-                 memberships, alternatives, scenarios, classes, parameters or value_lists)"
+                 alternatives, scenarios, classes, parameters or value_lists)"
             )))
         }
     };
@@ -688,6 +767,7 @@ pub(crate) fn purge_previews_to_py<'py>(
         d.set_item("cascade", cascade_to_py(py, &p.cascade)?)?;
         d.set_item("outside_scope", blockers_to_py(py, &p.outside_scope)?)?;
         d.set_item("template_stamped", p.template_stamped)?;
+        d.set_item("relevance_rules", p.relevance_rules.clone())?;
         d.set_item("cells", p.cells)?;
         let warnings = PyList::empty(py);
         for w in &p.warnings {
@@ -699,23 +779,13 @@ pub(crate) fn purge_previews_to_py<'py>(
     Ok(out)
 }
 
-/// An entity address: a dict `{"class": str, "name": str}` or a `(class, name)`
-/// 2-tuple.
-fn entity_addr_from_py(obj: &Bound<'_, PyAny>) -> PyResult<EntityAddr> {
-    if let Ok((class, name)) = obj.extract::<(String, String)>() {
-        return Ok(EntityAddr { class, name });
-    }
-    Ok(EntityAddr {
-        class: req_str(obj, "entity_addr", "class")?,
-        name: req_str(obj, "entity_addr", "name")?,
-    })
-}
-
-/// A class role tag: `"plain"`, `"group"`, `"requires"` or `"excludes"`.
+/// A class role tag: `"plain"`, `"group"`, `"requires"`, `"excludes"`,
+/// `"membership"` or `"membership_param"`.
 pub(crate) fn class_role_from_str(s: &str) -> PyResult<ClassRole> {
     ClassRole::parse(s).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!(
-            "role must be \"plain\", \"group\", \"requires\" or \"excludes\", got {s:?}"
+            "role must be \"plain\", \"group\", \"requires\", \"excludes\", \
+             \"membership\" or \"membership_param\", got {s:?}"
         ))
     })
 }
@@ -793,6 +863,19 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             role: class_role_from_str(&req_str(obj, &op, "role")?)?,
             allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
         },
+        "set_relevance_rule" => StructuralChange::SetRelevanceRule {
+            class: req_str(obj, &op, "class")?,
+            positions: obj
+                .get_item("positions")
+                .map_err(|_| {
+                    ApiError::new_err(format!("structural {op:?} is missing key \"positions\""))
+                })?
+                .extract()?,
+            within: match obj.get_item("within") {
+                Ok(w) if !w.is_none() => relevance_sources_from_py(&w)?,
+                _ => Vec::new(),
+            },
+        },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,
             new_name: req_str(obj, &op, "new_name")?,
@@ -817,23 +900,6 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 types: type_decls_from_py(types)?,
                 value_list: opt_str(obj, "value_list")?,
                 description: opt_str(obj, "description")?,
-            }
-        }
-        "set_membership" => {
-            let group = entity_addr_from_py(
-                &obj.get_item("group")
-                    .map_err(|_| ApiError::new_err("set_membership is missing key \"group\""))?,
-            )?;
-            let member = entity_addr_from_py(
-                &obj.get_item("member")
-                    .map_err(|_| ApiError::new_err("set_membership is missing key \"member\""))?,
-            )?;
-            StructuralChange::SetMembership {
-                group,
-                member,
-                alternative: opt_str(obj, "alternative")?,
-                included: opt_bool(obj, "included")?,
-                allow_role_mismatch: opt_bool(obj, "allow_role_mismatch")?.unwrap_or(false),
             }
         }
         other => {
@@ -1556,6 +1622,18 @@ pub(crate) fn report_to_py<'py>(py: Python<'py>, r: &WriteReport) -> PyResult<Bo
         purges.append(purge_outcome_to_py(py, o)?)?;
     }
     d.set_item("purges", purges)?;
+    let deps = PyList::empty(py);
+    for x in &r.deleted_dependents {
+        let dd = PyDict::new(py);
+        dd.set_item("class", &x.class)?;
+        dd.set_item("entity", &x.entity)?;
+        dd.set_item("id", x.id)?;
+        dd.set_item("support_class", &x.support.0)?;
+        dd.set_item("support_entity", &x.support.1)?;
+        dd.set_item("closed_out", cascade_to_py(py, &x.closed_out)?)?;
+        deps.append(dd)?;
+    }
+    d.set_item("deleted_dependents", deps)?;
     d.set_item("read_surface_warning", r.read_surface_warning.as_deref())?;
     let metadata = PyList::empty(py);
     for o in &r.metadata {

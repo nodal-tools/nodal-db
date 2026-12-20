@@ -40,3 +40,9 @@ feature = ""
 probe_glob = "schema/*.sql"
 probe_regex = 'CREATE MACRO value_array_asof_for\b'
 note = "the point as-of macro value_array_asof_for (fast_point_reads_PLAN §5.3): metric rd_asof_point_head"
+
+[membership_roles]
+feature = ""
+probe_glob = "schema/*.sql"
+probe_regex = "'membership_param'"
+note = "the class roles membership / membership_param and entity_activation_in (schema 10, membership_roles 2026-12-20): metric rd_ml_scenario"

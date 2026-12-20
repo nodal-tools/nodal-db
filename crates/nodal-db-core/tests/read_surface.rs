@@ -145,9 +145,21 @@ fn raw(db: &Path) -> Connection {
 
 /// Replace the file's whole read surface with the frozen old DDL (no
 /// version marker): the state of a file written by a build before
-/// versioning. Every current surface object is dropped first.
+/// versioning. Every current surface object is dropped first. The old DDL
+/// reads the `membership` table, which schema 10 removed: an old file
+/// still has it, so a stand-in with the old columns is created first (the
+/// refresh leaves it as data).
 fn age(db: &Path) {
     let c = raw(db);
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS membership (
+           group_entity_id BIGINT NOT NULL, member_entity_id BIGINT NOT NULL,
+           alternative_id BIGINT, included BOOLEAN NOT NULL DEFAULT TRUE,
+           valid_from_commit BIGINT NOT NULL, valid_to_commit BIGINT,
+           version INTEGER NOT NULL DEFAULT 1,
+           cur_g BIGINT, cur_m BIGINT, cur_a BIGINT)",
+    )
+    .unwrap();
     let mut drops = String::new();
     for o in &surface().objects {
         let what = match o.kind {
@@ -396,7 +408,7 @@ fn surface_tag_census() {
             count("advisory"),
             count("internal")
         ),
-        (40, 72, 32, 24)
+        (39, 72, 32, 21)
     );
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("census.duckdb");

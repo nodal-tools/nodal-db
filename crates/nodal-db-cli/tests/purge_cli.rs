@@ -91,10 +91,27 @@ fn purge_previews_refuses_and_closes() {
         run(bin()
             .arg("purge")
             .arg(&db)
-            .args(["--scope", "memberships", "--class", "node"]));
+            .args(["--scope", "scenarios", "--class", "node"]));
     assert!(!ok);
     assert!(err.contains("does not take --class"), "{err}");
     assert_eq!(live(&db, "value_scalar"), 3);
+
+    // The memberships scope went with the membership table: an unknown
+    // scope, refused with the valid ones listed; --group-class is gone.
+    let (ok, _, err) = run(bin().arg("purge").arg(&db).args(["--scope", "memberships"]));
+    assert!(!ok);
+    assert!(
+        err.contains("unknown scope \"memberships\"")
+            && err.contains("values, entities, activations, alternatives, scenarios, classes, parameters, value-lists"),
+        "{err}"
+    );
+    let (ok, _, err) =
+        run(bin()
+            .arg("purge")
+            .arg(&db)
+            .args(["--scope", "values", "--group-class", "node"]));
+    assert!(!ok);
+    assert!(err.contains("--group-class"), "{err}");
 
     let (ok, _, err) = run(bin().arg("purge").arg(&db).args(["--scope", "everything"]));
     assert!(!ok);

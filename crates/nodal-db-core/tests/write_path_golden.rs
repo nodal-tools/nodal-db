@@ -267,6 +267,7 @@ const FORCE: WriteOptions = WriteOptions {
     retain_content: Some(false),
     expect_commit: None,
     covered_writes: nodal_db_core::types::CoveredWrites::Refuse,
+    delete_dependents: false,
 };
 
 /// One commit of direct `write_value` / `delete_value` steps.
@@ -898,6 +899,7 @@ fn api_scalar_batches(db: &Path, log: &mut String) {
             retain_content: Some(false),
             expect_commit: None,
             covered_writes: nodal_db_core::types::CoveredWrites::Refuse,
+            delete_dependents: false,
         },
         log,
     );

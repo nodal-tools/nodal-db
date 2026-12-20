@@ -267,8 +267,10 @@ pub struct Class {
     #[serde(default)]
     pub required: bool,
     /// The class's role (`plain` when absent): `group` (0-D; its entities
-    /// are groups, the only groups membership may name; a seed membership's
-    /// group class must be one), `requires` or `excludes` (2-D; links).
+    /// are groups), `requires` or `excludes` (2-D; links), `membership` or
+    /// `membership_param` (2 or more dimensions, dimension 1 a class this
+    /// template declares with `role: group`; `membership` declares no
+    /// parameters).
     /// The template owns it for the classes it declares.
     #[serde(default, skip_serializing_if = "is_plain")]
     pub role: crate::types::ClassRole,
@@ -278,6 +280,23 @@ pub struct Class {
     pub dimensions: Vec<DimRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<Parameter>,
+    /// The class's relevance rules (specs/membership_roles §5, §9): each an
+    /// AND-ed rule over `positions` whose `within` sources are OR'ed. The
+    /// sources must be classes this template declares. The template owns
+    /// the rules of the classes it declares: an apply sets each declared
+    /// class's rules to exactly these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relevance: Vec<RelevanceRule>,
+}
+
+/// One relevance rule of a class (`relevance:`): the entity's elements at
+/// `positions` must be the elements at the positions of some source of
+/// `within` in some current entity of the source's class.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelevanceRule {
+    pub positions: Vec<u32>,
+    pub within: Vec<crate::types::RelevanceSource>,
 }
 
 /// A dimension referent: a bare name ALWAYS resolves as a class; a
@@ -523,16 +542,14 @@ pub struct WhenClause {
     pub require: Vec<String>,
 }
 
-/// Vocabulary-completing seed scaffolding: entities and base
-/// (structural, alternative-NULL) memberships ONLY. Bounded by intent — model
+/// Vocabulary-completing seed scaffolding: entities ONLY (group members are
+/// seed entities of membership classes). Bounded by intent — model
 /// content never belongs here (a review rule, not a mechanism).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seed {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<SeedEntity>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub memberships: Vec<SeedMembership>,
 }
 
 /// A seed entity. 0-D: `name` required. N-D: `elements` (entity names in
@@ -559,20 +576,6 @@ impl SeedEntity {
             (None, None) => String::new(),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SeedMembership {
-    pub group: EntityRef,
-    pub member: EntityRef,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EntityRef {
-    pub class: String,
-    pub entity: String,
 }
 
 /// One migration span: identity-changing steps between two template
@@ -1046,7 +1049,7 @@ impl MigrationStep {
 /// `t` with every name in NFC (the text rule, `crate::text`): the template
 /// name, unit, value-list, parameter-group, class-set, class and parameter
 /// names, every reference to them (dimensions, set members, bindings, audit
-/// rules, seed entities and memberships, migration steps), and seed entity
+/// rules, seed entities, migration steps), and seed entity
 /// names and elements. Data text stays as written: list members, defaults,
 /// audit-rule branch values, `map_values`, the member values of member
 /// steps, descriptions, versions and `run:` program names. The dimension
@@ -1093,6 +1096,9 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
                 DimRef::Set { class_set } => n(class_set),
             }
         }
+        for r in &mut c.relevance {
+            r.within.iter_mut().for_each(|w| n(&mut w.class));
+        }
         for p in &mut c.parameters {
             n(&mut p.name);
             if let Some(types) = &mut p.types {
@@ -1118,12 +1124,6 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
             on(&mut e.name);
             if let Some(els) = &mut e.elements {
                 els.iter_mut().for_each(n);
-            }
-        }
-        for m in &mut seed.memberships {
-            for r in [&mut m.group, &mut m.member] {
-                n(&mut r.class);
-                n(&mut r.entity);
             }
         }
     }
@@ -1212,10 +1212,22 @@ fn empty_descriptions_absent(t: &mut Template) {
 /// back in NFC (`nfc_names`).
 pub fn parse_str(text: &str) -> Result<Template, DbError> {
     check_yaml_shape(text)?;
-    let t: Template = serde_norway::from_str(text)
-        .map_err(|e| DbError::Api(format!("template parse error: {e}")))?;
+    let t: Template = serde_norway::from_str(text).map_err(|e| {
+        let msg = e.to_string();
+        if msg.starts_with("seed") && msg.contains("unknown field `memberships`") {
+            DbError::Api(format!(
+                "template parse error: {SEED_MEMBERSHIPS_REMOVED} ({msg})"
+            ))
+        } else {
+            DbError::Api(format!("template parse error: {msg}"))
+        }
+    })?;
     Ok(nfc_names(&t))
 }
+
+/// The refusal of a template that still has `seed.memberships`.
+const SEED_MEMBERSHIPS_REMOVED: &str = "seed memberships were removed in 0.2.0: seed \
+     entities of a membership-role class instead";
 
 /// The largest template text [`parse_str`] accepts.
 pub const MAX_TEMPLATE_BYTES: usize = 16 << 20;
@@ -1431,6 +1443,59 @@ pub struct Checked<'a> {
     pub hash: String,
 }
 
+/// A declared class's shape for the relevance static check: its
+/// dimensions as the template declares them (a class set with its declared
+/// members).
+fn declared_desc(t: &Template, c: &Class) -> crate::relevance::ClassDesc {
+    use crate::relevance::DimDesc;
+    let dims = c
+        .dimensions
+        .iter()
+        .map(|d| match d {
+            DimRef::Class(n) => DimDesc::Class {
+                fold: fold(n),
+                label: n.clone(),
+            },
+            DimRef::Set { class_set } => DimDesc::Set {
+                label: class_set.clone(),
+                members: t
+                    .class_sets
+                    .iter()
+                    .find(|s| fold(&s.name) == fold(class_set))
+                    .map(|s| s.members.iter().map(|m| fold(m)).collect())
+                    .unwrap_or_default(),
+            },
+        })
+        .collect();
+    crate::relevance::ClassDesc {
+        name: c.name.clone(),
+        dims,
+    }
+}
+
+/// The canonical relevance rules of a declared class: per canonical
+/// positions, the sources (declared class name, canonical positions),
+/// sorted by folded class name and positions. Unchecked input yields what
+/// `relevance::canonical` makes of it.
+pub fn canonical_relevance(
+    c: &Class,
+) -> std::collections::BTreeMap<Vec<u32>, Vec<(String, Vec<u32>)>> {
+    let mut out = std::collections::BTreeMap::new();
+    for r in &c.relevance {
+        let qs: Vec<&[u32]> = r.within.iter().map(|w| w.positions.as_slice()).collect();
+        let canon = crate::relevance::canonical(&r.positions, &qs);
+        let mut sources: Vec<(String, Vec<u32>)> = r
+            .within
+            .iter()
+            .zip(canon.sources)
+            .map(|(w, q)| (w.class.clone(), q))
+            .collect();
+        sources.sort_by(|a, b| (fold(&a.0), &a.1).cmp(&(fold(&b.0), &b.1)));
+        out.insert(canon.positions, sources);
+    }
+    out
+}
+
 /// Validate a parsed template: name rules and per-kind uniqueness,
 /// dangling in-template references, type-set distinguishability, the
 /// dimension rules, literal kinds, default-vs-list membership, seed
@@ -1595,6 +1660,29 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                     c.role,
                     c.dimensions.len()
                 ));
+            }
+        } else if c.role.is_membership() {
+            // The shape rule of every path (`structural::role_shape_error`):
+            // dimension 1 a class the template declares with `role: group`.
+            use crate::structural::FirstDim;
+            let dim1 = c.dimensions.first().and_then(|d| match d {
+                DimRef::Set { class_set } => Some(FirstDim::Set(class_set)),
+                DimRef::Class(n) => class_ix.get(&fold(n)).map(|&i| FirstDim::Class {
+                    name: n,
+                    role: t.classes[i].role,
+                }),
+            });
+            if let Some(e) = crate::structural::role_shape_error(
+                &c.name,
+                c.role,
+                c.dimensions.len(),
+                dim1,
+                "declare {} with role: group",
+            ) {
+                errs.push(e);
+            }
+            if c.role == crate::types::ClassRole::Membership && !c.parameters.is_empty() {
+                errs.push(crate::structural::membership_definition_error(&c.name));
             }
         }
         if c.dimensions.len() > 4 {
@@ -1853,6 +1941,57 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
         }
     }
 
+    // --- relevance rules (specs/membership_roles §5.2, §9): the static
+    // checks of every path (`relevance::static_check`) on the declared
+    // shapes; the sources must be declared classes. ---
+    for c in &t.classes {
+        let mut seen_rules: HashSet<Vec<u32>> = HashSet::new();
+        for r in &c.relevance {
+            if r.within.is_empty() {
+                errs.push(format!(
+                    "class {:?}: a relevance rule needs at least one source in within",
+                    c.name
+                ));
+                continue;
+            }
+            let mut sources = Vec::with_capacity(r.within.len());
+            let mut missing = false;
+            for w in &r.within {
+                match class_ix.get(&fold(&w.class)) {
+                    Some(&i) => sources.push(declared_desc(t, &t.classes[i])),
+                    None => {
+                        errs.push(format!(
+                            "class {:?}: relevance source {:?} is not a declared class",
+                            c.name, w.class
+                        ));
+                        missing = true;
+                    }
+                }
+            }
+            if missing {
+                continue;
+            }
+            let pairs: Vec<(&crate::relevance::ClassDesc, &[u32])> = sources
+                .iter()
+                .zip(&r.within)
+                .map(|(d, w)| (d, w.positions.as_slice()))
+                .collect();
+            match crate::relevance::static_check(&declared_desc(t, c), &r.positions, &pairs) {
+                Ok(canon) => {
+                    if !seen_rules.insert(canon.positions.clone()) {
+                        errs.push(format!(
+                            "class {:?}: relevance rule {} declared twice (one rule per \
+                             positions; list its sources in one within)",
+                            c.name,
+                            crate::relevance::positions_label(&canon.positions)
+                        ));
+                    }
+                }
+                Err(e) => errs.push(e),
+            }
+        }
+    }
+
     // --- audit rules (§5.2) ---
     if let Some(rules) = &t.audit_rules {
         for (ri, r) in rules.conditional_requirements.iter().enumerate() {
@@ -1915,7 +2054,7 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
 
     // --- seed scaffolding (D6) ---
     if let Some(seed) = &t.seed {
-        // (folded class, folded name) -> declared, for element/membership refs.
+        // (folded class, folded name) -> declared, for element refs.
         let mut seeded: HashSet<(String, String)> = HashSet::new();
         // (folded class, folded element names) -> the first seed's name:
         // an N-D entity's identity is its tuple, and the database holds at
@@ -2022,26 +2161,6 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                             s.name, e.class
                         ));
                     }
-                }
-            }
-        }
-        for (mi, m) in seed.memberships.iter().enumerate() {
-            if let Some(&ci) = class_ix.get(&fold(&m.group.class)) {
-                if t.classes[ci].role != crate::types::ClassRole::Group {
-                    errs.push(format!(
-                        "seed.memberships[{mi}]: group class {:?} is not declared \
-                         role: group (membership needs a group of a group class)",
-                        m.group.class
-                    ));
-                }
-            }
-            for (what, r) in [("group", &m.group), ("member", &m.member)] {
-                if !seeded.contains(&(fold(&r.class), fold(&r.entity))) {
-                    errs.push(format!(
-                        "seed.memberships[{mi}]: {what} {}:{} does not name a declared \
-                         seed entity",
-                        r.class, r.entity
-                    ));
                 }
             }
         }
@@ -2411,6 +2530,22 @@ pub fn normalized_model(t: &Template) -> Value {
                     .collect();
                 m.insert("dimensions".into(), Value::Array(dims));
             }
+            // Relevance rules in canonical form (only when present:
+            // templates without rules keep their hash).
+            let rel = canonical_relevance(c);
+            if !rel.is_empty() {
+                let arr: Vec<Value> = rel
+                    .iter()
+                    .map(|(p, sources)| {
+                        let within: Vec<Value> = sources
+                            .iter()
+                            .map(|(c, q)| json!({"class": c, "positions": q}))
+                            .collect();
+                        json!({"positions": p, "within": within})
+                    })
+                    .collect();
+                m.insert("relevance".into(), Value::Array(arr));
+            }
             let mut params: Vec<&Parameter> = c.parameters.iter().collect();
             params.sort_by_key(|p| fold(&p.name));
             if !params.is_empty() {
@@ -2473,7 +2608,7 @@ pub fn normalized_model(t: &Template) -> Value {
         root.insert("audit_rules".into(), rules);
     }
 
-    // seed: entities sorted by (class, effective name); memberships sorted.
+    // seed: entities sorted by (class, effective name).
     if let Some(seed) = &t.seed {
         let mut sm = Map::new();
         if !seed.entities.is_empty() {
@@ -2493,25 +2628,6 @@ pub fn normalized_model(t: &Template) -> Value {
                 })
                 .collect();
             sm.insert("entities".into(), Value::Array(arr));
-        }
-        if !seed.memberships.is_empty() {
-            let mut ms: Vec<&SeedMembership> = seed.memberships.iter().collect();
-            ms.sort_by_key(|m| {
-                (
-                    fold(&m.group.class),
-                    fold(&m.group.entity),
-                    fold(&m.member.class),
-                    fold(&m.member.entity),
-                )
-            });
-            let arr: Vec<Value> = ms
-                .iter()
-                .map(|m| {
-                    json!({"group": {"class": m.group.class, "entity": m.group.entity},
-                           "member": {"class": m.member.class, "entity": m.member.entity}})
-                })
-                .collect();
-            sm.insert("memberships".into(), Value::Array(arr));
         }
         if !sm.is_empty() {
             root.insert("seed".into(), Value::Object(sm));

@@ -110,6 +110,29 @@ pub struct WriteOptions {
     /// such a batch opts into [`CoveredWrites::DeleteWins`]. Meaningless
     /// outside the `api` entry points (like `expect_commit`).
     pub covered_writes: CoveredWrites,
+    /// Widen the save to the entities its object deletes and purges leave
+    /// without relevance support (specs/membership_roles §5.4, owner
+    /// decisions Q4 and O4): instead of refusing the save, close them too,
+    /// transitively (a closed dependent can be another rule's support), and
+    /// list them in [`WriteReport::deleted_dependents`]. Off by default
+    /// (RESTRICT: the save is refused with
+    /// [`crate::error::DbError::RelevanceViolation`]).
+    ///
+    /// It applies to the whole save: the relevance check runs once, at
+    /// the end of the save, and cannot attribute a closed support to one
+    /// request. The widened deletes go through the object-delete guards
+    /// and take the save's strictest options: the save is refused (with
+    /// [`crate::error::DbError::Api`], nothing written) when a dependent
+    /// has a value this save writes, or was created, revised or given an
+    /// activation by it; when an object delete of the save says
+    /// `cascade: false` and a dependent has dependent rows (values,
+    /// activations, …) or N-D entities that use it; and when a purge of
+    /// the save lacks `allow_outside_scope` and a dependent has N-D
+    /// entities that use it. Only a support closed by a delete widens: an
+    /// entity created without support, or left without it by a change of
+    /// its rule, is refused either way. Meaningless outside the `api`
+    /// entry points (like `expect_commit`).
+    pub delete_dependents: bool,
 }
 
 /// The policy for a value write that a delete in the same `api::commit`
@@ -657,13 +680,17 @@ pub struct WriteReport {
     /// structured result, not a warning, so the CLI's exhaustive `WarningKind`
     /// match is untouched.
     pub object_deletes: Vec<ObjectDeleteOutcome>,
-    /// Per-item outcomes of any structural (create/rename/set-ranks/activation/
-    /// membership) changes in this commit.
+    /// Per-item outcomes of any structural (create/rename/set-ranks/activation)
+    /// changes in this commit.
     /// Empty for pure value work. Additive, like `object_deletes`.
     pub structural: Vec<StructuralOutcome>,
     /// Per-request outcomes of any purges in this commit.
     /// Additive, like `object_deletes`.
     pub purges: Vec<PurgeOutcome>,
+    /// The entities this commit closed because its deletes left them
+    /// without relevance support ([`WriteOptions::delete_dependents`]), in
+    /// the order they were closed.
+    pub deleted_dependents: Vec<DeletedDependent>,
     /// Set when the database file's read surface was older than this
     /// build's and the refresh that runs before the write failed (a user
     /// table holding a reserved read-surface name): the write itself went
@@ -816,6 +843,21 @@ pub struct ObjectDeleteOpts {
     pub cascade: bool,
 }
 
+/// An entity a save closed because its deletes left it without relevance
+/// support ([`WriteOptions::delete_dependents`],
+/// [`WriteReport::deleted_dependents`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedDependent {
+    pub class: String,
+    pub entity: String,
+    pub id: i64,
+    /// The closed supporting entity it depended on: (class, entity).
+    pub support: (String, String),
+    /// What its close-out closed (the entity, its identity rows and its
+    /// dependents, the N-D entities that use it included).
+    pub closed_out: CascadeCounts,
+}
+
 /// Per-dependent-table close-out count.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableCount {
@@ -878,14 +920,6 @@ pub struct ObjectDeleteOutcome {
 // (lookup-only, never auto-created — the opposite of the value path), except
 // the `Create*` ops and the scenario auto-create inside SetScenarioAlternatives.
 // ---------------------------------------------------------------------------
-
-/// One `(class, name)` entity address — a group/member endpoint for membership,
-/// resolved strictly. Mirrors the delete side's `(class, ObjectRef::Name)`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct EntityAddr {
-    pub class: String,
-    pub name: String,
-}
 
 /// A sanctioned create/update of a structural (non-value) object, applied inside
 /// `api::commit`' atomic commit. Removal is
@@ -958,7 +992,7 @@ pub enum StructuralChange {
     /// this point of the call, with [`StructuralChange::RenameAlternative`]'s
     /// rules (effects, description, swaps, old-name references). The id is
     /// preserved, so elements, N-D entities that use it, activations,
-    /// memberships, values, locations and metadata follow; nothing else is
+    /// values, locations and metadata follow; nothing else is
     /// rewritten. Names are unique per class, and a class's entity names
     /// must also stay unique across every class set the class belongs to.
     ///
@@ -976,8 +1010,7 @@ pub enum StructuralChange {
     /// ignores it); `Some("")` stores no description. `role` (default
     /// [`ClassRole::Plain`]) is the new class's role, checked against `dims`;
     /// on an existing class a stated role must equal its role (change it
-    /// with [`StructuralChange::SetClassRole`]). A class created with
-    /// [`ClassRole::Group`] can get members later in the same call.
+    /// with [`StructuralChange::SetClassRole`]).
     CreateClass {
         name: String,
         dims: Vec<String>,
@@ -986,14 +1019,18 @@ pub enum StructuralChange {
         role: Option<ClassRole>,
     },
     /// Versioned change of an existing class's role ([`ClassRole`]):
-    /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one.
-    /// Moving a class that has current membership rows (groups of the
-    /// class) away from `Group`, or a class that has current entities
-    /// (links) away from its link role (to any other role, the other link
-    /// role included), is refused unless `allow_role_mismatch`: the data then
-    /// stays and no longer counts (resolution reads membership of group
-    /// classes and links of link classes only; the membership is reported
-    /// by `audit_membership_non_group_class`). An equal role is a NoOp.
+    /// `Group` needs a 0-D class, `Requires` and `Excludes` a 2-D one,
+    /// `Membership` and `MembershipParam` 2 or more dimensions with a class
+    /// of role `Group` at dimension 1 (set that class's role first, earlier
+    /// in the save). Entering `Membership` (also from `MembershipParam`) is
+    /// refused while the class has parameter definitions; a class leaves
+    /// `Group` only when no membership class has it at dimension 1 (no
+    /// override: change their role first, earlier in the save). Moving a
+    /// class that has current entities (links) away from its link role (to
+    /// any other role, the other link role included) is refused unless
+    /// `allow_role_mismatch`: the entities then stay and no longer count as
+    /// links (resolution reads links of link classes only); the flag covers
+    /// only that. An equal role is a NoOp.
     SetClassRole {
         class: String,
         role: ClassRole,
@@ -1041,23 +1078,76 @@ pub enum StructuralChange {
         value_list: Option<String>,
         description: Option<String>,
     },
-    /// Per-edge membership of `member` in group `group`. `alternative: None`
-    /// writes/updates the base row; Some(a) the alternative-scoped override.
-    /// `included: None` closes the current row; Some(b) sets `included = b`.
-    ///
-    /// A write that adds a row (`included: Some`) needs `group` to be of a
-    /// class with [`ClassRole::Group`], and is refused otherwise unless
-    /// `allow_role_mismatch` is true; such membership is ignored by the
-    /// resolution views and reported by `audit_membership_non_group_class`.
-    /// Closing a row is always allowed.
-    SetMembership {
-        group: EntityAddr,
-        member: EntityAddr,
-        alternative: Option<String>,
-        included: Option<bool>,
-        #[serde(default)]
-        allow_role_mismatch: bool,
+    /// Declarative: the relevance rule of `class` on `positions` is exactly
+    /// `within` (specs/membership_roles §5). An entity of `class` is valid
+    /// iff its elements at `positions` are the elements at the positions of
+    /// some source of `within` in some current entity of that source's
+    /// class; several rules of one class must all hold. `positions` are
+    /// 1-based dimension positions of `class`, distinct, at least one; each
+    /// source names another class and as many of its positions, pairwise of
+    /// compatible types (the same class, a class and a class set containing
+    /// it, or two class sets with a common member). The rule's identity is
+    /// (`class`, `positions` in ascending order, each source's positions
+    /// permuted with them). An empty `within` drops the rule. Checked
+    /// statically when applied; the data is checked once, at the end of the
+    /// save: the save is refused with [`crate::error::DbError::RelevanceViolation`]
+    /// when any entity is left without support. Outcome
+    /// [`StructuralKind::RelevanceRule`] with the class id: `Created`,
+    /// `Updated` (sources changed), `Cleared` (dropped) or `NoOp`.
+    SetRelevanceRule {
+        class: String,
+        positions: Vec<u32>,
+        within: Vec<RelevanceSource>,
     },
+}
+
+/// One source of a relevance rule ([`StructuralChange::SetRelevanceRule`]):
+/// a class and as many of its dimension positions (1-based) as the rule
+/// has.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelevanceSource {
+    pub class: String,
+    pub positions: Vec<u32>,
+}
+
+/// One entity a save would leave without relevance support
+/// ([`crate::error::DbError::RelevanceViolation`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelevanceViolation {
+    /// The ruled class and the entity, by their current names.
+    pub class: String,
+    pub entity: String,
+    /// The rule's positions (ascending) and the entity's elements there,
+    /// by name: the unsupported sub-tuple.
+    pub positions: Vec<u32>,
+    pub elements: Vec<String>,
+    /// The rule's current sources: class name and positions.
+    pub within: Vec<(String, Vec<u32>)>,
+    pub cause: ViolationCause,
+}
+
+/// Why a [`RelevanceViolation`] was checked in this save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViolationCause {
+    /// The entity was created in this save.
+    Created,
+    /// An entity that supported it (`class`, `entity`) was closed in this
+    /// save.
+    SupportClosed { class: String, entity: String },
+    /// The rule was set, changed, or lost a source in this save.
+    RuleChanged,
+}
+
+impl ViolationCause {
+    /// The snake_case tag (`created`, `support_closed`, `rule_changed`).
+    pub fn tag(&self) -> &'static str {
+        match self {
+            ViolationCause::Created => "created",
+            ViolationCause::SupportClosed { .. } => "support_closed",
+            ViolationCause::RuleChanged => "rule_changed",
+        }
+    }
 }
 
 /// The role of an entity class (`entity_class.role`).
@@ -1067,8 +1157,7 @@ pub enum ClassRole {
     /// No special role.
     #[default]
     Plain,
-    /// A 0-D class whose entities are groups: membership rows may name only
-    /// a group of a `Group` class (unless the write allows otherwise).
+    /// A 0-D class whose entities are groups.
     Group,
     /// A 2-D link class: a link (a, b) reads "a requires b"
     /// (`requires_edge`). In a scenario where the link applies, an explicit
@@ -1080,16 +1169,27 @@ pub enum ClassRole {
     /// (`excludes_edge`). No effect on resolution; reported by the advisory
     /// `audit_excludes_violation`.
     Excludes,
+    /// An N-D class (2 or more dimensions) whose dimension 1 is a class of
+    /// role `Group`: an entity (g, m2, …, mn) says the tuple (m2, …, mn) is
+    /// a member of the group g (`group_member`). No parameter definitions.
+    /// Its entities are ordinary N-D entities (the element rule; no
+    /// propagation from a group to its members).
+    Membership,
+    /// `Membership` whose entities also carry parameters.
+    MembershipParam,
 }
 
 impl ClassRole {
-    /// The stored tag (`'plain'`, `'group'`, `'requires'`, `'excludes'`).
+    /// The stored tag (`'plain'`, `'group'`, `'requires'`, `'excludes'`,
+    /// `'membership'`, `'membership_param'`).
     pub fn tag(self) -> &'static str {
         match self {
             ClassRole::Plain => "plain",
             ClassRole::Group => "group",
             ClassRole::Requires => "requires",
             ClassRole::Excludes => "excludes",
+            ClassRole::Membership => "membership",
+            ClassRole::MembershipParam => "membership_param",
         }
     }
 
@@ -1100,6 +1200,8 @@ impl ClassRole {
             "group" => Some(ClassRole::Group),
             "requires" => Some(ClassRole::Requires),
             "excludes" => Some(ClassRole::Excludes),
+            "membership" => Some(ClassRole::Membership),
+            "membership_param" => Some(ClassRole::MembershipParam),
             _ => None,
         }
     }
@@ -1111,13 +1213,32 @@ impl ClassRole {
         matches!(self, ClassRole::Requires | ClassRole::Excludes)
     }
 
+    /// Whether this is a membership role (`Membership` or
+    /// `MembershipParam`): an N-D class whose dimension 1 is a group class.
+    pub fn is_membership(self) -> bool {
+        matches!(self, ClassRole::Membership | ClassRole::MembershipParam)
+    }
+
     /// The number of dimensions a class of this role must have, if fixed:
-    /// 0 for `Group`, 2 for the link roles.
+    /// 0 for `Group`, 2 for the link roles. `None` for the membership
+    /// roles, whose shape (2 or more dimensions, a group class at
+    /// dimension 1) is checked as a whole.
     pub fn required_dims(self) -> Option<usize> {
         match self {
-            ClassRole::Plain => None,
+            ClassRole::Plain | ClassRole::Membership | ClassRole::MembershipParam => None,
             ClassRole::Group => Some(0),
             ClassRole::Requires | ClassRole::Excludes => Some(2),
+        }
+    }
+
+    /// The smallest number of dimensions a class of this role may have: 2
+    /// for the membership roles (a group and at least one member
+    /// dimension), else the fixed count or 0.
+    pub fn min_dims(self) -> usize {
+        if self.is_membership() {
+            2
+        } else {
+            self.required_dims().unwrap_or(0)
         }
     }
 }
@@ -1136,10 +1257,11 @@ pub enum StructuralKind {
     Scenario,
     ScenarioRanking,
     Activation,
-    Membership,
     Entity,
     Class,
     Parameter,
+    /// A relevance rule; the outcome id is the ruled class's id.
+    RelevanceRule,
 }
 
 impl StructuralKind {
@@ -1151,10 +1273,10 @@ impl StructuralKind {
             StructuralKind::Scenario => "scenario",
             StructuralKind::ScenarioRanking => "scenario_ranking",
             StructuralKind::Activation => "activation",
-            StructuralKind::Membership => "membership",
             StructuralKind::Entity => "entity",
             StructuralKind::Class => "class",
             StructuralKind::Parameter => "parameter",
+            StructuralKind::RelevanceRule => "relevance_rule",
         }
     }
 }
@@ -1204,7 +1326,7 @@ pub struct StructuralOutcome {
     /// Position in the caller's `structural` vec.
     pub change_index: usize,
     pub kind: StructuralKind,
-    /// The affected/created object id (0 where n/a, e.g. a cleared membership).
+    /// The affected/created object id (0 where n/a, e.g. a cleared activation row).
     pub id: i64,
     pub effect: StructuralEffect,
 }
@@ -1221,8 +1343,8 @@ pub struct StructuralOutcome {
 ///
 /// **True replace.** A purge closes everything in its scope except exactly
 /// what the same call writes, at each scope's own level: a value key the
-/// call writes (unchanged ones included), an activation, membership or
-/// scenario ranking it sets, an object it names or creates. Sparing goes
+/// call writes (unchanged ones included), an activation or scenario
+/// ranking it sets, an object it names or creates. Sparing goes
 /// upward to the objects a spared row's identity references (an entity's
 /// class and elements, a parameter's class and bound list, …); a spared
 /// object keeps only its row and identity rows, and every dependent closes
@@ -1238,7 +1360,7 @@ pub enum PurgeScope {
         alternative: Option<String>,
     },
     /// Entities of one class (or all), with the full entity cascade: their
-    /// values, activations, memberships, locations, units, metadata and
+    /// values, activations, locations, units, metadata and
     /// annotations, and the N-D entities that use them as elements.
     Entities { class: Option<String> },
     /// Activation rows, of one class's entities (or all) and one
@@ -1247,10 +1369,8 @@ pub enum PurgeScope {
         class: Option<String>,
         alternative: Option<String>,
     },
-    /// Membership rows of the groups of one class (or all).
-    Memberships { group_class: Option<String> },
     /// Every alternative except those named, with their values,
-    /// activations, scoped memberships and scenario rankings.
+    /// activations and scenario rankings.
     Alternatives {
         #[serde(default)]
         except: Vec<String>,
@@ -1296,7 +1416,7 @@ pub struct PurgeRequest {
 }
 
 impl PurgeRequest {
-    /// A request with both opt-ins off.
+    /// A request with every opt-in off.
     pub fn new(scope: PurgeScope) -> Self {
         PurgeRequest {
             scope,
@@ -1321,7 +1441,7 @@ pub struct PurgeOutcome {
     pub objects: usize,
     /// What the call's own writes spared: `object_rows` the objects in
     /// scope that survived, `per_table` the dependent rows the call
-    /// re-states (values, activations, memberships, rankings, value
+    /// re-states (values, activations, rankings, value
     /// metadata).
     pub spared: CascadeCounts,
     /// Value-list bindings removed (`ValueLists` with
@@ -1351,6 +1471,13 @@ pub struct PurgePreview {
     /// It would close vocabulary that exists on a template-stamped
     /// database (refused without `allow_on_template`).
     pub template_stamped: bool,
+    /// The ruled classes (sorted) whose relevance support the request
+    /// closes: a current rule of a class that stays, with a source class
+    /// whose entities the request closes. The save checks those rules
+    /// (refused with [`crate::error::DbError::RelevanceViolation`], or,
+    /// with `delete_dependents`, widened to the dependents); the preview
+    /// does not run that check, so its counts leave the dependents out.
+    pub relevance_rules: Vec<String>,
 }
 
 /// Read-only preview of ONE object delete.

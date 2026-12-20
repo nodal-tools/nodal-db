@@ -112,7 +112,7 @@ pub struct ExtractReport {
 /// The derived views the head-mode self-check compares between the source
 /// and the extract. `*_current` views are left out on purpose: they apply the
 /// same predicate as the copy, so comparing them would prove nothing. These
-/// views JOIN across tables (resolution, membership and activation,
+/// views JOIN across tables (resolution and activation,
 /// effective units, the tier-spanning key set), which is where a missing
 /// row would show. The cell-exploding views (`value_rows`, `value_cells`,
 /// `value_array_cells`) stay in the test suite: unnesting every array twice
@@ -122,11 +122,10 @@ const DERIVED_VIEWS: &[&str] = &[
     "scenario_value_candidate",
     "scenario_value_resolved",
     "scenario_value_conflict",
-    "membership_resolved",
-    "membership_flat",
-    "membership_base_flat",
     "requires_edge",
     "excludes_edge",
+    "group_member",
+    "class_relevance",
     "entity_activation_own",
     "deact_edge",
     "entity_activation_resolved",

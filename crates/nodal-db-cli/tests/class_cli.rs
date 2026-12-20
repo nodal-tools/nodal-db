@@ -1,14 +1,12 @@
 //! End-to-end CLI test for `nodal-db class set-role` (the core behaviour is
-//! covered by the core's `tests/group_classes.rs` and
+//! covered by the core's `tests/membership_roles.rs` and
 //! `tests/link_roles.rs`; this pins the CLI surface: arguments, the
 //! refusals and the report).
 
 use std::path::Path;
 use std::process::Command;
 
-use nodal_db_core::api::commit_structural;
 use nodal_db_core::duckdb::Connection;
-use nodal_db_core::types::{EntityAddr, StructuralChange, WriteOptions};
 use nodal_db_core::verbs::{ensure_class, ensure_entity};
 
 fn bin() -> Command {
@@ -41,7 +39,7 @@ fn set_role(db: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
-fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
+fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("c.duckdb");
     let (ok, _, err) = run(bin().arg("init").arg(&db));
@@ -76,37 +74,37 @@ fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
     assert!(err.contains("role requires needs 2"), "{err}");
     let (ok, _, err) = set_role(&db, &["node", "refinement"]);
     assert!(!ok);
-    assert!(err.contains("plain, group, requires or excludes"), "{err}");
+    assert!(
+        err.contains("plain, group, requires, excludes, membership or membership_param"),
+        "{err}"
+    );
     let (ok, _, err) = set_role(&db, &["node", "grouping"]);
     assert!(!ok);
-    assert!(err.contains("plain, group, requires or excludes"), "{err}");
+    assert!(
+        err.contains("plain, group, requires, excludes, membership or membership_param"),
+        "{err}"
+    );
 
-    // With membership, leaving group needs --allow-role-mismatch.
-    commit_structural(
-        &db,
-        vec![StructuralChange::SetMembership {
-            group: EntityAddr {
-                class: "region".into(),
-                name: "r1".into(),
-            },
-            member: EntityAddr {
-                class: "node".into(),
-                name: "n1".into(),
-            },
-            alternative: None,
-            included: Some(true),
-            allow_role_mismatch: false,
-        }],
-        "t",
-        "m",
-        WriteOptions::default(),
-    )
-    .unwrap();
-    let (ok, _, err) = set_role(&db, &["region", "plain"]);
+    // The membership roles: dimension 1 a group class; the group class
+    // leaves `group` only after its membership classes (no override).
+    ensure_class(&db, "region__node", &["region".into(), "node".into()], "t").unwrap();
+    let (ok, _, err) = set_role(&db, &["pair", "membership"]);
     assert!(!ok);
-    assert!(err.contains("allow_role_mismatch"), "{err}");
-    assert_eq!(role(&db, "region"), "group");
-    let (ok, out, err) = set_role(&db, &["region", "plain", "--allow-role-mismatch"]);
+    assert!(err.contains("dimension 1 (node) has role plain"), "{err}");
+    let (ok, out, err) = set_role(&db, &["region__node", "membership_param"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("has role membership_param"), "{out}");
+    let (ok, _, err) = set_role(&db, &["region", "plain", "--allow-role-mismatch"]);
+    assert!(!ok);
+    assert!(
+        err.contains("is dimension 1 of membership class(es) \"region__node\""),
+        "{err}"
+    );
+    let (ok, _, err) = set_role(&db, &["region__node", "plain"]);
+    assert!(ok, "{err}");
+
+    // Leaving group needs no flag (a group's members are N-D entities).
+    let (ok, out, err) = set_role(&db, &["region", "plain"]);
     assert!(ok, "{err}");
     assert!(out.contains("has role plain"), "{out}");
     assert_eq!(role(&db, "region"), "plain");
@@ -125,4 +123,140 @@ fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes_and_membership() {
     let (ok, _, err) = set_role(&db, &["pair", "requires", "--allow-role-mismatch"]);
     assert!(ok, "{err}");
     assert_eq!(role(&db, "pair"), "requires");
+}
+
+#[test]
+fn set_relevance_sets_and_drops_a_rule_and_reports_violations() {
+    use nodal_db_core::verbs::set_class_role;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("r.duckdb");
+    let (ok, _, err) = run(bin().arg("init").arg(&db));
+    assert!(ok, "{err}");
+    for c in ["unit", "node", "flowGroup"] {
+        ensure_class(&db, c, &[], "t").unwrap();
+    }
+    set_class_role(
+        &db,
+        "flowGroup",
+        nodal_db_core::types::ClassRole::Group,
+        false,
+        "t",
+    )
+    .unwrap();
+    ensure_class(&db, "unit__inputNode", &["unit".into(), "node".into()], "t").unwrap();
+    ensure_class(
+        &db,
+        "flowGroup__unit__node",
+        &["flowGroup".into(), "unit".into(), "node".into()],
+        "t",
+    )
+    .unwrap();
+    for (c, e) in [
+        ("unit", "u1"),
+        ("unit", "u9"),
+        ("node", "n1"),
+        ("flowGroup", "fg"),
+    ] {
+        ensure_entity(&db, c, Some(e), &[], "t").unwrap();
+    }
+    ensure_entity(
+        &db,
+        "unit__inputNode",
+        None,
+        &["u1".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    let rel = |args: &[&str]| {
+        run(bin()
+            .args(["class", "set-relevance"])
+            .arg(&db)
+            .arg("flowGroup__unit__node")
+            .args(args))
+    };
+    let (ok, out, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode:1,2"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("relevance rule set on positions [2, 3]"),
+        "{out}"
+    );
+    let conn = Connection::open(&db).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM class_relevance", [], |r| r.get(0))
+        .unwrap();
+    conn.close().unwrap();
+    assert_eq!(n, 1);
+
+    // A member without support: the API error, with the violation listed.
+    let err = ensure_entity(
+        &db,
+        "flowGroup__unit__node",
+        None,
+        &["fg".into(), "u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("(u9, n1)"), "{err}");
+
+    // Refusals: a malformed --within, a static check.
+    let (ok, _, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode"]);
+    assert!(!ok);
+    assert!(err.contains("expected CLASS:POSITIONS"), "{err}");
+    let (ok, _, err) = rel(&["--positions", "2,3", "--within", "unit__inputNode:2,1"]);
+    assert!(!ok);
+    assert!(err.contains("can never equal"), "{err}");
+
+    // Purging the support of a member is refused (exit 1).
+    ensure_entity(
+        &db,
+        "unit__inputNode",
+        None,
+        &["u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    ensure_entity(
+        &db,
+        "flowGroup__unit__node",
+        None,
+        &["fg".into(), "u9".into(), "n1".into()],
+        "t",
+    )
+    .unwrap();
+    let out = bin()
+        .args(["purge"])
+        .arg(&db)
+        .args(["--scope", "entities", "--class", "unit__inputNode"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("relevance rule refused the save: 1 entit(y/ies) without support"),
+        "{err}"
+    );
+
+    // --delete-dependents closes the member too, and says so.
+    let (ok, out, err) = run(bin().args(["purge"]).arg(&db).args([
+        "--scope",
+        "entities",
+        "--class",
+        "unit__inputNode",
+        "--delete-dependents",
+    ]));
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(
+            "also deleted flowGroup__unit__node \"fg__u9__n1\" (its support unit__inputNode \"u9__n1\" was purged)"
+        ),
+        "{out}"
+    );
+
+    // No --within drops the rule.
+    let (ok, out, err) = rel(&["--positions", "2,3"]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("no relevance rule on positions [2, 3]"),
+        "{out}"
+    );
 }

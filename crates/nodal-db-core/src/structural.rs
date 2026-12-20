@@ -2,7 +2,7 @@
 //! [`crate::api::commit`].
 //!
 //! Every table these appliers touch (`alternative`, `scenario`,
-//! `scenario_alternative`, `entity_alternative`, `membership`, and — via the
+//! `scenario_alternative`, `entity_alternative`, and — via the
 //! `Create*` ops — `entity_class`, `entity`, `parameter_definition`) has ONE
 //! writer site: the appliers here are the connection-taking bodies that both
 //! the standalone verbs (their own-commit wrappers with an idempotent read
@@ -11,7 +11,7 @@
 //!
 //! History discipline (append-only close-out): create is a fresh row, rename
 //! is close + same-id successor (version+1), ranking is a contiguous `1..=n`
-//! minimal diff, activation/membership is the per-key close-out protocol. The
+//! minimal diff, activation is the per-key close-out protocol. The
 //! `valid_from == commit_id` **same-commit guard** edits a row created THIS
 //! commit in place (rename/flag) or physically DELETEs it (a close), never
 //! closing it (that would trip the span CHECK). An uncommitted insert was never
@@ -38,14 +38,13 @@ use crate::template::ir::{normalize_audit_rules, parse_audit_rules_doc};
 use crate::template::ir::{TypeDecl, DIM_KINDS, SCALAR_KINDS};
 use crate::template::reconcile::{
     insert_class_dim_row, insert_class_row, insert_definition_row, insert_entity_element_row,
-    insert_entity_row, insert_membership_row, insert_scenario_row, insert_type_member, read_ec_row,
-    read_pd_row, revise_alternative_row, revise_ec_row, revise_entity_row, revise_pd_row,
-    revise_scenario_row,
+    insert_entity_row, insert_scenario_row, insert_type_member, read_ec_row, read_pd_row,
+    revise_alternative_row, revise_ec_row, revise_entity_row, revise_pd_row, revise_scenario_row,
 };
 use crate::text::NameFolds;
 use crate::types::{
-    charset_ok, fold, ClassRole, EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind,
-    ObjectRef, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, WriteReport,
+    charset_ok, fold, ClassRole, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef,
+    StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, WriteReport,
 };
 
 // ---------------------------------------------------------------------------
@@ -178,25 +177,6 @@ fn apply_one(
                 apply_set_entity_activation(conn, c, class, entity, alternative, *active, folds)?;
             (StructuralKind::Activation, id, e)
         }
-        StructuralChange::SetMembership {
-            group,
-            member,
-            alternative,
-            included,
-            allow_role_mismatch,
-        } => {
-            let (id, e) = apply_set_membership(
-                conn,
-                c,
-                group,
-                member,
-                alternative.as_deref(),
-                *included,
-                *allow_role_mismatch,
-                folds,
-            )?;
-            (StructuralKind::Membership, id, e)
-        }
         StructuralChange::CreateEntity {
             class,
             name,
@@ -311,6 +291,34 @@ fn apply_one(
             )?;
             (StructuralKind::Parameter, id, e)
         }
+        StructuralChange::SetRelevanceRule {
+            class,
+            positions,
+            within,
+        } => {
+            let (id, e, targets) = crate::relevance::apply_set_relevance_rule(
+                conn,
+                c,
+                class,
+                positions,
+                within,
+                folds,
+                &mut touches.rule_drops,
+            )?;
+            // The rule's rows reference the ruled class and its sources: a
+            // purge spares them, and an object delete of this call may not
+            // reach them while a row of this call is live.
+            if touches.enabled {
+                touches.classes.extend(targets.iter().copied());
+            }
+            if !matches!(e, StructuralEffect::NoOp | StructuralEffect::Cleared) {
+                touches.row_refs.insert((ObjectKind::Class, id));
+                touches
+                    .row_refs
+                    .extend(targets.iter().map(|&t| (ObjectKind::Class, t)));
+            }
+            (StructuralKind::RelevanceRule, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -340,19 +348,20 @@ pub(crate) struct CallTouches {
     pub(crate) scenarios: HashSet<i64>,
     /// `(entity, alternative)` of every `SetEntityActivation`.
     pub(crate) activations: HashSet<(i64, i64)>,
-    /// `(group, member, alternative or 0)` of every `SetMembership`.
-    pub(crate) memberships: HashSet<(i64, i64, i64)>,
     /// The scenarios a `SetScenarioAlternatives` ranks.
     pub(crate) rankings: HashSet<i64>,
-    /// The objects a row this call wrote for a `SetEntityActivation`,
-    /// `SetMembership` or `SetScenarioAlternatives` references: the entity
-    /// (group and member), the scenario and the alternative. Always filled,
+    /// The objects a row this call wrote for a `SetEntityActivation` or
+    /// `SetScenarioAlternatives` references: the entity, the scenario and
+    /// the alternative. Always filled,
     /// purge or not: an object delete of this call that reaches one of them
     /// is refused (the same-commit guard would leave that row live and
     /// pointing at a closed object). The outcomes cannot say this: an
-    /// activation outcome carries only the entity, a membership outcome
-    /// only the group.
+    /// activation outcome carries only the entity.
     pub(crate) row_refs: HashSet<(ObjectKind, i64)>,
+    /// The relevance-rule rows a `SetRelevanceRule` of this call closed.
+    /// Always filled: the save's data check reads the rules as they stand
+    /// at its end ([`crate::relevance::RuleDrops`]).
+    pub(crate) rule_drops: crate::relevance::RuleDrops,
 }
 
 impl CallTouches {
@@ -376,12 +385,6 @@ impl CallTouches {
         if matches!(effect, StructuralEffect::NoOp | StructuralEffect::Cleared) {
             return Ok(());
         }
-        let entity = |a: &EntityAddr| -> Result<Option<i64>, DbError> {
-            match lookup_entity_class(conn, &a.class)? {
-                Some(cid) => lookup_entity(conn, cid, &a.name),
-                None => Ok(None),
-            }
-        };
         match change {
             StructuralChange::SetScenarioAlternatives { alternatives, .. } => {
                 self.row_refs.insert((ObjectKind::Scenario, object_id));
@@ -395,21 +398,6 @@ impl CallTouches {
                 self.row_refs.insert((ObjectKind::Entity, object_id));
                 if let Some(a) = lookup_alternative(conn, alternative)? {
                     self.row_refs.insert((ObjectKind::Alternative, a));
-                }
-            }
-            StructuralChange::SetMembership {
-                group,
-                member,
-                alternative,
-                ..
-            } => {
-                for e in [entity(group)?, entity(member)?].into_iter().flatten() {
-                    self.row_refs.insert((ObjectKind::Entity, e));
-                }
-                if let Some(n) = alternative {
-                    if let Some(a) = lookup_alternative(conn, n)? {
-                        self.row_refs.insert((ObjectKind::Alternative, a));
-                    }
                 }
             }
             _ => {}
@@ -431,12 +419,6 @@ impl CallTouches {
             return Ok(());
         }
         let alt = |n: &str| lookup_alternative(conn, n);
-        let entity = |a: &EntityAddr| -> Result<Option<i64>, DbError> {
-            match lookup_entity_class(conn, &a.class)? {
-                Some(cid) => lookup_entity(conn, cid, &a.name),
-                None => Ok(None),
-            }
-        };
         match change {
             StructuralChange::CreateAlternative { .. }
             | StructuralChange::RenameAlternative { .. } => {
@@ -459,30 +441,13 @@ impl CallTouches {
                     self.activations.insert((object_id, a));
                 }
             }
-            StructuralChange::SetMembership {
-                group,
-                member,
-                alternative,
-                ..
-            } => {
-                let a = match alternative {
-                    Some(n) => alt(n)?,
-                    None => Some(0),
-                };
-                if let (Some(g), Some(m), Some(a)) = (entity(group)?, entity(member)?, a) {
-                    self.entities.extend([g, m]);
-                    if a != 0 {
-                        self.alternatives.insert(a);
-                    }
-                    self.memberships.insert((g, m, a));
-                }
-            }
             StructuralChange::CreateEntity { .. } | StructuralChange::RenameEntity { .. } => {
                 self.entities.insert(object_id);
             }
             StructuralChange::CreateClass { .. }
             | StructuralChange::RenameClass { .. }
-            | StructuralChange::SetClassRole { .. } => {
+            | StructuralChange::SetClassRole { .. }
+            | StructuralChange::SetRelevanceRule { .. } => {
                 self.classes.insert(object_id);
             }
             StructuralChange::CreateParameter { .. } | StructuralChange::RenameParameter { .. } => {
@@ -660,10 +625,6 @@ impl CallRenames {
         };
         match change {
             StructuralChange::SetEntityActivation { class, entity, .. } => by_class(class, entity)?,
-            StructuralChange::SetMembership { group, member, .. } => {
-                by_class(&group.class, &group.name)?;
-                by_class(&member.class, &member.name)?;
-            }
             StructuralChange::RenameEntity { class, current, .. } => by_class(class, current)?,
             StructuralChange::CreateEntity {
                 class, elements, ..
@@ -1890,139 +1851,6 @@ fn insert_activation_row(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Membership — activation mirror with the base-row sentinel spelled out (M4)
-// ---------------------------------------------------------------------------
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_set_membership(
-    conn: &Connection,
-    c: i64,
-    group: &EntityAddr,
-    member: &EntityAddr,
-    alternative: Option<&str>,
-    included: Option<bool>,
-    allow_role_mismatch: bool,
-    folds: &mut NameFolds,
-) -> Result<(i64, StructuralEffect), DbError> {
-    let (gcid, gid) = resolve_entity_addr(conn, group, "group", folds)?;
-    let (_, mid) = resolve_entity_addr(conn, member, "member", folds)?;
-    let gate = MembershipGate::new(gcid, &group.name, allow_role_mismatch);
-    let alt_id: Option<i64> = match alternative {
-        Some(a) => Some(
-            find_alternative(conn, a)?
-                .ok_or_else(|| {
-                    DbError::Api(format!("set_membership: alternative {a:?} not found"))
-                })?
-                .noted(folds, "alternative", a),
-        ),
-        None => None,
-    };
-    // Base rows join `one_current_membership` on cur_a = coalesce(alt, 0), so a
-    // base lookup/close keys on cur_a = 0 (NEVER `alternative_id = ?` bound to
-    // NULL, which matches nothing); an insert stores NULL, never 0 (M4).
-    let cur_a: i64 = alt_id.unwrap_or(0);
-    let current = membership_current(conn, gid, mid, cur_a)?;
-    let effect = match (included, current) {
-        (None, None) => StructuralEffect::NoOp,
-        (Some(b), Some((cur, _, _))) if cur == b => StructuralEffect::NoOp,
-        (None, Some((_, _, vf))) => {
-            if vf == c {
-                conn.execute(
-                    "DELETE FROM membership \
-                     WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit = ?",
-                    params![gid, mid, cur_a, c],
-                )?;
-            } else {
-                conn.execute(
-                    "UPDATE membership SET valid_to_commit = ? \
-                     WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit < ?",
-                    params![c, gid, mid, cur_a, c],
-                )?;
-            }
-            StructuralEffect::Cleared
-        }
-        (Some(b), prev) => {
-            match prev {
-                Some((_, _, vf)) if vf == c => {
-                    // Created this commit: edit `included` in place (D-S5).
-                    conn.execute(
-                        "UPDATE membership SET included = ? \
-                         WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit = ?",
-                        params![b, gid, mid, cur_a, c],
-                    )?;
-                }
-                Some((_, v, _)) => {
-                    conn.execute(
-                        "UPDATE membership SET valid_to_commit = ? \
-                         WHERE cur_g = ? AND cur_m = ? AND cur_a = ? AND valid_from_commit < ?",
-                        params![c, gid, mid, cur_a, c],
-                    )?;
-                    insert_membership_row(conn, c, gid, mid, alt_id, b, v + 1, gate)?;
-                }
-                None => insert_membership_row(conn, c, gid, mid, alt_id, b, 1, gate)?,
-            }
-            StructuralEffect::Updated
-        }
-    };
-    let object_id = if matches!(effect, StructuralEffect::Cleared) {
-        0
-    } else {
-        gid
-    };
-    Ok((object_id, effect))
-}
-
-fn membership_current(
-    conn: &Connection,
-    gid: i64,
-    mid: i64,
-    cur_a: i64,
-) -> Result<Option<(bool, i64, i64)>, DbError> {
-    match conn.query_row(
-        "SELECT included, version, valid_from_commit FROM membership \
-         WHERE cur_g = ? AND cur_m = ? AND cur_a = ?",
-        params![gid, mid, cur_a],
-        |r| {
-            Ok((
-                r.get::<_, bool>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        },
-    ) {
-        Ok(v) => Ok(Some(v)),
-        Err(duckdb::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Resolve an entity address to `(class id, entity id)`.
-fn resolve_entity_addr(
-    conn: &Connection,
-    addr: &EntityAddr,
-    role: &str,
-    folds: &mut NameFolds,
-) -> Result<(i64, i64), DbError> {
-    let cid = find_entity_class(conn, &addr.class)?
-        .ok_or_else(|| {
-            DbError::Api(format!(
-                "set_membership: {role} class {:?} not found",
-                addr.class
-            ))
-        })?
-        .noted(folds, "entity_class", &addr.class);
-    let eid = find_entity(conn, cid, &addr.name)?
-        .ok_or_else(|| {
-            DbError::Api(format!(
-                "set_membership: {role} entity {}:{} not found",
-                addr.class, addr.name
-            ))
-        })?
-        .noted(folds, "entity", &addr.name);
-    Ok((cid, eid))
-}
-
 /// A `(bool, i64, i64)` current-row read keyed on two ids (activation), or
 /// `None` for no current row.
 fn opt_row3(
@@ -2110,7 +1938,9 @@ pub(crate) fn apply_create_entity_class(
         return Ok((cid, StructuralEffect::NoOp));
     }
     let role = role.unwrap_or_default();
-    check_role_dims(name, role, dims.len())?;
+    if let Some(e) = role_shape_error(name, role, dims.len(), None, "") {
+        return Err(DbError::Api(e));
+    }
     // Resolve every dimension class BEFORE inserting anything.
     let mut dim_ids: Vec<i64> = Vec::with_capacity(dims.len());
     for d in dims {
@@ -2123,6 +1953,16 @@ pub(crate) fn apply_create_entity_class(
             .noted(folds, "entity_class", d);
         dim_ids.push(id);
     }
+    if role.is_membership() {
+        let (d1, d1_role) = class_name_role(conn, dim_ids[0])?;
+        let dim1 = FirstDim::Class {
+            name: &d1,
+            role: d1_role,
+        };
+        if let Some(e) = role_shape_error(name, role, dims.len(), Some(dim1), STRUCTURAL_HINT) {
+            return Err(DbError::Api(e));
+        }
+    }
     let cid = insert_class_row(conn, c, name, description, true, false, None, role)?;
     for (i, did) in dim_ids.iter().enumerate() {
         insert_class_dim_row(conn, c, cid, (i + 1) as i64, Some(*did), None)?;
@@ -2131,31 +1971,131 @@ pub(crate) fn apply_create_entity_class(
 }
 
 // ---------------------------------------------------------------------------
-// Class roles (`entity_class.role`) and the membership gate
+// Class roles (`entity_class.role`)
 // ---------------------------------------------------------------------------
 
-/// A class of `role` must have the role's number of dimensions: 0 for a
-/// group class, 2 for a link class (`requires`, `excludes`).
-fn check_role_dims(class: &str, role: ClassRole, dims: usize) -> Result<(), DbError> {
-    match role.required_dims() {
-        Some(n) if n != dims => Err(DbError::Api(format!(
-            "class {class:?} has {dims} dimension(s); role {role} needs {n}"
-        ))),
-        _ => Ok(()),
+/// Dimension 1 of a class, as the role shape check sees it.
+pub(crate) enum FirstDim<'a> {
+    /// A class, with its current role (or, in a template, its declared one).
+    Class { name: &'a str, role: ClassRole },
+    /// A class set.
+    Set(&'a str),
+}
+
+/// The hint the structural paths add to a dimension-1 refusal.
+const STRUCTURAL_HINT: &str = "set {}'s role to group first, earlier in the save";
+
+/// The one role shape rule (specs/membership_roles §3.2), for every path
+/// that creates a class with a role or changes a role (structural
+/// `CreateClass` / `SetClassRole`, the verb, the template's static check
+/// and its `UpdateClass`). A class of `role` has the role's number of
+/// dimensions: 0 for a group class, 2 for a link class (`requires`,
+/// `excludes`); a membership class (`membership`, `membership_param`) has 2
+/// or more and a class of role `group` at dimension 1 (not a class set).
+/// `dim1` is `None` when the caller checks only the count (its dimensions
+/// are not resolved yet); `hint` (with `{}` for the dimension-1 class) is
+/// appended in parentheses to the dimension-1 refusal. `None` = valid.
+pub(crate) fn role_shape_error(
+    class: &str,
+    role: ClassRole,
+    dims: usize,
+    dim1: Option<FirstDim<'_>>,
+    hint: &str,
+) -> Option<String> {
+    if let Some(n) = role.required_dims() {
+        return (n != dims)
+            .then(|| format!("class {class:?} has {dims} dimension(s); role {role} needs {n}"));
+    }
+    if !role.is_membership() {
+        return None;
+    }
+    if dims < role.min_dims() {
+        return Some(format!(
+            "class {class:?} has {dims} dimension(s); role {role} needs {} or more",
+            role.min_dims()
+        ));
+    }
+    match dim1? {
+        FirstDim::Set(set) => Some(format!(
+            "class {class:?}: dimension 1 is the class set {set}; role {role} needs a group class"
+        )),
+        FirstDim::Class {
+            role: ClassRole::Group,
+            ..
+        } => None,
+        FirstDim::Class { name, role: have } => {
+            let hint = if hint.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", hint.replace("{}", name))
+            };
+            Some(format!(
+                "class {class:?}: dimension 1 ({name}) has role {have}; role {role} needs a \
+                 group class at dimension 1{hint}"
+            ))
+        }
     }
 }
 
-/// The number of current membership rows (base or alternative-scoped,
-/// included or excluded) whose group entity is a current entity of class
-/// `cid`.
-pub(crate) fn class_live_memberships(conn: &Connection, cid: i64) -> Result<i64, DbError> {
-    Ok(conn.query_row(
-        "SELECT count(*) FROM membership m \
-         JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL \
-         WHERE m.valid_to_commit IS NULL AND e.entity_class_id = ?",
+/// The refusal of a parameter definition on a class of role `membership`
+/// (every definition create path: structural `CreateParameter`, the verb
+/// `ensure_parameter`, the template loader, the bulk / segment auto-create).
+pub(crate) fn membership_definition_error(class: &str) -> String {
+    format!(
+        "class {class:?} has role membership: it cannot have parameter definitions \
+         (set its role to membership_param first)"
+    )
+}
+
+/// Refuse a new parameter definition on class `cid` when its role is
+/// `membership` (one point query of the class row).
+pub(crate) fn refuse_definition_on_membership(conn: &Connection, cid: i64) -> Result<(), DbError> {
+    let (name, role) = class_name_role(conn, cid)?;
+    if role == ClassRole::Membership {
+        return Err(DbError::Api(membership_definition_error(&name)));
+    }
+    Ok(())
+}
+
+/// The current name and role of class `cid`.
+fn class_name_role(conn: &Connection, cid: i64) -> Result<(String, ClassRole), DbError> {
+    let (name, role): (String, String) = conn.query_row(
+        "SELECT name, role FROM entity_class WHERE cur_id = ?",
         params![cid],
-        |r| r.get(0),
-    )?)
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((name, crate::template::reconcile::stored_role(&role)?))
+}
+
+/// The current membership-role classes whose dimension 1 is class `cid`,
+/// by name (what holds `cid` in the `group` role).
+pub(crate) fn membership_classes_over(conn: &Connection, cid: i64) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT ec.name FROM entity_class_dimension d \
+         JOIN entity_class ec ON ec.id = d.entity_class_id AND ec.valid_to_commit IS NULL \
+         WHERE d.valid_to_commit IS NULL AND d.position = 1 AND d.dimension_class_id = ? \
+           AND ec.role IN ('membership', 'membership_param') \
+         ORDER BY lower(ec.name)",
+    )?;
+    let v = stmt
+        .query_map(params![cid], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
+/// The refusal of leaving `group` while membership classes have the class
+/// at dimension 1 (no override).
+pub(crate) fn leaving_group_error(class: &str, over: &[String]) -> String {
+    let names: Vec<String> = over.iter().map(|n| format!("{n:?}")).collect();
+    format!(
+        "class {class:?} is dimension 1 of membership class(es) {}; set their role to plain first",
+        names.join(", ")
+    )
+}
+
+/// The refusal of entering `membership` with parameter definitions.
+pub(crate) fn membership_with_definitions_error(class: &str, n: i64) -> String {
+    format!("class {class:?} has {n} parameter definition(s); delete them first")
 }
 
 /// The number of current entities of class `cid`.
@@ -2170,11 +2110,13 @@ pub(crate) fn class_live_entities(conn: &Connection, cid: i64) -> Result<i64, Db
 /// The checks of a role change of class `cid` (named `class`) from `old`
 /// to `new`, on every path that sets a role of an existing class (the
 /// structural `SetClassRole`, the template's `UpdateClass`): the new role's
-/// dimension count; leaving `Group`, no current membership with a group of
-/// the class, and leaving a link role (`Requires`, `Excludes`: to any other
+/// shape ([`role_shape_error`]); entering `membership` (also from
+/// `membership_param`), no current parameter definition; leaving `group`,
+/// no current membership class with the class at dimension 1 (no
+/// override); leaving a link role (`Requires`, `Excludes`: to any other
 /// role, the other link role included), no current entity (link) of the
-/// class, unless `allow_role_mismatch` (the data then stays and no longer
-/// matches the role).
+/// class, unless `allow_role_mismatch` (the entities then stay and no
+/// longer count as links).
 pub(crate) fn check_role_change(
     conn: &Connection,
     cid: i64,
@@ -2186,12 +2128,50 @@ pub(crate) fn check_role_change(
     if old == new {
         return Ok(());
     }
-    let dims: i64 = conn.query_row(
-        "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
-        params![cid],
-        |r| r.get(0),
-    )?;
-    check_role_dims(class, new, dims as usize)?;
+    // (count, dimension-1 class name and role, dimension-1 set name)
+    let (dims, d1_class, d1_role, d1_set): (i64, Option<String>, Option<String>, Option<String>) =
+        conn.query_row(
+            "SELECT count(*), \
+                    max(dc.name) FILTER (WHERE d.position = 1), \
+                    max(dc.role) FILTER (WHERE d.position = 1), \
+                    max(cs.name) FILTER (WHERE d.position = 1) \
+             FROM entity_class_dimension d \
+             LEFT JOIN entity_class dc ON dc.id = d.dimension_class_id \
+              AND dc.valid_to_commit IS NULL \
+             LEFT JOIN class_set cs ON cs.id = d.dimension_class_set_id \
+              AND cs.valid_to_commit IS NULL \
+             WHERE d.cur_c = ?",
+            params![cid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+    let d1_role = d1_role
+        .map(|r| crate::template::reconcile::stored_role(&r))
+        .transpose()?;
+    let dim1 = match (&d1_class, d1_role, &d1_set) {
+        (Some(name), Some(role), _) => Some(FirstDim::Class { name, role }),
+        (_, _, Some(set)) => Some(FirstDim::Set(set)),
+        _ => None,
+    };
+    if let Some(e) = role_shape_error(class, new, dims as usize, dim1, STRUCTURAL_HINT) {
+        return Err(DbError::Api(e));
+    }
+    if new == ClassRole::Membership {
+        let n: i64 = conn.query_row(
+            "SELECT count(*) FROM parameter_definition \
+             WHERE entity_class_id = ? AND valid_to_commit IS NULL",
+            params![cid],
+            |r| r.get(0),
+        )?;
+        if n > 0 {
+            return Err(DbError::Api(membership_with_definitions_error(class, n)));
+        }
+    }
+    if old == ClassRole::Group {
+        let over = membership_classes_over(conn, cid)?;
+        if !over.is_empty() {
+            return Err(DbError::Api(leaving_group_error(class, &over)));
+        }
+    }
     if old.is_link() && !allow_role_mismatch {
         let n = class_live_entities(conn, cid)?;
         if n > 0 {
@@ -2199,18 +2179,6 @@ pub(crate) fn check_role_change(
                 "set_class_role: class {class:?} is a {old} class with {n} current \
                  entit(y/ies) (links); delete them first, or set allow_role_mismatch \
                  to keep them as {new} entities"
-            )));
-        }
-    }
-    if old == ClassRole::Group && !allow_role_mismatch {
-        let n = class_live_memberships(conn, cid)?;
-        if n > 0 {
-            return Err(DbError::Api(format!(
-                "set_class_role: class {class:?} has {n} current membership row(s) with a \
-                 group of the class; close them first (set_membership with included = \
-                 None earlier in the save, or a purge of memberships in an earlier save: \
-                 purges run after the structural changes), or set allow_role_mismatch to \
-                 keep them as membership outside a group class"
             )));
         }
     }
@@ -2238,54 +2206,6 @@ pub(crate) fn apply_set_class_role(
     row.role = role;
     revise_ec_row(conn, c, &row)?;
     Ok((cid, StructuralEffect::Updated))
-}
-
-/// How the one `membership` INSERT site gates a new row on its group's
-/// class role.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum MembershipGate<'a> {
-    /// Check that the group's class (`class_id`, resolved by the caller;
-    /// `group` names the group entity for the message) has role `group`.
-    Check { class_id: i64, group: &'a str },
-    /// The write set `allow_role_mismatch`.
-    Allowed,
-}
-
-impl<'a> MembershipGate<'a> {
-    /// The gate of a write with or without `allow_role_mismatch`.
-    pub(crate) fn new(class_id: i64, group: &'a str, allow_role_mismatch: bool) -> Self {
-        if allow_role_mismatch {
-            MembershipGate::Allowed
-        } else {
-            MembershipGate::Check { class_id, group }
-        }
-    }
-}
-
-/// Refuse a new membership row whose group is not of a class with role
-/// `group`, unless the gate is [`MembershipGate::Allowed`]. Called by the
-/// one `membership` INSERT site
-/// (`template::reconcile::insert_membership_row`), so every writer of
-/// membership rows is gated. Reads the class row by id (an index lookup),
-/// never the entity table.
-pub(crate) fn check_group_class(
-    conn: &Connection,
-    gate: MembershipGate<'_>,
-) -> Result<(), DbError> {
-    let MembershipGate::Check { class_id, group } = gate else {
-        return Ok(());
-    };
-    let row = read_ec_row(conn, class_id)?;
-    if row.role == ClassRole::Group {
-        return Ok(());
-    }
-    Err(DbError::Api(format!(
-        "set_membership: group {group:?} is of class {:?}, which is not a group class \
-         (role {}); set the class's role to group first (set_class_role, or role on \
-         create_class, earlier in the save), or set allow_role_mismatch on the \
-         membership write",
-        row.name, row.role
-    )))
 }
 
 /// The class shape (`cid` + ordered `(position, dim_class, dim_set)`), shared by
@@ -2783,24 +2703,6 @@ pub(crate) fn prepare_structural(
                     return Err(orphan("alternative", alternative));
                 }
             }
-            StructuralChange::SetMembership {
-                group,
-                member,
-                alternative,
-                ..
-            } => {
-                if clash_entity(&group.class, &group.name) {
-                    return Err(orphan("entity", &group.name));
-                }
-                if clash_entity(&member.class, &member.name) {
-                    return Err(orphan("entity", &member.name));
-                }
-                if let Some(a) = alternative {
-                    if clash_alt(a) {
-                        return Err(orphan("alternative", a));
-                    }
-                }
-            }
             StructuralChange::RenameAlternative {
                 current, new_name, ..
             } => {
@@ -2950,21 +2852,6 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             require_nonempty("entity", entity)?;
             require_nonempty("alternative", alternative)
         }
-        StructuralChange::SetMembership {
-            group,
-            member,
-            alternative,
-            ..
-        } => {
-            require_nonempty("group class", &group.class)?;
-            require_nonempty("group", &group.name)?;
-            require_nonempty("member class", &member.class)?;
-            require_nonempty("member", &member.name)?;
-            if let Some(a) = alternative {
-                require_nonempty("alternative", a)?;
-            }
-            Ok(())
-        }
         StructuralChange::CreateEntity {
             class,
             name,
@@ -2980,6 +2867,12 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             Ok(())
         }
         StructuralChange::SetClassRole { class, .. } => require_nonempty("class", class),
+        StructuralChange::SetRelevanceRule { class, within, .. } => {
+            require_nonempty("class", class)?;
+            within
+                .iter()
+                .try_for_each(|w| require_nonempty("class", &w.class))
+        }
         StructuralChange::CreateClass { name, dims, .. } => {
             require_charset("class", name)?;
             if dims.len() > 4 {

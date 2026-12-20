@@ -45,6 +45,7 @@ const DELETE_WINS: WriteOptions = WriteOptions {
     retain_content: None,
     expect_commit: None,
     covered_writes: CoveredWrites::DeleteWins,
+    delete_dependents: false,
 };
 
 // ---------------------------------------------------------------------------

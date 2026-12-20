@@ -259,12 +259,14 @@ enum Command {
     /// A versioned close-out: history is kept, nothing is removed and the
     /// file does not shrink. Refuses a reach outside the scope unless
     /// --allow-outside-scope, and on a template-stamped database a classes,
-    /// parameters or value-lists purge unless --allow-on-template.
+    /// parameters or value-lists purge unless --allow-on-template. A purge
+    /// that leaves entities without relevance support is refused unless
+    /// --delete-dependents (which closes them too).
     Purge {
         /// Target DuckDB file.
         db: PathBuf,
-        /// values, entities, activations, memberships, alternatives,
-        /// scenarios, classes, parameters or value-lists.
+        /// values, entities, activations, alternatives, scenarios,
+        /// classes, parameters or value-lists.
         #[arg(long)]
         scope: String,
         /// Class filter (values, entities, activations, parameters).
@@ -276,9 +278,6 @@ enum Command {
         /// Alternative filter (values, activations).
         #[arg(long)]
         alternative: Option<String>,
-        /// Group class filter (memberships).
-        #[arg(long)]
-        group_class: Option<String>,
         /// Names to keep (alternatives, classes, value-lists); repeatable.
         #[arg(long = "except")]
         except: Vec<String>,
@@ -289,6 +288,11 @@ enum Command {
         /// Allow closing template vocabulary on a template-stamped database.
         #[arg(long)]
         allow_on_template: bool,
+        /// Also close the entities the purge leaves without relevance
+        /// support (transitively), instead of refusing the purge. A save
+        /// option: it applies to the whole save (here, the one purge).
+        #[arg(long)]
+        delete_dependents: bool,
         /// Report what WOULD be closed and exit without writing.
         #[arg(long)]
         preview: bool,
@@ -318,28 +322,60 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ClassCommand {
-    /// Set a class's role: plain, group, requires or excludes.
+    /// Set a class's role: plain, group, requires, excludes, membership or
+    /// membership_param.
     ///
-    /// group: a 0-D class whose entities are groups; membership can be
-    /// written only with a group of a group class. requires, excludes: a
+    /// group: a 0-D class whose entities are groups. membership,
+    /// membership_param: a class of 2 or more dimensions whose dimension 1
+    /// is a group class; an entity (g, m, ...) says (m, ...) is a member of
+    /// g (read group_member); membership has no parameter definitions. A
+    /// group class leaves group only when no membership class has it at
+    /// dimension 1. requires, excludes: a
     /// 2-D link class; a link (a, b) reads "a requires b" (b deactivated
     /// makes a inactive) or "a excludes b" (they should not both be active;
     /// reported by audit_excludes_violation). A link applies per its own
-    /// activation rows only. Moving a class that has membership away from
-    /// group, or one that has entities away from its link role, needs
-    /// --allow-role-mismatch (the data stays and no longer counts). Makes
+    /// activation rows only. Moving a class that has entities away from its
+    /// link role needs --allow-role-mismatch (the entities stay and no
+    /// longer count as links). Makes
     /// no commit when nothing changes.
     SetRole {
         /// Target DuckDB file.
         db: PathBuf,
         /// The class (name; case-insensitive).
         class: String,
-        /// The role: plain, group, requires or excludes.
+        /// The role: plain, group, requires, excludes, membership or
+        /// membership_param.
         role: String,
-        /// Allow moving a class with membership away from group, or with
-        /// entities away from requires or excludes.
+        /// Allow moving a class with entities away from requires or
+        /// excludes.
         #[arg(long)]
         allow_role_mismatch: bool,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Set a class's relevance rule on some of its dimension positions.
+    ///
+    /// An entity of CLASS is valid only if its elements at --positions are
+    /// the elements at the positions of some --within source in a current
+    /// entity of that source's class (the sources are alternatives; several
+    /// rules of one class must all hold). Example: --positions 2,3 --within
+    /// unit__inputNode:1,2 --within unit__outputNode:1,2. The rule replaces
+    /// the class's rule on the same positions; no --within drops it. A save
+    /// that would leave entities without support is refused, listing them
+    /// (so is a rule over such entities). Read the rules from
+    /// class_relevance. Makes no commit when nothing changes.
+    SetRelevance {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// Its dimension positions, 1-based, comma-separated (e.g. 2,3).
+        #[arg(long, value_delimiter = ',', required = true)]
+        positions: Vec<u32>,
+        /// A source: CLASS:POSITIONS (e.g. unit__inputNode:1,2); repeatable.
+        #[arg(long = "within")]
+        within: Vec<String>,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
         user: Option<String>,
@@ -721,10 +757,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             class,
             parameter,
             alternative,
-            group_class,
             except,
             allow_outside_scope,
             allow_on_template,
+            delete_dependents,
             preview,
             user,
             message,
@@ -737,7 +773,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 "values" => &["class", "parameter", "alternative"],
                 "entities" | "parameters" => &["class"],
                 "activations" => &["class", "alternative"],
-                "memberships" => &["group-class"],
                 "alternatives" | "classes" | "value-lists" | "value_lists" => &["except"],
                 _ => &[],
             };
@@ -745,7 +780,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 ("class", class.is_some()),
                 ("parameter", parameter.is_some()),
                 ("alternative", alternative.is_some()),
-                ("group-class", group_class.is_some()),
                 ("except", !except.is_empty()),
             ] {
                 if given && !takes.contains(&flag) {
@@ -760,15 +794,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
                 "entities" => PurgeScope::Entities { class },
                 "activations" => PurgeScope::Activations { class, alternative },
-                "memberships" => PurgeScope::Memberships { group_class },
                 "alternatives" => PurgeScope::Alternatives { except },
                 "scenarios" => PurgeScope::Scenarios,
                 "classes" => PurgeScope::Classes { except },
                 "parameters" => PurgeScope::Parameters { class },
                 "value-lists" | "value_lists" => PurgeScope::ValueLists { except },
                 other => bail!(
-                    "unknown scope {other:?} (values, entities, activations, memberships, \
-                     alternatives, scenarios, classes, parameters, value-lists)"
+                    "unknown scope {other:?} (values, entities, activations, alternatives, \
+                     scenarios, classes, parameters, value-lists)"
                 ),
             };
             let req = PurgeRequest {
@@ -818,6 +851,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         );
                     }
                 }
+                if !p.relevance_rules.is_empty() {
+                    say!(
+                        "  closes relevance support of: {} (not previewed: the save refuses \
+                         the purge if an entity of these classes loses its support; with \
+                         --delete-dependents it closes those entities too, not counted here)",
+                        p.relevance_rules.join(", ")
+                    );
+                }
                 say!("(an upper bound: nothing is written, so nothing is spared)");
                 return Ok(());
             }
@@ -827,7 +868,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 vec![req],
                 &user,
                 &message,
-                nodal_db_core::types::WriteOptions::default(),
+                nodal_db_core::types::WriteOptions {
+                    delete_dependents,
+                    ..Default::default()
+                },
             )?;
             for w in &r.warnings {
                 if let nodal_db_core::types::WarningKind::PurgeLarge {
@@ -855,6 +899,15 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             );
             for tc in &o.closed_out.per_table {
                 say!("  {:<28} {:>10} rows", tc.table, tc.rows);
+            }
+            for d in &r.deleted_dependents {
+                say!(
+                    "  also deleted {} {:?} (its support {} {:?} was purged)",
+                    d.class,
+                    d.entity,
+                    d.support.0,
+                    d.support.1
+                );
             }
             Ok(())
         }
@@ -982,12 +1035,58 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
         } => {
             let role = nodal_db_core::types::ClassRole::parse(&role).ok_or_else(|| {
-                anyhow::anyhow!("role must be plain, group, requires or excludes, got {role:?}")
+                anyhow::anyhow!(
+                    "role must be plain, group, requires, excludes, membership or \
+                     membership_param, got {role:?}"
+                )
             })?;
             import::require_db(&db)?;
             let user = import::resolve_user_from(user.as_deref())?;
             nodal_db_core::verbs::set_class_role(&db, &class, role, allow_role_mismatch, &user)?;
             say!("class '{class}' has role {role}");
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetRelevance {
+                    db,
+                    class,
+                    positions,
+                    within,
+                    user,
+                },
+        } => {
+            let within = within
+                .iter()
+                .map(|w| {
+                    // The positions follow the LAST colon: a class name may
+                    // contain one.
+                    let (c, p) = w.rsplit_once(':').ok_or_else(|| {
+                        anyhow::anyhow!("--within {w:?}: expected CLASS:POSITIONS, e.g. arcs:1,2")
+                    })?;
+                    let positions = p
+                        .split(',')
+                        .map(|x| x.trim().parse::<u32>())
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "--within {w:?}: positions must be comma-separated numbers"
+                            )
+                        })?;
+                    Ok(nodal_db_core::types::RelevanceSource {
+                        class: c.to_string(),
+                        positions,
+                    })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            nodal_db_core::verbs::set_relevance_rule(&db, &class, &positions, &within, &user)?;
+            if within.is_empty() {
+                say!("class '{class}': no relevance rule on positions {positions:?}");
+            } else {
+                say!("class '{class}': relevance rule set on positions {positions:?}");
+            }
             Ok(())
         }
         Command::Template { command } => template::run(command),

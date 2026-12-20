@@ -13,9 +13,11 @@ entities with an inactive element (inactive_filter_PLAN §1.1; owner decisions
    or a sibling ``flextool-test`` / ``flextool-engine`` next to this repo.
    Skipped cleanly otherwise.
 
-Spine groups (``entity_group``) are not imported by the generic importer,
-so nodal-db's group -> member propagation (a documented difference) does not
-enter. Run as the other suites: ``.venv/bin/python -m pytest python/tests``.
+The synthetic source has no Spine groups (``entity_group``). The generic
+importer maps them to ``X__X`` membership links, which are ordinary N-D
+entities for activation (on by their class default, off with their group or
+member); a group never switches its members off. Run as the other suites:
+``.venv/bin/python -m pytest python/tests``.
 """
 
 from __future__ import annotations
@@ -112,13 +114,16 @@ def _matrix_spine(path):
         def act(c, byname, alt, on):
             db.add_update_item("entity_alternative", entity_class_name=c, entity_byname=byname,
                                alternative_name=alt, active=on)
-        act("u", ("uA",), "hi", False); act("u", ("uA",), "lo", True)   # inactive by rank
-        act("u", ("uB",), "hi", True); act("u", ("uB",), "lo", False)   # active by rank
+        act("u", ("uA",), "hi", False)                                  # inactive by rank
+        act("u", ("uA",), "lo", True)
+        act("u", ("uB",), "hi", True)                                   # active by rank
+        act("u", ("uB",), "lo", False)
         act("u", ("uD",), "out", False)                                 # outside: default
         act("u", ("uE",), "lo", False)
         act("n", ("nB",), "hi", True)
         act("n", ("nC",), "out", True)                                  # outside: default off
-        act("n", ("nD",), "lo", True); act("n", ("nD",), "hi", False)
+        act("n", ("nD",), "lo", True)
+        act("n", ("nD",), "hi", False)
         act("u__u", ("uX", "uA"), "hi", True)    # own active, element inactive
         act("u__n", ("uX", "nA"), "hi", True)    # own active, element default-inactive
         act("un__u", ("uX", "nA", "uX"), "hi", True)  # nested

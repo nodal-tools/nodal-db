@@ -2,7 +2,7 @@
 //! `commit` channel (structural_write_api_plan). Covers create/rename
 //! identity rows (incl. same-commit in-place edit + collision), A-min scenario
 //! ranking (rotation regression, minimal-diff, clear, no-op), per-edge
-//! activation + membership (base sentinel), the D-S9 creates, the
+//! activation, the D-S9 creates, the
 //! ObjectKind::Scenario delete cascade, the pure prepare-time guards, and one
 //! composed editor save.
 
@@ -19,7 +19,7 @@ use nodal_db_core::api::{
 };
 use nodal_db_core::schema_init::init_schema;
 use nodal_db_core::types::{
-    EntityAddr, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
+    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
     StructuralChange as SC, StructuralEffect as SE, WriteOptions, WriteReport,
 };
 
@@ -569,7 +569,7 @@ fn a_min_over_non_contiguous_ranks() {
 }
 
 // ---------------------------------------------------------------------------
-// Activation + membership
+// Activation
 // ---------------------------------------------------------------------------
 
 fn class(name: &str) -> SC {
@@ -684,39 +684,6 @@ fn same_commit_activation_inplace_flip() {
 }
 
 #[test]
-fn same_commit_membership_create_then_close() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fresh_db(&dir);
-    cs(
-        &db,
-        vec![class("node"), entity("node", "g"), entity("node", "m")],
-    );
-    nodal_db_core::verbs::set_class_role(
-        &db,
-        "node",
-        nodal_db_core::types::ClassRole::Group,
-        false,
-        "t",
-    )
-    .unwrap();
-    let addr = |n: &str| EntityAddr {
-        class: "node".into(),
-        name: n.into(),
-    };
-    let mem = |included| SC::SetMembership {
-        group: addr("g"),
-        member: addr("m"),
-        alternative: None,
-        included,
-        allow_role_mismatch: false,
-    };
-    // Create then close the base row in ONE commit: uncommitted insert DELETEd.
-    let r = cs(&db, vec![mem(Some(true)), mem(None)]);
-    assert_eq!(r.structural[1].effect, SE::Cleared);
-    assert_eq!(q1(&db, "SELECT count(*) FROM membership"), 0);
-}
-
-#[test]
 fn same_commit_create_entity_then_activate() {
     let dir = tempfile::tempdir().unwrap();
     let db = fresh_db(&dir);
@@ -743,99 +710,6 @@ fn same_commit_create_entity_then_activate() {
             "SELECT count(*) FROM entity_alternative WHERE valid_to_commit IS NULL"
         ),
         1
-    );
-}
-
-#[test]
-fn set_membership_base_and_scoped() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fresh_db(&dir);
-    cs(
-        &db,
-        vec![
-            class("node"),
-            entity("node", "g"),
-            entity("node", "m"),
-            create_alt("Base"),
-        ],
-    );
-    nodal_db_core::verbs::set_class_role(
-        &db,
-        "node",
-        nodal_db_core::types::ClassRole::Group,
-        false,
-        "t",
-    )
-    .unwrap();
-    let addr = |n: &str| EntityAddr {
-        class: "node".into(),
-        name: n.into(),
-    };
-
-    // Base row: stored alternative_id NULL, NEVER 0 (critique M4).
-    let r = cs(
-        &db,
-        vec![SC::SetMembership {
-            group: addr("g"),
-            member: addr("m"),
-            alternative: None,
-            included: Some(true),
-            allow_role_mismatch: false,
-        }],
-    );
-    assert_eq!(r.structural[0].effect, SE::Updated);
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE alternative_id IS NULL AND valid_to_commit IS NULL"
-        ),
-        1
-    );
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE alternative_id = 0"
-        ),
-        0
-    );
-
-    // Alternative-scoped override: stored alternative_id = Base id.
-    cs(
-        &db,
-        vec![SC::SetMembership {
-            group: addr("g"),
-            member: addr("m"),
-            alternative: Some("Base".into()),
-            included: Some(false),
-            allow_role_mismatch: false,
-        }],
-    );
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE alternative_id IS NOT NULL AND valid_to_commit IS NULL"
-        ),
-        1
-    );
-
-    // Base None-close via cur_a = 0: the base row closes, the scoped one stays.
-    let r = cs(
-        &db,
-        vec![SC::SetMembership {
-            group: addr("g"),
-            member: addr("m"),
-            alternative: None,
-            included: None,
-            allow_role_mismatch: false,
-        }],
-    );
-    assert_eq!(r.structural[0].effect, SE::Cleared);
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE alternative_id IS NULL AND valid_to_commit IS NULL"
-        ),
-        0
     );
 }
 

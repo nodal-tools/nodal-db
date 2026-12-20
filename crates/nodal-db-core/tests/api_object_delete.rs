@@ -178,9 +178,9 @@ fn blocker<'a>(bs: &'a [Blocker], table: &str) -> Option<&'a Blocker> {
 
 /// Seed alternative `alt` (auto-created by the first write) with one dependent
 /// in every alternative leg (§4a): value_scalar, value_array, value_long, plus
-/// the raw-inserted entity_alternative / scenario_alternative / membership /
+/// the raw-inserted entity_alternative / scenario_alternative /
 /// parameter_value_metadata rows. Returns nothing; counts are deterministic:
-/// scalar=1, array=1, long=3, and the four raw legs = 1 each.
+/// scalar=1, array=1, long=3, and the three raw legs = 1 each.
 fn seed_full_deps(db: &std::path::Path, alt: &str) {
     // Value tiers, through the one write pipeline (auto-creates `alt`, node
     // class, node_1, and the three parameter definitions).
@@ -220,7 +220,7 @@ fn seed_full_deps(db: &std::path::Path, alt: &str) {
         o(),
     )
     .expect("long");
-    // node_2 (a distinct entity, in Base) so membership has two members.
+    // node_2 (a distinct entity, in Base).
     write_parameter(
         db,
         "node",
@@ -251,12 +251,6 @@ fn seed_full_deps(db: &std::path::Path, alt: &str) {
                      (SELECT id FROM alternative WHERE cur_name=lower('{alt}')),
                      1, (SELECT max(id) FROM commit));
 
-             INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-             VALUES ((SELECT id FROM entity WHERE cur_name=lower('node_1')),
-                     (SELECT id FROM entity WHERE cur_name=lower('node_2')),
-                     (SELECT id FROM alternative WHERE cur_name=lower('{alt}')),
-                     TRUE, (SELECT max(id) FROM commit));
-
              INSERT INTO metadata_pair (name, value, valid_from_commit)
              VALUES ('note', 'x', (SELECT max(id) FROM commit));
              INSERT INTO value_metadata_link
@@ -275,7 +269,6 @@ const DEP_TABLES: &[&str] = &[
     "value_array",
     "value_long",
     "entity_alternative",
-    "membership",
     "scenario_alternative",
     "value_metadata_link",
 ];
@@ -290,7 +283,6 @@ fn live_dep_rows(db: &std::path::Path, a: i64) -> i64 {
         + count(db, &format!("SELECT count(*) FROM value_long WHERE alternative_id={a} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM value_array WHERE alternative_id={a}"))
         + count(db, &format!("SELECT count(*) FROM entity_alternative WHERE alternative_id={a} AND valid_to_commit IS NULL"))
-        + count(db, &format!("SELECT count(*) FROM membership WHERE alternative_id={a} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM scenario_alternative WHERE alternative_id={a} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM value_metadata_link WHERE alternative_id={a} AND valid_to_commit IS NULL"))
 }
@@ -396,12 +388,11 @@ fn cascade_closes_and_reports() {
     assert_eq!(per_table(cc, "value_array").unwrap().rows, 1);
     assert_eq!(per_table(cc, "value_long").unwrap().rows, 3);
     assert_eq!(per_table(cc, "entity_alternative").unwrap().rows, 1);
-    assert_eq!(per_table(cc, "membership").unwrap().rows, 1);
     assert_eq!(per_table(cc, "scenario_alternative").unwrap().rows, 1);
     assert_eq!(per_table(cc, "value_metadata_link").unwrap().rows, 1);
     assert_eq!(
         cc.total_rows,
-        1 + 1 + 1 + 3 + 1 + 1 + 1 + 1,
+        1 + 1 + 1 + 3 + 1 + 1 + 1,
         "headline = object + all deps"
     );
 
@@ -1495,8 +1486,7 @@ fn entity_names(batch: &RecordBatch) -> Vec<String> {
 // ENTITY object deletion (object_delete plan §4b/§4c, §6, §10 ruling 1, P3).
 //
 // Stage 1 exercises 0-D entities (flat legs, no recursion): value tiers +
-// entity_location / entity_alternative / membership (BOTH group and member
-// legs) / entity_parameter_unit / entity_metadata / parameter_value_metadata /
+// entity_location / entity_alternative / entity_parameter_unit / entity_metadata / parameter_value_metadata /
 // filtered semantic_annotation. run.tool_entity_id is EXCLUDED (immutable).
 // Stage 2 adds the N-D `Elements` tuple resolver (§4c, critique C6). Stage 3
 // adds the B1 recursive cascade: deleting an entity used as an element of a
@@ -1527,20 +1517,18 @@ const ENT_DEP_TABLES: &[&str] = &[
     "value_array",
     "entity_location",
     "entity_alternative",
-    "membership",
     "entity_parameter_unit",
     "object_metadata_link",
     "value_metadata_link",
     "semantic_annotation",
 ];
 
-/// Seed 0-D entity `node_1` with one live dependent in every entity leg (§4b),
-/// including BOTH membership legs (node_1 as group of node_2, and as member of
-/// node_2). Deterministic dependent counts: value_scalar=1, value_long=3,
-/// value_array=1, entity_location=1, entity_alternative=1, membership=2 (group +
-/// member, merged), entity_parameter_unit=1, entity_metadata=1,
-/// parameter_value_metadata=1, semantic_annotation=1 ⇒ dep total 13; object_rows
-/// = 1 (0-D has no identity tuple) ⇒ total_rows 14. Returns node_1's id.
+/// Seed 0-D entity `node_1` with one live dependent in every entity leg (§4b).
+/// Deterministic dependent counts: value_scalar=1, value_long=3,
+/// value_array=1, entity_location=1, entity_alternative=1,
+/// entity_parameter_unit=1, entity_metadata=1, parameter_value_metadata=1,
+/// semantic_annotation=1 ⇒ dep total 11; object_rows = 1 (0-D has no
+/// identity tuple) ⇒ total_rows 12. Returns node_1's id.
 fn seed_entity_deps(db: &std::path::Path) -> i64 {
     write_parameter(
         db,
@@ -1607,15 +1595,6 @@ fn seed_entity_deps(db: &std::path::Path) -> i64 {
                    (SELECT id FROM alternative WHERE cur_name=lower('Base')),
                    TRUE, (SELECT max(id) FROM commit));
 
-         -- node_1 as GROUP of node_2, and node_1 as MEMBER of node_2.
-         INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit)
-           VALUES ((SELECT id FROM entity WHERE cur_name=lower('node_1')),
-                   (SELECT id FROM entity WHERE cur_name=lower('node_2')),
-                   NULL, TRUE, (SELECT max(id) FROM commit)),
-                  ((SELECT id FROM entity WHERE cur_name=lower('node_2')),
-                   (SELECT id FROM entity WHERE cur_name=lower('node_1')),
-                   NULL, TRUE, (SELECT max(id) FROM commit));
-
          INSERT INTO entity_parameter_unit (entity_id, parameter_definition_id, unit_id, valid_from_commit)
            VALUES ((SELECT id FROM entity WHERE cur_name=lower('node_1')),
                    (SELECT id FROM parameter_definition WHERE cur_name=lower('demand')),
@@ -1643,16 +1622,13 @@ fn seed_entity_deps(db: &std::path::Path) -> i64 {
     count(db, "SELECT id FROM entity WHERE cur_name=lower('node_1')")
 }
 
-/// Live rows referencing entity `e` across the seeded entity legs (both
-/// membership legs). Takes the id so it survives the entity's own close-out.
+/// Live rows referencing entity `e` across the seeded entity legs. Takes the id so it survives the entity's own close-out.
 fn live_entity_deps(db: &std::path::Path, e: i64) -> i64 {
     count(db, &format!("SELECT count(*) FROM value_scalar WHERE entity_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM value_long WHERE entity_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM value_array WHERE entity_id={e}"))
         + count(db, &format!("SELECT count(*) FROM entity_location WHERE entity_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM entity_alternative WHERE entity_id={e} AND valid_to_commit IS NULL"))
-        + count(db, &format!("SELECT count(*) FROM membership WHERE group_entity_id={e} AND valid_to_commit IS NULL"))
-        + count(db, &format!("SELECT count(*) FROM membership WHERE member_entity_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM entity_parameter_unit WHERE entity_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM object_metadata_link WHERE object_type='entity' AND object_id={e} AND valid_to_commit IS NULL"))
         + count(db, &format!("SELECT count(*) FROM value_metadata_link WHERE entity_id={e} AND valid_to_commit IS NULL"))
@@ -1727,16 +1703,11 @@ fn entity_cascade_closes_and_reports() {
     assert_eq!(per_table(cc, "value_array").unwrap().rows, 1);
     assert_eq!(per_table(cc, "entity_location").unwrap().rows, 1);
     assert_eq!(per_table(cc, "entity_alternative").unwrap().rows, 1);
-    assert_eq!(
-        per_table(cc, "membership").unwrap().rows,
-        2,
-        "group + member legs merged"
-    );
     assert_eq!(per_table(cc, "entity_parameter_unit").unwrap().rows, 1);
     assert_eq!(per_table(cc, "object_metadata_link").unwrap().rows, 1);
     assert_eq!(per_table(cc, "value_metadata_link").unwrap().rows, 1);
     assert_eq!(per_table(cc, "semantic_annotation").unwrap().rows, 1);
-    assert_eq!(cc.total_rows, 1 + 13, "object + all deps");
+    assert_eq!(cc.total_rows, 1 + 11, "object + all deps");
 
     assert_eq!(
         count(

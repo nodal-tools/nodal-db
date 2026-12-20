@@ -328,19 +328,49 @@ pub fn set_class_active_by_default(
     })
 }
 
+/// Set the relevance rule of `class` on `positions` to exactly `within`
+/// (an empty `within` drops it), in its own commit: the own-commit form of
+/// [`StructuralChange::SetRelevanceRule`], with its static checks and the
+/// end-of-save data check (a rule over entities without support is
+/// refused with [`DbError::RelevanceViolation`]). Idempotent: an equal
+/// rule burns no commit.
+///
+/// [`StructuralChange::SetRelevanceRule`]: crate::types::StructuralChange::SetRelevanceRule
+pub fn set_relevance_rule(
+    db: &Path,
+    class: &str,
+    positions: &[u32],
+    within: &[crate::types::RelevanceSource],
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_relevance_rule {class}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetRelevanceRule {
+            class: class.to_string(),
+            positions: positions.to_vec(),
+            within: within.to_vec(),
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
 /// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
-/// entities are groups; membership rows may name only a group of a `Group`
-/// class unless the write sets `allow_role_mismatch`), the link roles
+/// entities are groups), the link roles
 /// `Requires` and `Excludes` (a 2-D class whose entities are links,
-/// `requires_edge` / `excludes_edge`) or `Plain`.
+/// `requires_edge` / `excludes_edge`), the membership roles `Membership`
+/// and `MembershipParam` (a group class at dimension 1; `group_member`) or
+/// `Plain`, with the checks of [`StructuralChange::SetClassRole`].
 /// The role is a versioned column of the class row
 /// (`entity_class.role`), so it follows renames and goes with the class.
 ///
-/// Moving a class that has current membership rows (groups of the class)
-/// away from `Group`, or one that has current entities (links) away from
-/// its link role, is refused unless `allow_role_mismatch`: the data then
-/// stays and no longer counts in resolution (the membership is reported by
-/// `audit_membership_non_group_class`). The own-commit
+/// Moving a class that has current entities (links) away from its link
+/// role is refused unless `allow_role_mismatch`: the entities then stay
+/// and no longer count as links in resolution. The own-commit
 /// form of [`StructuralChange::SetClassRole`] (one applier,
 /// `structural::apply_set_class_role`). Idempotent: an equal role burns no
 /// commit.
@@ -606,7 +636,11 @@ pub fn ensure_entity(
             &mut no_report(),
             &mut TupleIndex::new(Vec::new()),
         )
-        .map(|(id, _)| id)
+        .and_then(|(id, _)| {
+            // The relevance rules hold at the end of the commit (§5.4).
+            crate::relevance::check(conn, c, &Default::default())?;
+            Ok(id)
+        })
     })
 }
 

@@ -79,7 +79,6 @@ const MUST_BE_EMPTY: &[&str] = &[
     "audit_tier_intent",
     "audit_value_list_membership",
     "audit_value_link_version",
-    "audit_membership_cycle",
     "audit_requires_cycle",
     "audit_excludes_violation",
     "audit_history_tiling",
@@ -223,21 +222,13 @@ fn fresh_load_is_one_commit_audits_empty_and_stamped() {
         ),
         4 // demand 0.0, conversion_method, is_enabled "yes", co2_cap 20.0
     );
-    // Seed: 9 entities incl. the N-D ones; elements; one base membership.
+    // Seed: 9 entities incl. the N-D ones; elements.
     assert_eq!(
         q1(
             &db,
             "SELECT count(*) FROM entity WHERE valid_to_commit IS NULL"
         ),
         9
-    );
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE valid_to_commit IS NULL \
-                 AND alternative_id IS NULL"
-        ),
-        1
     );
     // The INES-shaped case (§8.2.2): flowpair's elements are entities of the
     // TRANSPOSED 2-D member classes, accepted through the class-set — and

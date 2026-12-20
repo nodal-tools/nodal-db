@@ -182,6 +182,22 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    RelevanceViolation,
+    ApiError,
+    "A save would leave entities without relevance support \
+     (DbError::RelevanceViolation): an entity of a class with a relevance \
+     rule (`class_relevance`) whose elements at the rule's positions are \
+     not the elements at the source positions of any current entity of the \
+     rule's sources, checked once at the end of the save. Nothing was \
+     written. Attribute `violations`: a list of dicts with `class`, \
+     `entity`, `positions`, `elements` (the unsupported sub-tuple, by \
+     name), `within` (list of (class, positions)), `cause` (\"created\", \
+     \"support_closed\" or \"rule_changed\") and, for support_closed, \
+     `support_class` and `support_entity`. Delete the dependents in the \
+     same save, or create their support. A subclass of ApiError."
+);
+create_exception!(
+    nodal_db,
     ValueMetadataUnstated,
     ApiError,
     "A save gave a new version to values that carry metadata links without \
@@ -611,7 +627,9 @@ impl Database {
     ///   `clear_index`). See `clear_values`.
     /// * `object_deletes`: list of dicts `{"kind": "entity"|"parameter"|
     ///   "alternative"|"class"|"scenario", "class"?: str, "name": str | "elements":
-    ///   [str], "cascade": bool}`.
+    ///   [str], "cascade": bool}`. A delete that leaves entities without
+    ///   relevance support raises `RelevanceViolation`, unless the save sets
+    ///   `delete_dependents` (below).
     /// * `structural`: list of dicts, each keyed on `"op"` (e.g.
     ///   `{"op": "create_scenario", "name": "high_hydro"}`,
     ///   `{"op": "set_scenario_alternatives", "scenario": "s", "alternatives":
@@ -626,12 +644,11 @@ impl Database {
     ///   `description`?, `allow_on_template`?), `create_parameter`,
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
-    ///   `allow_role_mismatch`?) and `set_membership` (`group`, `member`,
-    ///   `alternative`?, `included`?, `allow_role_mismatch`?: a row with a
-    ///   group whose class's role is not `"group"` is refused without it).
-    ///   `create_class` takes `role`? (`"plain"`, `"group"`, `"requires"`,
-    ///   `"excludes"`), so a class created as a group can get members in
-    ///   the same call. A rename keeps the id;
+    ///   `allow_role_mismatch`?), `set_relevance_rule` (`class`,
+    ///   `positions`, `within`: list of `{"class", "positions"}`; an empty
+    ///   `within` drops the rule). `create_class` takes `role`? (`"plain"`,
+    ///   `"group"`, `"requires"`, `"excludes"`, `"membership"`,
+    ///   `"membership_param"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
     ///   Within one call a rename may not take a name an earlier rename
@@ -641,11 +658,11 @@ impl Database {
     ///   `"allow_on_template": True`, else `TemplateStampedRename` lists the
     ///   refused items.
     /// * `purges`: list of dicts `{"scope": "values"|"entities"|"activations"|
-    ///   "memberships"|"alternatives"|"scenarios"|"classes"|"parameters"|
+    ///   "alternatives"|"scenarios"|"classes"|"parameters"|
     ///   "value_lists", <filters>, "allow_outside_scope"?,
     ///   "allow_on_template"?}`; filters: `class`, `parameter`, `alternative`
     ///   (values), `class` (entities, parameters), `class`, `alternative`
-    ///   (activations), `group_class` (memberships), `except` (alternatives,
+    ///   (activations), `except` (alternatives,
     ///   classes, value_lists). Run last, under the same commit: each closes
     ///   everything in its scope except exactly what the same call writes
     ///   (true replace). Outcomes land in the report's `"purges"` list.
@@ -684,6 +701,20 @@ impl Database {
     ///   even where the parameter says not to.
     /// * `covered_writes`: `"refuse"` (the default) or `"delete_wins"`; see
     ///   below.
+    /// * `delete_dependents`: applies to the whole save. The entities its
+    ///   object deletes and purges leave without relevance support are
+    ///   closed too, transitively, and listed in the report's
+    ///   `"deleted_dependents"` (dicts with `class`, `entity`, `id`,
+    ///   `support_class`, `support_entity`, `closed_out`), instead of
+    ///   raising `RelevanceViolation`. The widened deletes keep the
+    ///   object-delete guards and the save's strictest options: `ApiError`,
+    ///   nothing written, when a dependent has a value this save writes or
+    ///   was created, revised or given an activation by it; when an object
+    ///   delete has `cascade=False` and a dependent has dependent rows or
+    ///   N-D entities that use it; when a purge lacks `allow_outside_scope`
+    ///   and a dependent has N-D entities that use it. An entity created
+    ///   without support, or left without it by a rule change, is refused
+    ///   either way.
     ///
     /// Unchanged values are not rewritten (`values_unchanged`), and a call
     /// whose every item changes nothing (unchanged values, deletes that
@@ -705,7 +736,7 @@ impl Database {
                         object_deletes = None, purges = None, metadata = None, user,
                         message = String::new(), retain_content = None,
                         expect_commit = None, covered_writes = "refuse",
-                        value_metadata = None, clears = None))]
+                        value_metadata = None, clears = None, delete_dependents = false))]
     #[allow(clippy::too_many_arguments)]
     fn commit<'py>(
         &self,
@@ -723,6 +754,7 @@ impl Database {
         covered_writes: &str,
         value_metadata: Option<&Bound<'py, PyAny>>,
         clears: Option<&Bound<'py, PyAny>>,
+        delete_dependents: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let metadata = metadata_from_py(metadata, value_metadata)?;
         let mut clrs = Vec::new();
@@ -757,6 +789,7 @@ impl Database {
             retain_content,
             expect_commit,
             covered_writes,
+            delete_dependents,
         };
         // The one write entry point: every channel in one change set.
         let set = api::ChangeSet {
@@ -775,7 +808,7 @@ impl Database {
         report_to_py(py, &report)
     }
 
-    /// Apply structural (create/rename/set-ranks/activation/membership) changes
+    /// Apply structural (create/rename/set-ranks/activation) changes
     /// in one atomic commit — the structural-only convenience over
     /// `commit`. `changes` is a list of
     /// `"op"`-keyed dicts.
@@ -896,8 +929,10 @@ impl Database {
     /// `purges` for the request dicts). A purge keeps history and never
     /// shrinks the file. Returns the report; its `"purges"` list has one
     /// outcome per request (`closed_out`, `objects`, `spared`, `unbound`).
+    /// `delete_dependents`: as for `commit` (applies to the whole save).
     #[pyo3(signature = (requests, *, user, message = String::new(), retain_content = None,
-                        expect_commit = None))]
+                        expect_commit = None, delete_dependents = false))]
+    #[allow(clippy::too_many_arguments)]
     fn purge<'py>(
         &self,
         py: Python<'py>,
@@ -906,12 +941,14 @@ impl Database {
         message: String,
         retain_content: Option<bool>,
         expect_commit: Option<i64>,
+        delete_dependents: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let reqs = purge_requests_from_py(Some(requests))?;
         let path = self.path.clone();
         let opts = WriteOptions {
             retain_content,
             expect_commit,
+            delete_dependents,
             ..Default::default()
         };
         let report = py
@@ -923,8 +960,12 @@ impl Database {
 
     /// Read-only preview of purge requests: per request `objects`,
     /// `cascade` (rows it would close, per table), `outside_scope` (its reach
-    /// outside every request's scope) and `template_stamped`. Nothing is
-    /// written, so nothing is spared: the counts are upper bounds.
+    /// outside every request's scope), `template_stamped` and
+    /// `relevance_rules` (the ruled classes whose relevance support it
+    /// closes). Nothing is written, so nothing is spared, and the relevance
+    /// check does not run: the save refuses a purge that leaves an entity
+    /// of those classes without support, and with `delete_dependents` also
+    /// closes the dependents, which these counts leave out.
     fn preview_purge<'py>(
         &self,
         py: Python<'py>,
@@ -1199,17 +1240,19 @@ impl Database {
     }
 
     /// Set the role of `class_name`: `"group"` (a 0-D class whose entities
-    /// are groups; a `set_membership` with a group of another class is
-    /// refused unless it sets `allow_role_mismatch`), `"requires"` or
+    /// are groups), `"requires"` or
     /// `"excludes"` (a 2-D link class: a link (a, b) reads "a requires b",
     /// an explicit deactivation of b making a inactive, or "a excludes b",
     /// reported by `audit_excludes_violation` when both are active; a link
-    /// applies per its own activation rows only) or `"plain"`. Moving a
-    /// class with current membership away from `"group"`, or one with
-    /// entities away from its link role, is refused unless
-    /// `allow_role_mismatch=True` (the data
-    /// then stays and no longer counts; `audit_membership_non_group_class`
-    /// reports the membership). The role is the
+    /// applies per its own activation rows only), `"membership"` or
+    /// `"membership_param"` (2 or more dimensions with a group class at
+    /// dimension 1: an entity (g, m, …) says (m, …) is a member of g;
+    /// `"membership"` has no parameter definitions; read `group_member`)
+    /// or `"plain"`. Moving a
+    /// class with entities away from its link role is refused unless
+    /// `allow_role_mismatch=True` (the entities then stay and no longer
+    /// count as links); a group class leaves `"group"` only when no
+    /// membership class has it at dimension 1 (no override). The role is the
     /// `role` column of `entity_class_current`. Idempotent.
     #[pyo3(signature = (class_name, role, *, user, allow_role_mismatch = false))]
     fn set_class_role(
@@ -1227,6 +1270,32 @@ impl Database {
         })
         .map_err(db_err)
         .and_then(|v| with_notices(py, v))
+    }
+
+    /// Set the relevance rule of `class_name` on `positions` (1-based
+    /// dimension positions) to exactly `within`: a list of
+    /// `{"class": ..., "positions": [...]}` sources (or `(class, positions)`
+    /// pairs), OR'ed; an empty `within` drops the rule. An entity of the
+    /// class is valid iff its elements at `positions` are the elements at
+    /// a source's positions in some current entity of that source's
+    /// class; several rules of one class must all hold. The rule is
+    /// checked statically (`ApiError`), and the data at the end of the save
+    /// (`RelevanceViolation`, nothing written). Read the rules from
+    /// `class_relevance`. Idempotent (no commit when nothing changes).
+    #[pyo3(signature = (class_name, positions, within, *, user))]
+    fn set_relevance_rule(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        positions: Vec<u32>,
+        within: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let within = convert::relevance_sources_from_py(within)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_relevance_rule(&path, &class_name, &positions, &within, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
     }
 
     /// Drop an orphan value list at runtime. Refuses a list a current
@@ -1734,6 +1803,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ValueMetadataUnstated",
         py.get_type::<ValueMetadataUnstated>(),
     )?;
+    m.add("RelevanceViolation", py.get_type::<RelevanceViolation>())?;
     m.add("SchemaMismatch", py.get_type::<SchemaMismatch>())?;
     m.add("ReadSurfaceStale", py.get_type::<ReadSurfaceStale>())?;
     m.add(

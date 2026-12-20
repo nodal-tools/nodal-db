@@ -21,3 +21,16 @@ audit_metadata_reserved_dup
 # role became `requires` with the reverse orientation.
 realizes_edge
 audit_realizes_cycle
+#
+# Retired with the membership table (0.2.0, read surface 3.11): group
+# membership is stored as N-D entities of membership-role classes.
+membership_current
+membership_asof
+membership_in_group_class
+membership_resolved_in
+membership_resolved
+membership_flat_in
+membership_flat
+membership_base_flat
+audit_membership_cycle
+audit_membership_non_group_class

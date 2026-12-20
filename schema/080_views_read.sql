@@ -738,6 +738,26 @@ LEFT JOIN entity_class elc ON elc.id = el.entity_class_id AND elc.valid_to_commi
 WHERE e.valid_to_commit IS NULL
 GROUP BY ec.name, e.name, e.id;
 
+-- Relevance rules (the table relevance_rule): one row per
+-- current source of a current rule, with class names and the positions as
+-- lists (P ascending, Q permuted with it). A rule is the rows of one
+-- (class_id, positions); its sources are OR'ed, and several rules of one
+-- class must all hold. Structural: current entities, no scenario.
+-- @surface: stable
+CREATE VIEW class_relevance AS
+SELECT _cr_r.entity_class_id AS class_id,
+       _cr_k.name AS class,
+       CAST(string_split(_cr_r.positions, ',') AS INTEGER[]) AS positions,
+       _cr_r.target_class_id,
+       _cr_t.name AS target_class,
+       CAST(string_split(_cr_r.target_positions, ',') AS INTEGER[]) AS target_positions
+FROM relevance_rule _cr_r
+JOIN entity_class _cr_k
+  ON _cr_k.id = _cr_r.entity_class_id AND _cr_k.valid_to_commit IS NULL
+JOIN entity_class _cr_t
+  ON _cr_t.id = _cr_r.target_class_id AND _cr_t.valid_to_commit IS NULL
+WHERE _cr_r.valid_to_commit IS NULL;
+
 -- Resolved per-mode class presentation (Spine-Toolbox #2492): every current
 -- class gets a row; a class with no entity_class_display_mode row defaults to
 -- visible + its own display_order (greyed-not-hidden means a class is never

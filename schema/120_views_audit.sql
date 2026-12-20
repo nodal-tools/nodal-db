@@ -34,6 +34,14 @@ SELECT 'class_set_member', 'set=' || class_set_id, 'entity_class', member_class_
 FROM class_set_member WHERE valid_to_commit IS NULL
   AND member_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
 UNION ALL
+SELECT 'relevance_rule', 'class=' || entity_class_id || ',pos=' || positions, 'entity_class', entity_class_id
+FROM relevance_rule WHERE valid_to_commit IS NULL
+  AND entity_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
+SELECT 'relevance_rule', 'class=' || entity_class_id || ',pos=' || positions, 'entity_class', target_class_id
+FROM relevance_rule WHERE valid_to_commit IS NULL
+  AND target_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
 -- the FK-enforced import intent of #1015 lands here (deviation D1)
 SELECT 'entity_element', 'entity=' || entity_id || ',pos=' || position, 'entity', entity_id
 FROM entity_element WHERE valid_to_commit IS NULL
@@ -46,18 +54,6 @@ UNION ALL
 SELECT 'entity_location', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_location WHERE valid_to_commit IS NULL
   AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'entity', group_entity_id
-FROM membership WHERE valid_to_commit IS NULL
-  AND group_entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'entity', member_entity_id
-FROM membership WHERE valid_to_commit IS NULL
-  AND member_entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT 'membership', 'group=' || group_entity_id || ',member=' || member_entity_id, 'alternative', alternative_id
-FROM membership WHERE valid_to_commit IS NULL AND alternative_id IS NOT NULL
-  AND alternative_id NOT IN (SELECT id FROM alternative WHERE valid_to_commit IS NULL)
 UNION ALL
 SELECT 'entity_alternative', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_alternative WHERE valid_to_commit IS NULL
@@ -830,37 +826,7 @@ JOIN entity e ON e.id = ea.entity_id AND e.valid_to_commit IS NULL
 JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
 WHERE ea.valid_to_commit IS NULL AND ea.active = ec.active_by_default;
 
--- Membership cycles (an accepted residual risk, surfaced).
--- The base branch (scenario_id NULL) covers rank-0 membership so cycles are
--- visible even before any scenario exists (critique M2).
--- @surface: advisory
-CREATE VIEW audit_membership_cycle AS
-SELECT scenario_id, group_entity_id AS entity_id
-FROM membership_flat
-WHERE group_entity_id = member_entity_id
-UNION ALL
-SELECT NULL::BIGINT, group_entity_id
-FROM membership_base_flat
-WHERE group_entity_id = member_entity_id;
-
--- Membership outside the group classes: current membership rows (base or
--- alternative-scoped, included or excluded) whose current group entity is
--- of a class whose `role` is not 'group'. The core writes
--- such a row only when the write sets `allow_role_mismatch`; it also
--- appears when a class with membership leaves the 'group' role with that
--- flag, or through raw SQL. The resolution views ignore these rows
--- (`membership_in_group_class`); this audit is where they show.
--- @surface: advisory
-CREATE VIEW audit_membership_non_group_class AS
-SELECT e.entity_class_id AS group_class_id, m.group_entity_id, m.member_entity_id,
-       m.alternative_id, m.included
-FROM membership m
-JOIN entity e ON e.id = m.group_entity_id AND e.valid_to_commit IS NULL
-JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
-WHERE m.valid_to_commit IS NULL
-  AND ec.role <> 'group';
-
--- Requires cycles (sibling of the membership-cycle audit): the activation
+-- Requires cycles: the activation
 -- fixpoint terminates on a cycle via the distinct UNION, but a cycle (a
 -- requires b requires ... requires a) is a modelling error worth
 -- surfacing. Structural: every current requires link, whether it applies
@@ -883,6 +849,82 @@ reach(entity_id, required_id) AS (
   FROM reach r JOIN _arc_edge e ON e.entity_id = r.required_id
 )
 SELECT entity_id FROM reach WHERE entity_id = required_id;
+
+-- Group cycles: a group that is, through membership links whose member
+-- elements are groups, a member of itself (g contains h contains ... g).
+-- Edges g -> x for every current entity of a membership-role class with
+-- element 1 g and an element x at a position >= 2 whose class has role
+-- 'group'. Structural and advisory: membership links never propagate, so
+-- a cycle is only a modelling smell; nothing in core loops. Reports every
+-- entity reachable from itself. The edges are MATERIALIZED once, not
+-- re-joined per iteration (engine_rules §14).
+-- @surface: advisory
+CREATE VIEW audit_group_cycle AS
+WITH RECURSIVE
+_agc_edge AS MATERIALIZED (
+  SELECT DISTINCT g.element_entity_id AS group_id, x.element_entity_id AS member_id
+  FROM entity l
+  JOIN entity_class lc ON lc.id = l.entity_class_id AND lc.valid_to_commit IS NULL
+   AND lc.role IN ('membership', 'membership_param')
+  JOIN entity_element g ON g.entity_id = l.id AND g.position = 1 AND g.valid_to_commit IS NULL
+  JOIN entity_element x ON x.entity_id = l.id AND x.position > 1 AND x.valid_to_commit IS NULL
+  JOIN entity xe ON xe.id = x.element_entity_id AND xe.valid_to_commit IS NULL
+  JOIN entity_class xc ON xc.id = xe.entity_class_id AND xc.valid_to_commit IS NULL
+   AND xc.role = 'group'
+  WHERE l.valid_to_commit IS NULL
+),
+reach(group_id, member_id) AS (
+  SELECT group_id, member_id FROM _agc_edge
+  UNION
+  SELECT r.group_id, e.member_id
+  FROM reach r JOIN _agc_edge e ON e.group_id = r.member_id
+)
+SELECT group_id AS entity_id FROM reach WHERE group_id = member_id;
+
+-- Relevance violations (the rules of relevance_rule, class_relevance): the
+-- current entities that break a current relevance rule, i.e. whose
+-- elements at the rule's positions (`positions`, ascending; `element_ids`
+-- in that order) are not the elements at the target positions of any
+-- current entity of any of the rule's current sources. The writer refuses
+-- such saves; this covers files written by raw SQL or with a rule added
+-- outside the writer. Structural: no scenario, no activation. The rules
+-- are few, so their rows are MATERIALIZED once.
+-- @surface: advisory
+CREATE VIEW audit_relevance_violation AS
+WITH
+_arv_src AS MATERIALIZED (
+  SELECT entity_class_id AS class_id, positions, target_class_id,
+         CAST(string_split(positions, ',') AS INTEGER[]) AS p,
+         CAST(string_split(target_positions, ',') AS INTEGER[]) AS q
+  FROM relevance_rule WHERE valid_to_commit IS NULL
+),
+_arv_rule AS MATERIALIZED (
+  SELECT DISTINCT class_id, positions, p FROM _arv_src
+),
+_arv_cand AS (
+  SELECT r.class_id, r.positions, r.p, e.id AS entity_id,
+         list(x.element_entity_id ORDER BY x.position) AS element_ids
+  FROM _arv_rule r
+  JOIN entity e ON e.entity_class_id = r.class_id AND e.valid_to_commit IS NULL
+  JOIN entity_element x ON x.entity_id = e.id AND x.valid_to_commit IS NULL
+   AND list_contains(r.p, CAST(x.position AS INTEGER))
+  GROUP BY r.class_id, r.positions, r.p, e.id
+),
+_arv_sup AS (
+  SELECT s.class_id, s.positions,
+         list(y.element_entity_id ORDER BY list_position(s.q, CAST(y.position AS INTEGER)))
+           AS element_ids
+  FROM _arv_src s
+  JOIN entity f ON f.entity_class_id = s.target_class_id AND f.valid_to_commit IS NULL
+  JOIN entity_element y ON y.entity_id = f.id AND y.valid_to_commit IS NULL
+   AND list_contains(s.q, CAST(y.position AS INTEGER))
+  GROUP BY s.class_id, s.positions, s.target_class_id, s.q, f.id
+)
+SELECT c.class_id, c.entity_id, c.p AS positions, c.element_ids
+FROM _arv_cand c
+WHERE NOT EXISTS (SELECT 1 FROM _arv_sup s
+                  WHERE s.class_id = c.class_id AND s.positions = c.positions
+                    AND s.element_ids = c.element_ids);
 
 -- The requires violations of audit_requires_violation for `sid` (NULL =
 -- every current scenario, a scenario id = that one): the requires links
@@ -1132,10 +1174,11 @@ FROM (
     UNION ALL SELECT valid_to_commit FROM value_metadata_link
     UNION ALL SELECT valid_to_commit FROM entity_class UNION ALL SELECT valid_to_commit FROM class_set
     UNION ALL SELECT valid_to_commit FROM class_set_member UNION ALL SELECT valid_to_commit FROM entity_class_dimension
+    UNION ALL SELECT valid_to_commit FROM relevance_rule
     UNION ALL SELECT valid_to_commit FROM entity UNION ALL SELECT valid_to_commit FROM entity_element
     UNION ALL SELECT valid_to_commit FROM entity_location UNION ALL SELECT valid_to_commit FROM alternative
     UNION ALL SELECT valid_to_commit FROM scenario UNION ALL SELECT valid_to_commit FROM scenario_alternative
-    UNION ALL SELECT valid_to_commit FROM entity_alternative UNION ALL SELECT valid_to_commit FROM membership
+    UNION ALL SELECT valid_to_commit FROM entity_alternative
     UNION ALL SELECT valid_to_commit FROM units_of_measure UNION ALL SELECT valid_to_commit FROM parameter_value_list
     UNION ALL SELECT valid_to_commit FROM list_value UNION ALL SELECT valid_to_commit FROM parameter_definition
     UNION ALL SELECT valid_to_commit FROM entity_parameter_unit UNION ALL SELECT valid_to_commit FROM parameter_type

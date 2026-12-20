@@ -2549,3 +2549,57 @@ fn a_cleared_segment_dictionary_bomb_is_e6_before_it_is_decoded() {
     assert_error_leaves_db_untouched(&db, &out, "E6");
     assert!(String::from_utf8_lossy(&out.stderr).contains("at most 64 KiB"));
 }
+
+/// A segment whose parameter definition would be auto-created on a
+/// `membership` class fails (E6): such a class has no definitions (the
+/// role `membership_param` takes them). Nothing is written.
+#[test]
+fn auto_created_definition_on_a_membership_class_is_e6() {
+    use nodal_db_core::types::{ClassRole, StructuralChange as SC, WriteOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let db = init_db(dir.path());
+    let class = |name: &str, dims: &[&str], role| SC::CreateClass {
+        name: name.into(),
+        dims: dims.iter().map(|d| d.to_string()).collect(),
+        description: None,
+        role: Some(role),
+    };
+    let entity = |class: &str, name: Option<&str>, elements: &[&str]| SC::CreateEntity {
+        class: class.into(),
+        name: name.map(Into::into),
+        elements: elements.iter().map(|e| e.to_string()).collect(),
+        description: None,
+    };
+    nodal_db_core::api::commit_structural(
+        &db,
+        vec![
+            class("region", &[], ClassRole::Group),
+            class("node", &[], ClassRole::Plain),
+            class("region__node", &["region", "node"], ClassRole::Membership),
+            entity("region", Some("r1"), &[]),
+            entity("node", Some("n1"), &[]),
+            entity("region__node", None, &["r1", "n1"]),
+        ],
+        "tester",
+        "setup",
+        WriteOptions::default(),
+    )
+    .unwrap();
+    let before = commits(&db);
+    let file = write_file(
+        dir.path(),
+        "membership.arrows",
+        &long_segment("region__node", "w", 1, &[("r1__n1", 0, 1.0)]),
+    );
+    let out = import(&db, &file, &["--alternative", "Base", "--user", "tester"]);
+    assert!(!out.status.success(), "import must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("E6")
+            && stderr.contains(
+                "class \"region__node\" has role membership: it cannot have parameter definitions"
+            ),
+        "{stderr}"
+    );
+    assert_eq!(commits(&db), before, "nothing imported");
+}

@@ -84,7 +84,6 @@ pub(crate) fn nfc_request(r: &mut PurgeRequest, n: &mut Normalized) {
             opt(class, n);
             opt(alternative, n);
         }
-        PurgeScope::Memberships { group_class } => opt(group_class, n),
         PurgeScope::Alternatives { except }
         | PurgeScope::Classes { except }
         | PurgeScope::ValueLists { except } => except.iter_mut().for_each(|s| n.nfc_in_place(s)),
@@ -131,7 +130,6 @@ pub(crate) fn validate_requests(reqs: &[PurgeRequest]) -> Result<(), DbError> {
                 opt("class", class)?;
                 opt("alternative", alternative)?;
             }
-            PurgeScope::Memberships { group_class } => opt("group class", group_class)?,
             PurgeScope::Alternatives { except } => {
                 for s in except {
                     blank("alternative", s)?;
@@ -167,9 +165,6 @@ pub(crate) enum Scope {
     Activations {
         class: Option<i64>,
         alternative: Option<i64>,
-    },
-    Memberships {
-        group_class: Option<i64>,
     },
     Alternatives {
         except: Vec<i64>,
@@ -291,9 +286,6 @@ fn resolve_one(
         } => Scope::Activations {
             class: opt_class(c, folds, &mut class)?,
             alternative: a.as_deref().map(|n| alternative(n, folds)).transpose()?,
-        },
-        PurgeScope::Memberships { group_class } => Scope::Memberships {
-            group_class: opt_class(group_class, folds, &mut class)?,
         },
         PurgeScope::Alternatives { except } => Scope::Alternatives {
             except: except
@@ -655,22 +647,6 @@ fn fill_survivors(conn: &Connection, call: &PurgeCall<'_>) -> Result<(), DbError
             [list(e), list(a)],
         )?;
     }
-    if !t.memberships.is_empty() {
-        let (mut g, mut m, mut a) = (Vec::new(), Vec::new(), Vec::new());
-        for &(x, y, z) in &t.memberships {
-            g.push(x);
-            m.push(y);
-            a.push(z);
-        }
-        exec(
-            conn,
-            &format!(
-                "INSERT INTO {SURV_MEMBERSHIP} SELECT unnest(?::BIGINT[]), unnest(?::BIGINT[]), \
-                 unnest(?::BIGINT[])"
-            ),
-            [list(g), list(m), list(a)],
-        )?;
-    }
     spare_upward(conn)
 }
 
@@ -708,7 +684,7 @@ fn live(table: &str, filter: &str) -> String {
 
 /// Build request `r`'s scope, dependent and close sets, and run the
 /// frontier hard check. Data scopes that close rows, never objects
-/// (`Values`, `Activations`, `Memberships`), get filter sets only.
+/// (`Values`, `Activations`), get filter sets only.
 fn build_request_sets(conn: &Connection, r: usize, scope: &Scope) -> Result<(), DbError> {
     let (base, expand): (Vec<(SetKind, String)>, bool) = match scope {
         Scope::Values {
@@ -743,18 +719,6 @@ fn build_request_sets(conn: &Connection, r: usize, scope: &Scope) -> Result<(), 
             }
             (b, false)
         }
-        Scope::Memberships { group_class } => (
-            group_class
-                .iter()
-                .map(|c| {
-                    (
-                        SetKind::Entity,
-                        live("entity", &format!("entity_class_id = {c}")),
-                    )
-                })
-                .collect(),
-            false,
-        ),
         Scope::Entities { class } => (
             vec![(
                 SetKind::Entity,
@@ -975,10 +939,6 @@ fn survivor_antijoin(leg: &DepLeg) -> Option<String> {
             "NOT EXISTS (SELECT 1 FROM {SURV_ACTIVATION} s WHERE s.e = {t}.entity_id \
              AND s.a = {t}.alternative_id)"
         )),
-        Grain::Membership => Some(format!(
-            "NOT EXISTS (SELECT 1 FROM {SURV_MEMBERSHIP} s WHERE s.g = {t}.group_entity_id \
-             AND s.m = {t}.member_entity_id AND s.a = coalesce({t}.alternative_id, 0))"
-        )),
         Grain::Ranking => Some(format!(
             "{t}.scenario_id NOT IN (SELECT id FROM {SURV_RANKING})"
         )),
@@ -1050,7 +1010,7 @@ enum Step {
         pred: String,
         meta: bool,
     },
-    /// The rows of a data scope (`Activations`, `Memberships`) over `pred`,
+    /// The rows of a data scope (`Activations`) over `pred`,
     /// spared by `anti`.
     Rows {
         table: &'static str,
@@ -1136,16 +1096,6 @@ fn steps(conn: &Connection, r: usize, scope: &Scope) -> Result<Vec<Step>, DbErro
                         &alt,
                     ),
                 ]),
-                anti: survivor_antijoin(&l),
-            });
-            return Ok(out);
-        }
-        Scope::Memberships { group_class } => {
-            let t = "membership";
-            let l = leg(ObjectKind::Entity, t, "group_entity_id");
-            out.push(Step::Rows {
-                table: t,
-                pred: filter(&[(group_class.map(|_| l), &ent)]),
                 anti: survivor_antijoin(&l),
             });
             return Ok(out);
@@ -1465,6 +1415,7 @@ pub(crate) fn preview(
             i.classes + i.parameters + i.value_lists > 0
         };
         let cells = scope_cells(conn, r, scope)?;
+        let relevance_rules = relevance_reach(conn, r)?;
         out.push(PurgePreview {
             request_index: r,
             objects,
@@ -1473,10 +1424,39 @@ pub(crate) fn preview(
             cells,
             warnings: large_warning(r, cells).into_iter().collect(),
             template_stamped,
+            relevance_rules,
         });
     }
     drop_tables(conn)?;
     Ok(out)
+}
+
+/// The ruled classes whose relevance support request `r` closes (preview
+/// only, [`PurgePreview::relevance_rules`]): a current rule of a class the
+/// request does not close, with live entities the request does not close,
+/// and a source class with an entity the request closes. A read-only
+/// reach, not the check: whether an entity loses its support is decided by
+/// the save (`relevance::unsupported`), which needs the closes written.
+fn relevance_reach(conn: &Connection, r: usize) -> Result<Vec<String>, DbError> {
+    let ent = close_table(r, SetKind::Entity);
+    let cls = close_table(r, SetKind::Class);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT DISTINCT k.name FROM relevance_rule rr \
+         JOIN entity_class k ON k.id = rr.entity_class_id AND k.valid_to_commit IS NULL \
+         WHERE rr.valid_to_commit IS NULL \
+           AND rr.entity_class_id NOT IN (SELECT id FROM {cls}) \
+           AND EXISTS (SELECT 1 FROM entity e JOIN {ent} x ON x.id = e.id \
+                       WHERE e.entity_class_id = rr.target_class_id \
+                         AND e.valid_to_commit IS NULL) \
+           AND EXISTS (SELECT 1 FROM entity d WHERE d.entity_class_id = rr.entity_class_id \
+                         AND d.valid_to_commit IS NULL \
+                         AND d.id NOT IN (SELECT id FROM {ent})) \
+         ORDER BY 1"
+    ))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
 }
 
 /// Close the live, pre-call rows of `table` matching `pred` and not spared
@@ -1731,8 +1711,6 @@ pub(crate) fn surv_table(k: SetKind) -> String {
 pub(crate) const SURV_VALUE: &str = "pg_surv_value";
 /// The call's survivor activations `(e, a)`.
 pub(crate) const SURV_ACTIVATION: &str = "pg_surv_activation";
-/// The call's survivor memberships `(g, m, a)`, `a = 0` for a base row.
-pub(crate) const SURV_MEMBERSHIP: &str = "pg_surv_membership";
 /// The scenarios whose ranking the call sets (`id`).
 pub(crate) const SURV_RANKING: &str = "pg_surv_ranking";
 
@@ -1773,15 +1751,14 @@ pub(crate) fn create_survivor_tables(conn: &Connection) -> Result<(), DbError> {
         conn,
         &format!(
             "CREATE OR REPLACE TEMP TABLE {SURV_VALUE} (e BIGINT, p BIGINT, a BIGINT); \
-             CREATE OR REPLACE TEMP TABLE {SURV_ACTIVATION} (e BIGINT, a BIGINT); \
-             CREATE OR REPLACE TEMP TABLE {SURV_MEMBERSHIP} (g BIGINT, m BIGINT, a BIGINT)"
+             CREATE OR REPLACE TEMP TABLE {SURV_ACTIVATION} (e BIGINT, a BIGINT)"
         ),
     )?;
     Ok(())
 }
 
 /// Spare upward: every object a survivor's identity references
-/// survives too. Value keys, activations and memberships first lend their
+/// survives too. Value keys and activations first lend their
 /// entities, parameters and alternatives; then an entity's elements
 /// (transitively, N-D chains), the classes of surviving entities and
 /// parameters, a class's dimension classes (transitively) and the value list
@@ -1805,9 +1782,6 @@ pub(crate) fn spare_upward(conn: &Connection) -> Result<(), DbError> {
              INSERT INTO {alt} SELECT a FROM {SURV_VALUE}; \
              INSERT INTO {ent} SELECT e FROM {SURV_ACTIVATION}; \
              INSERT INTO {alt} SELECT a FROM {SURV_ACTIVATION}; \
-             INSERT INTO {ent} SELECT g FROM {SURV_MEMBERSHIP}; \
-             INSERT INTO {ent} SELECT m FROM {SURV_MEMBERSHIP}; \
-             INSERT INTO {alt} SELECT a FROM {SURV_MEMBERSHIP} WHERE a <> 0; \
              INSERT INTO {scen} SELECT id FROM {SURV_RANKING}"
         ),
     )?;

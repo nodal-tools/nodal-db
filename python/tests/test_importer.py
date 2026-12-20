@@ -15,10 +15,10 @@ Covered:
   datetime time series, integer-position Array); value-less definitions
   import typeless; list bindings carry over;
 - the ``parameter_type_list`` drift table (declared vs observed);
-- LOUD residue: time patterns, entity groups,
-  metadata items, non-literal defaults, ragged multi-shape values;
+- LOUD residue: time patterns, entity groups the importer cannot map
+  (an N-D class, a taken ``X__X`` name), metadata items, non-literal defaults, ragged multi-shape values;
 - structural sections (alternatives, scenarios, entities incl. 2-D,
-  activation) and value fidelity read back against the Spine source;
+  activation, entity groups as ``X__X`` membership links) and value fidelity read back against the Spine source;
 - case-colliding names refuse loudly;
 - names with leading/trailing whitespace import trimmed with a warning per
   name, and every reference follows; trimming into another name, or to
@@ -496,9 +496,125 @@ def test_hostile_source_reports_loud_residue(tmp_path):
     got = _rows(_nodal(out), "SELECT description FROM scenario "
                              "WHERE name = 'sc_described' AND valid_to_commit IS NULL")
     assert got == [{"description": "has text"}], got
-    assert "entity_group row(s) present, not imported" in res, res
+    # The entity group is imported as a membership link, not residue.
+    assert "entity_group" not in res, res
+    assert rep.counts["membership_links"] == 1
+    _assert_widget_group_link(_nodal(out))
     # the ragged value's largest group still landed (+1 over the clean 9)
     assert rep.counts["values_written"] == 10
+
+
+def _assert_widget_group_link(db):
+    """widget is a group class, widget__widget its membership class (role,
+    dimensions, description) with one link w1 -> w2 under the derived name."""
+    roles = {r["name"]: (r["role"], r["description"]) for r in _rows(
+        db, "SELECT name, role, description FROM entity_class_current "
+            "WHERE name IN ('widget', 'widget__widget')")}
+    assert roles == {
+        "widget": ("group", None),
+        "widget__widget": ("membership", "Spine entity_group of widget"),
+    }, roles
+    dims = _rows(db, "SELECT d.name FROM entity_class_dimension_current ecd "
+                     "JOIN entity_class_current c ON c.id = ecd.entity_class_id "
+                     "JOIN entity_class_current d ON d.id = ecd.dimension_class_id "
+                     "WHERE c.name = 'widget__widget' ORDER BY ecd.position")
+    assert [r["name"] for r in dims] == ["widget", "widget"], dims
+    links = _rows(db, "SELECT e.name, g.name AS grp, gm.member_names "
+                      "FROM group_member gm "
+                      "JOIN entity_current e ON e.id = gm.link_id "
+                      "JOIN entity_current g ON g.id = gm.group_entity_id")
+    assert links == [{"name": "w1__w2", "grp": "w1", "member_names": ["w2"]}], links
+    # No activation rows: the link is on by its class default.
+    n = _rows(db, "SELECT count(*) AS n FROM entity_alternative_current ea "
+                  "JOIN entity_current e ON e.id = ea.entity_id "
+                  "WHERE e.name = 'w1__w2'")[0]["n"]
+    assert n == 0
+
+
+def test_entity_group_on_an_n_d_class_is_residue(tmp_path):
+    from spinedb_api import DatabaseMapping
+
+    spine = make_basic_spine(tmp_path)
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        db.add_update_item("entity", entity_class_name="widget__hub",
+                           entity_byname=("w2", "h1"))
+        db.add_update_item("entity_group", entity_class_name="widget__hub",
+                           group_name="w1__h1", member_name="w2__h1")
+        db.commit_session("N-D group")
+
+    rep, out = run_import(tmp_path, spine)
+    assert ("entity_group rows of widget__hub not imported: widget__hub "
+            "has 2 dimensions; a group class must be 0-D") in rep.residue, rep.residue
+    assert rep.counts["membership_links"] == 0
+    got = _rows(_nodal(out), "SELECT name, role FROM entity_class_current "
+                             "WHERE role <> 'plain'")
+    assert got == [], got
+
+
+def test_entity_group_with_a_taken_class_name_is_residue(tmp_path):
+    from spinedb_api import DatabaseMapping
+
+    spine = make_basic_spine(tmp_path)
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        db.add_update_item("entity_class", name="widget__widget",
+                           dimension_name_list=("widget", "widget"))
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="w1", member_name="w2")
+        db.commit_session("taken name")
+
+    rep, out = run_import(tmp_path, spine)
+    assert ("entity_group rows of widget not imported: class name "
+            "widget__widget is taken") in rep.residue, rep.residue
+    assert rep.counts["membership_links"] == 0
+    got = {r["name"]: r["role"] for r in _rows(
+        _nodal(out), "SELECT name, role FROM entity_class_current "
+                     "WHERE name IN ('widget', 'widget__widget')")}
+    assert got == {"widget": "plain", "widget__widget": "plain"}, got
+
+
+def test_entity_group_links_with_one_derived_name_are_disambiguated(tmp_path, monkeypatch):
+    """Spine 0-D names may contain ``__``: the links (a ∋ b__c) and
+    (a__b ∋ c) both derive ``a__b__c``. The later one (in (group, member)
+    order) gets the explicit name ``a__b__c_2`` (an earlier link's natural
+    name is never taken), reported in ``renamed_links``; the data is kept,
+    nothing is residue, and a re-run of the write stream keeps the names."""
+    import nodal_db
+    from spinedb_api import DatabaseMapping
+
+    spine = make_basic_spine(tmp_path)
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        for n in ("a", "a__b", "b__c", "c", "c_2"):
+            db.add_update_item("entity", entity_class_name="widget", entity_byname=(n,))
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a__b", member_name="c")
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a", member_name="b__c")
+        # Its natural name a__b__c_2 is reserved before the suffixing.
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a__b", member_name="c_2")
+        db.commit_session("colliding group links")
+
+    rep, out = run_import(tmp_path, spine)
+    assert not [r for r in rep.residue if "entity_group" in r], rep.residue
+    assert rep.counts["membership_links"] == 3
+    assert len(rep.renamed_links) == 1, rep.renamed_links
+    assert "a__b__c_3" in rep.renamed_links[0], rep.renamed_links
+    assert "renamed links: 1" in rep.summary()
+    q = ("SELECT e.name, g.name AS grp, gm.member_names FROM group_member gm "
+         "JOIN entity_current e ON e.id = gm.link_id "
+         "JOIN entity_current g ON g.id = gm.group_entity_id ORDER BY e.name")
+    want = [
+        {"name": "a__b__c", "grp": "a", "member_names": ["b__c"]},
+        {"name": "a__b__c_2", "grp": "a__b", "member_names": ["c_2"]},
+        {"name": "a__b__c_3", "grp": "a__b", "member_names": ["c"]},
+    ]
+    assert _rows(_nodal(out), q) == want
+    # The write stream re-run on the built file: same names, no commit.
+    monkeypatch.setattr(nodal_db, "init", nodal_db.open)
+    imp = SpineImporter(str(spine), str(out), SyntheticProfile(), user="t", version="7")
+    rep2 = imp._import_into(str(out))
+    assert all(cid == 0 for kind, cid in rep2.commits if kind != "vocabulary"), rep2.commits
+    assert _rows(_nodal(out), q) == want
 
 
 def test_import_stream_with_descriptions_is_idempotent(tmp_path, monkeypatch):

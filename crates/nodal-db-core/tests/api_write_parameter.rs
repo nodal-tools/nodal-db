@@ -1711,7 +1711,7 @@ fn nd_batch_error_order_matches_per_entity_order() {
     assert_eq!(
         msg,
         "cannot auto-create entity \"f1\" in 1-dimensional class \"flow\": an N-D entity \
-         needs explicit membership (entity_element rows); create it first"
+         needs explicit elements (entity_element rows); create it first"
     );
     assert_eq!(count(&db, "SELECT count(*) FROM value_scalar"), 0);
     assert_eq!(count(&db, "SELECT count(*) FROM entity"), 1);

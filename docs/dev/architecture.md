@@ -85,10 +85,11 @@ Design points:
   `valid_to_commit`. A row of the `commit` table is the validity edge:
   every change made in one commit carries that commit's id.
 - **Scenario resolution is done in views.** Alternatives are stacked by
-  rank, and activation propagation (membership plus requires edges,
-  `requires_edge`: the links of the classes whose `entity_class.role`
+  rank, and activation propagation (requires edges, `requires_edge`: the links of the classes whose `entity_class.role`
   is `requires`, never a naming rule, that apply in the scenario by
-  their own activation rows) is a recursive view. The activation rule (own row, propagation, class default, N-D
+  their own activation rows) is a recursive view. Group membership adds
+  no rule: member links are N-D entities of `membership` classes and
+  follow the element rule. The activation rule (own row, propagation, class default, N-D
   elements) has one definition, the internal macro `entity_inactive_in`,
   which `entity_activation_resolved` and `resolved_value_rows` both read. Structural *resolution* lives
   in SQL; value *transforms* stay in tool code.
@@ -201,7 +202,8 @@ Cargo workspace, three crates: `nodal-db-core`, `nodal-db-cli`,
 | `history` | The history write protocol: from/to close-out, array `_hist` pre-image, version counter, tier transitions; the columnar-bind bulk inserts; one set-based writer per tier and the set-based delete (rounds per commit). |
 | `api` | The public write/read surface: `commit`, `write_parameter`, `write_segments`, `delete_values`, `commit_structural`, `delete_objects`, `preview_object_deletes`, `read_parameter`, `read_values`, `db_identity`. |
 | `object_delete` | Close-out of objects and their dependents, driven by one leg registry (cascade, RESTRICT report and preview cannot drift apart). |
-| `structural` | The structural (non-value) write path: create/rename alternatives and scenarios, scenario ranking, activation, membership, entity / class / parameter creation, and class / parameter renames and description revisions (with the per-call rename checks and the rewrite of the name-keyed template documents). |
+| `relevance` | Relevance rules: the static check of a rule against class shapes (one function for the structural applier and the template validator), the one writer of `relevance_rule` rows, and the end-of-save data check every saving path calls. |
+| `structural` | The structural (non-value) write path: create/rename alternatives and scenarios, scenario ranking, activation, entity / class / parameter creation, and class / parameter renames and description revisions (with the per-call rename checks and the rewrite of the name-keyed template documents). |
 | `verbs` | Idempotent single-purpose write verbs (`ensure_entity`, `set_scenario_alternatives`, …) used by template migration programs and importers; thin wrappers over the `structural` and `api` paths. |
 | `erasure` | Hard erasure of one alternative's data, with an `erasure_marker` trace, in one transaction. |
 | `compaction` | Physical repack: rebuild into a fresh file, full-content self-check, atomic rename. |
@@ -525,7 +527,7 @@ request the purge fills two sets per object kind: the **dependent set**
 names, creates or writes, spared upward to what their identity
 references). The close set drives object rows and identity legs; the
 dependent set drives dependent legs, each with the survivor anti-join of
-its grain (value keys, activation pairs, membership triples, rankings);
+its grain (value keys, activation pairs, rankings);
 descriptors of vocabulary and an entity's attachments (location, units,
 metadata links, annotations) run over the close set, so a spared object
 keeps them. The frontier of the
@@ -543,6 +545,18 @@ commit records its commit range), and a declared class, parameter or
 value list closed by any other commit is *removed locally*, which blocks
 a changed apply until `recreate_removed`. A local close of vocabulary
 also withdraws `template_content_hash`, so the same template replans.
+
+**Relevance rules** (`relevance.rs`) are checked once per save, after
+the purges and before the metadata channel, by `relevance::check(conn,
+c)`, which every saving path calls (`api::commit`, `ensure_entity`, the
+template apply and each of its migration steps). Like a deferred foreign
+key, the check is order-independent: it reads what commit `c` touched
+from the rows (entities created or closed at `c`, rules changed at `c`),
+not from per-call bookkeeping, and runs one anti-join per affected rule.
+A file without rules pays one probe statement. A save that leaves an
+entity without support fails with `DbError::RelevanceViolation` and
+rolls back; the save-level `delete_dependents` option widens the save's
+deletes to those entities instead.
 
 What cascades is decided by one question: does the delete punch a hole
 in a live N-dimensional container? The cascade follows those edges and
@@ -697,8 +711,8 @@ array tier, axes), the selection SQL is generated from that map and used
 both for the copy and for the self-check, only the axes the carried
 values reference are copied, and the sequences are restored to the
 source's state. Before it writes its own commit it compares every
-table's selection with the copy and the joining views (resolution,
-membership and activation, effective units) between source and copy.
+table's selection with the copy and the joining views (resolution
+and activation, effective units) between source and copy.
 The new file is published with a hard link, so an existing file is
 never replaced. Table macros are never called through the attached
 source: DuckDB would resolve them in the copy's catalog. Compaction
@@ -711,7 +725,7 @@ Three legs, run through `just` (`just` is the quick gate, `just full`
 the release gate that adds the `#[ignore]`d slow tests and benchmarks):
 
 1. **Schema smoke suite** (`.venv/bin/python schema/smoke_test.py`; it
-   prints its own pass count): builds a demo model, exercises resolution, membership,
+   prints its own pass count): builds a demo model, exercises resolution, activation,
    history and audits, then plants hostile-data corruptions and asserts
    that the right constraint or audit fires.
 2. **Rust suite** (`cargo test --workspace`): unit tests, integration

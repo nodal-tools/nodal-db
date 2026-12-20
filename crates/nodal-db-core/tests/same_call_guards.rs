@@ -1,7 +1,7 @@
 //! Same-call guards where two channels of one `commit` meet on
 //! one object (pre-release review 1):
 //!
-//! - an activation or membership set in the same call as an object delete
+//! - an activation set in the same call as an object delete
 //!   whose cascade reaches its entity (a class delete, an element entity
 //!   cascading into its N-D container, a delete by element tuple) is refused
 //!   under both policies, never committed as a live row over a closed entity;
@@ -26,10 +26,9 @@ use nodal_db_core::api::{commit, head_commit, ChangeSet, Segment};
 use nodal_db_core::error::DbError;
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::types::{
-    Action, CoveredWrites, EntityAddr, LicenseFields, LinkSpec, MetadataChange as M,
-    MetadataEffect, ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, PairRef, Ref,
-    RoleSel, Scope, SourceFields, StructuralChange as SC, Subject, Target, ValueAddr, WriteOptions,
-    WriteReport,
+    Action, CoveredWrites, LicenseFields, LinkSpec, MetadataChange as M, MetadataEffect,
+    ObjectDeleteKey, ObjectDeleteOpts, ObjectKind, ObjectRef, PairRef, Ref, RoleSel, Scope,
+    SourceFields, StructuralChange as SC, Subject, Target, ValueAddr, WriteOptions, WriteReport,
 };
 
 fn scalar(entities: &[&str], vals: &[f64]) -> RecordBatch {
@@ -105,13 +104,6 @@ fn assert_audits_clean(db: &Path, what: &str) {
     }
     conn.close().unwrap();
     assert!(bad.is_empty(), "{what}: audits fired: {bad:?}");
-}
-
-fn addr(class: &str, name: &str) -> EntityAddr {
-    EntityAddr {
-        class: class.into(),
-        name: name.into(),
-    }
 }
 
 fn okey(kind: ObjectKind, class: Option<&str>, target: ObjectRef) -> ObjectDeleteKey {
@@ -212,7 +204,7 @@ fn base_db(dir: &Path, file: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// B1: activation / membership + a cascading object delete
+// B1: activation + a cascading object delete
 // ---------------------------------------------------------------------------
 
 fn deactivate(class: &str, entity: &str) -> SC {
@@ -224,25 +216,12 @@ fn deactivate(class: &str, entity: &str) -> SC {
     }
 }
 
-/// Group `g` (of the group class `group`) gets link `ab` as a member: a
-/// row that references `ab`, which a delete of node `a` or class `link`
-/// reaches by cascade.
-fn include_ab_in_g() -> SC {
-    SC::SetMembership {
-        group: addr("group", "g"),
-        member: addr("link", "ab"),
-        alternative: None,
-        included: Some(true),
-        allow_role_mismatch: false,
-    }
-}
-
-/// Each case's activation or membership row would be written at this
+/// Each case's activation row would be written at this
 /// commit, so the cascade (which closes only rows written before it) would
 /// leave it live over a closed entity: refused under both policies, with
 /// nothing written.
 #[test]
-fn activation_or_membership_under_a_cascading_delete_is_refused() {
+fn activation_under_a_cascading_delete_is_refused() {
     let cases: Vec<(&str, SC, ObjectDeleteKey)> = vec![
         (
             "activation of node.a + delete class node",
@@ -264,14 +243,9 @@ fn activation_or_membership_under_a_cascading_delete_is_refused() {
             ),
         ),
         (
-            "membership group.g > link.ab + delete class link",
-            include_ab_in_g(),
+            "activation of link.ab + delete class link",
+            deactivate("link", "ab"),
             okey(ObjectKind::Class, None, name("link")),
-        ),
-        (
-            "membership group.g > link.ab + delete element node.a",
-            include_ab_in_g(),
-            okey(ObjectKind::Entity, Some("node"), name("a")),
         ),
     ];
     let dir = tempfile::tempdir().unwrap();
@@ -318,16 +292,24 @@ fn file_label(label: &str, policy: CoveredWrites) -> String {
 }
 
 /// The guard counts only rows the call leaves written: an activation that
-/// changes nothing (`NoOp`) or a membership it clears does not stop the
+/// changes nothing (`NoOp`) or an activation row it clears does not stop the
 /// delete, and the cascade then closes the pre-call rows as usual.
 #[test]
-fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
+fn a_noop_or_cleared_activation_does_not_block_the_delete() {
     let dir = tempfile::tempdir().unwrap();
     let db = base_db(dir.path(), "noop.duckdb");
     run(
         &db,
         ChangeSet {
-            structural: vec![deactivate("link", "ab"), include_ab_in_g()],
+            structural: vec![
+                deactivate("link", "ab"),
+                SC::SetEntityActivation {
+                    class: "link".into(),
+                    entity: "ab".into(),
+                    alternative: "alt2".into(),
+                    active: Some(false),
+                },
+            ],
             ..Default::default()
         },
         WriteOptions::default(),
@@ -338,12 +320,11 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
         ChangeSet {
             structural: vec![
                 deactivate("link", "ab"),
-                SC::SetMembership {
-                    group: addr("group", "g"),
-                    member: addr("link", "ab"),
-                    alternative: None,
-                    included: None,
-                    allow_role_mismatch: false,
+                SC::SetEntityActivation {
+                    class: "link".into(),
+                    entity: "ab".into(),
+                    alternative: "alt2".into(),
+                    active: None,
                 },
             ],
             object_deletes: vec![(
@@ -354,7 +335,7 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
         },
         WriteOptions::default(),
     )
-    .expect("a NoOp activation and a cleared membership write no row");
+    .expect("a NoOp activation and a cleared activation write no row");
     assert_eq!(r.object_deletes.len(), 1);
     assert_eq!(
         q(
@@ -370,14 +351,7 @@ fn a_noop_activation_or_cleared_membership_does_not_block_the_delete() {
         ),
         0
     );
-    assert_eq!(
-        q(
-            &db,
-            "SELECT count(*) FROM membership WHERE valid_to_commit IS NULL"
-        ),
-        0
-    );
-    assert_audits_clean(&db, "noop activation + cleared membership");
+    assert_audits_clean(&db, "noop activation + cleared activation");
 }
 
 // ---------------------------------------------------------------------------

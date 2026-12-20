@@ -1422,7 +1422,6 @@ def test_purge_scope_dicts_report_and_preview(db):
     requests = [
         {"scope": "values", "class": "unit", "parameter": "cap", "alternative": "Base"},
         {"scope": "activations", "class": "unit", "alternative": "Base"},
-        {"scope": "memberships", "group_class": "unit"},
         {"scope": "scenarios"},
         {"scope": "alternatives", "except": ["Base"]},
         {"scope": "entities", "class": "unit"},
@@ -1431,21 +1430,22 @@ def test_purge_scope_dicts_report_and_preview(db):
         {"scope": "classes", "except": ["unit"]},
     ]
     pv = db.preview_purge(requests)
-    assert [p["request_index"] for p in pv] == list(range(9))
+    assert [p["request_index"] for p in pv] == list(range(8))
     assert pv[0]["cascade"]["total_rows"] == 2
-    assert pv[5]["objects"] == 2
-    assert pv[5]["outside_scope"] == []
-    assert pv[6]["template_stamped"] is False
+    assert pv[4]["objects"] == 2
+    assert pv[4]["outside_scope"] == []
+    assert pv[5]["template_stamped"] is False
+    assert all(p["relevance_rules"] == [] for p in pv)
     assert pv[0]["cells"] == 0 and pv[0]["warnings"] == []
     rep = db.purge(requests, user="t", message="purge")
     out = rep["purges"]
-    assert [o["request_index"] for o in out] == list(range(9))
+    assert [o["request_index"] for o in out] == list(range(8))
     assert out[0]["closed_out"]["per_table"] == [{"table": "value_scalar", "rows": 2}]
     assert out[1]["closed_out"]["total_rows"] == 1
+    assert out[2]["objects"] == 1
     assert out[3]["objects"] == 1
-    assert out[4]["objects"] == 1
-    assert out[5]["objects"] == 2
-    assert out[6]["objects"] == 1
+    assert out[4]["objects"] == 2
+    assert out[5]["objects"] == 1
     assert set(out[0]) == {"request_index", "closed_out", "objects", "spared", "unbound"}
     assert one_value(db, "SELECT count(*) FROM entity WHERE valid_to_commit IS NULL") == 0
 
@@ -1471,7 +1471,13 @@ def test_purge_in_commit_spares_what_the_call_writes(db):
         db.purge([{"scope": "entities", "class": "nope"}], user="t")
     # A key the scope does not take refuses (it would widen the purge).
     with pytest.raises(nodal_db.ApiError, match="does not take"):
-        db.purge([{"scope": "memberships", "class": "unit"}], user="t")
+        db.purge([{"scope": "scenarios", "class": "unit"}], user="t")
+    # The memberships scope went with the membership table: refused, with
+    # the valid scopes listed.
+    with pytest.raises(nodal_db.ApiError, match="unknown purge scope") as e:
+        db.purge([{"scope": "memberships"}], user="t")
+    assert ("values, entities, activations, alternatives, scenarios, classes, "
+            "parameters or value_lists") in str(e.value)
     with pytest.raises(nodal_db.ApiError, match="does not take"):
         db.preview_purge([{"scope": "values", "clas": "unit"}])
 

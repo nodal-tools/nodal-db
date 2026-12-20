@@ -1078,68 +1078,6 @@ fn interrupted_chain_resumes_from_the_progress_substamp() {
 }
 
 #[test]
-fn excluded_membership_is_respected_and_withholds_convergence() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = fresh_loaded_db(&dir);
-
-    // A user excludes the seeded base membership (close + excluded row) —
-    // raw SQL here stands in for the editor's membership override.
-    {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "BEGIN;
-             INSERT INTO commit (user, message) VALUES ('user', 'exclude membership');
-             UPDATE membership SET valid_to_commit = currval('seq_commit')
-               WHERE valid_to_commit IS NULL AND alternative_id IS NULL;
-             INSERT INTO membership (group_entity_id, member_entity_id, alternative_id,
-                                     included, valid_from_commit, version)
-               SELECT group_entity_id, member_entity_id, NULL, FALSE,
-                      currval('seq_commit'), version + 1
-               FROM membership WHERE valid_to_commit = currval('seq_commit');
-             COMMIT;",
-        )
-        .unwrap();
-    }
-
-    // Re-apply at a bumped version: the exclusion is respected (no
-    // resurrection, no unique-index collision), the apply is PARTIAL.
-    let mut t = parse_str(SAMPLE).unwrap();
-    t.template.version = "3x".into();
-    let out = apply(
-        &db,
-        &t,
-        &MigrationRegistry::new(),
-        "tester",
-        "",
-        &ApplyOptions::default(),
-    )
-    .unwrap();
-    assert!(
-        out.plan.skipped.iter().any(|s| s.contains("EXCLUDED")),
-        "expected the exclusion skip, got {:?}",
-        out.plan.skipped
-    );
-    assert!(!out.converged);
-    // The excluded row is untouched (still the one current base row, FALSE).
-    assert_eq!(
-        q1(
-            &db,
-            "SELECT count(*) FROM membership WHERE valid_to_commit IS NULL \
-                 AND alternative_id IS NULL AND NOT included"
-        ),
-        1
-    );
-    assert!(
-        qs(
-            &db,
-            "SELECT value FROM database_property WHERE cur_key = 'template_content_hash'"
-        )
-        .is_none(),
-        "hash withheld while the exclusion diverges from the template"
-    );
-}
-
-#[test]
 fn stale_plan_is_refused_via_expect_commit() {
     let dir = tempfile::tempdir().unwrap();
     let db = fresh_loaded_db(&dir);
@@ -1430,9 +1368,6 @@ seed:
     - {class: node, name: n1}
     - {class: unit__node, elements: [u1, n1]}
     - {class: flow, name: f1, elements: [u1__n1]}
-  memberships:
-    - {group: {class: node, entity: n1}, member: {class: unit__node, entity: u1__n1}}
-    - {group: {class: node, entity: n1}, member: {class: unit, entity: u1}}
 "#;
 
 fn seeded_db(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -1513,7 +1448,7 @@ fn an_element_rename_recreates_the_0d_seed_and_skips_the_n_d_seed() {
     rename(&db, "node", "n1", "bus");
     let out = apply_seeded(&db, "2");
     // The 0-D seed is created again, empty; the N-D seed's name is taken by
-    // the entity over (u1, bus): skipped, with what depends on it.
+    // the entity over (u1, bus): skipped.
     assert_eq!(live(&db, "node"), vec!["bus:", "n1:"]);
     assert_eq!(live(&db, "unit__node"), vec!["u1__n1:u1,bus"]);
     let skipped = out.plan.skipped.join("\n");
@@ -1526,10 +1461,6 @@ fn an_element_rename_recreates_the_0d_seed_and_skips_the_n_d_seed() {
     );
     // `f1` exists over the entity named `u1__n1`: converged, not skipped.
     assert!(!skipped.contains("flow:f1"), "{skipped}");
-    assert!(
-        skipped.contains("its member seed unit__node:u1__n1 was skipped"),
-        "{skipped}"
-    );
     // Not converged: the hash is withheld, and every later apply of the
     // template reports the skips again.
     assert!(!out.converged);

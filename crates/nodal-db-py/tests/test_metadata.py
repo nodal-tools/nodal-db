@@ -165,6 +165,106 @@ def test_created_by_and_link_roles(db):
     assert db.database_property("refinement_classes") is None
 
 
+def test_membership_roles(db):
+    db.ensure_class("node", user="t")
+    db.commit_structural([
+        {"op": "create_class", "name": "region", "role": "group"},
+        {"op": "create_class", "name": "region__node", "dims": ["region", "node"],
+         "role": "membership"},
+        {"op": "create_entity", "class": "region", "name": "r1"},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "region__node", "elements": ["r1", "n1"]},
+    ], user="t")
+    assert role(db, "region__node") == "membership"
+    rows = db.query("SELECT member_names FROM group_member").read_all().to_pylist()
+    assert rows == [{"member_names": ["n1"]}]
+    with pytest.raises(nodal_db.ApiError, match="cannot have parameter definitions"):
+        db.ensure_parameter("region__node", "share", user="t")
+    with pytest.raises(nodal_db.ApiError, match="dimension 1 of membership class"):
+        db.set_class_role("region", "plain", user="t")
+    db.set_class_role("region__node", "membership_param", user="t")
+    db.ensure_parameter("region__node", "share", user="t")
+    with pytest.raises(nodal_db.ApiError, match="1 parameter definition"):
+        db.set_class_role("region__node", "membership", user="t")
+    with pytest.raises(ValueError, match="membership_param"):
+        db.set_class_role("region__node", "member", user="t")
+
+
+def test_relevance_rules(db):
+    db.commit_structural([
+        {"op": "create_class", "name": "unit"},
+        {"op": "create_class", "name": "node"},
+        {"op": "create_class", "name": "flowGroup", "role": "group"},
+        {"op": "create_class", "name": "unit__inputNode", "dims": ["unit", "node"]},
+        {"op": "create_class", "name": "flowGroup__unit__node",
+         "dims": ["flowGroup", "unit", "node"], "role": "membership"},
+        {"op": "create_entity", "class": "unit", "name": "u1"},
+        {"op": "create_entity", "class": "unit", "name": "u9"},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "flowGroup", "name": "fg"},
+        {"op": "create_entity", "class": "unit__inputNode", "elements": ["u1", "n1"]},
+    ], user="t")
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                          [{"class": "unit__inputNode", "positions": [1, 2]}], user="t")
+    rows = db.query("SELECT positions, target_class FROM class_relevance").read_all().to_pylist()
+    assert rows == [{"positions": [2, 3], "target_class": "unit__inputNode"}]
+    r = db.commit_structural([{"op": "create_entity", "class": "flowGroup__unit__node",
+                               "elements": ["fg", "u1", "n1"]}], user="t")
+    assert r["commit_id"] > 0
+    with pytest.raises(nodal_db.RelevanceViolation) as e:
+        db.commit_structural([{"op": "create_entity", "class": "flowGroup__unit__node",
+                               "elements": ["fg", "u9", "n1"]}], user="t")
+    assert isinstance(e.value, nodal_db.ApiError)
+    v = e.value.violations
+    assert v == [{"class": "flowGroup__unit__node", "entity": "fg__u9__n1",
+                  "positions": [2, 3], "elements": ["u9", "n1"],
+                  "within": [("unit__inputNode", [1, 2])], "cause": "created"}]
+    with pytest.raises(nodal_db.RelevanceViolation) as e:
+        db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
+                                   "name": "u1__n1", "cascade": True}], user="t")
+    v = e.value.violations[0]
+    assert (v["cause"], v["support_class"], v["support_entity"]) == (
+        "support_closed", "unit__inputNode", "u1__n1")
+    with pytest.raises(nodal_db.ApiError, match="allow_on_template"):
+        db.commit(purges=[{"scope": "values", "nope": 1}], user="t")
+    # delete_dependents is a save option (O4), not a request key.
+    with pytest.raises(nodal_db.ApiError, match="save option"):
+        db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
+                                   "name": "u1__n1", "cascade": True,
+                                   "delete_dependents": True}], user="t")
+    with pytest.raises(nodal_db.ApiError, match="save option"):
+        db.purge([{"scope": "entities", "class": "unit__inputNode",
+                   "delete_dependents": True}], user="t")
+    # The structural op; tuples are accepted as sources; an empty within drops.
+    r = db.commit_structural([{"op": "set_relevance_rule", "class": "flowGroup__unit__node",
+                               "positions": [3, 2], "within": [("unit__inputNode", [2, 1])]}],
+                             user="t")
+    assert r["structural"][0]["kind"] == "relevance_rule"
+    assert r["structural"][0]["effect"] == "no_op"
+    with pytest.raises(nodal_db.ApiError, match="can never equal"):
+        db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                              [("unit__inputNode", [2, 1])], user="t")
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3], [], user="t")
+    assert db.query("SELECT count(*) AS n FROM class_relevance").read_all().to_pylist() == [
+        {"n": 0}]
+    # delete_dependents: the rule back, then the arc goes with its member.
+    db.set_relevance_rule("flowGroup__unit__node", [2, 3],
+                          [("unit__inputNode", [1, 2])], user="t")
+    # The purge preview names the rules whose support it closes (not run).
+    pv = db.preview_purge([{"scope": "entities", "class": "unit__inputNode"},
+                           {"scope": "entities", "class": "flowGroup__unit__node"}])
+    assert [p["relevance_rules"] for p in pv] == [["flowGroup__unit__node"], []]
+    r = db.commit(object_deletes=[{"kind": "entity", "class": "unit__inputNode",
+                                   "name": "u1__n1", "cascade": True}],
+                  delete_dependents=True, user="t")
+    dd = r["deleted_dependents"]
+    assert [(d["class"], d["entity"], d["support_entity"]) for d in dd] == [
+        ("flowGroup__unit__node", "fg__u1__n1", "u1__n1")]
+    r = db.purge([{"scope": "entities", "class": "unit__inputNode"}],
+                 delete_dependents=True, user="t")
+    assert r["deleted_dependents"] == []
+
+
 def test_requires_and_excludes_links(db):
     # g1 requires p1 (requires link); g1 excludes p2 (excludes link)
     db.ensure_class("plant", user="t")
@@ -205,49 +305,41 @@ def test_requires_and_excludes_links(db):
     assert act("off", "g1") == {"active": True, "active_source": "default"}
 
 
-def test_group_role_gates_membership(db):
+def test_group_role_and_membership_links(db):
     db.ensure_class("node", user="t")
     db.ensure_class("region", user="t")
     db.ensure_class("pair", ["node", "node"], user="t")
-    db.ensure_entity("node", "n1", user="t")
-    db.ensure_entity("node", "n2", user="t")
-    db.ensure_entity("region", "r1", user="t")
-    member = {"op": "set_membership", "group": ("region", "r1"), "member": ("node", "n1"),
-              "included": True}
-    with pytest.raises(nodal_db.ApiError, match="not a group class"):
-        db.commit_structural([member], user="t")
     with pytest.raises(nodal_db.ApiError, match="role group needs 0"):
         db.set_class_role("pair", "group", user="t")
     db.set_class_role("region", "group", user="t")
     assert role(db, "region") == "group"
-    db.commit_structural([member], user="t")
-    # A node group needs the flag, and the audit reports it.
-    node_group = {"op": "set_membership", "group": ("node", "n1"), "member": ("node", "n2"),
-                  "included": True}
-    with pytest.raises(nodal_db.ApiError, match="allow_role_mismatch"):
-        db.commit_structural([node_group], user="t")
-    db.commit_structural([dict(node_group, allow_role_mismatch=True)], user="t")
-    n = one(db, "SELECT count(*) AS n FROM audit_membership_non_group_class")["n"]
-    assert n == 1
-    # Leaving the group role with membership needs the flag too.
-    with pytest.raises(nodal_db.ApiError, match="current membership"):
-        db.set_class_role("region", "plain", user="t")
-    db.set_class_role("region", "plain", user="t", allow_role_mismatch=True)
-    assert role(db, "region") == "plain"
-
-
-def test_class_created_as_group_gets_members_in_one_save(db):
-    db.ensure_class("node", user="t")
-    db.ensure_entity("node", "n1", user="t")
+    # A member is an N-D entity over the group; the set_membership op is gone.
+    with pytest.raises(nodal_db.ApiError, match="unknown structural op"):
+        db.commit_structural([{"op": "set_membership", "group": ("region", "r1"),
+                               "member": ("node", "n1"), "included": True}], user="t")
     report = db.commit_structural([
-        {"op": "create_class", "name": "zone", "role": "group"},
-        {"op": "create_entity", "class": "zone", "name": "z1"},
-        {"op": "set_membership", "group": ("zone", "z1"), "member": ("node", "n1"),
-         "included": True},
-        {"op": "set_class_role", "class": "node", "role": "group"},
+        {"op": "create_class", "name": "region__node", "dims": ["region", "node"]},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "region", "name": "r1"},
+        {"op": "create_entity", "class": "region__node", "elements": ["r1", "n1"]},
     ], user="t")
     assert report["commit_id"] > 0
-    assert role(db, "zone") == "group" and role(db, "node") == "group"
+    # Switched off, the group drops its link (element rule), not its member.
+    db.ensure_alternative("off", user="t")
+    db.set_scenario_alternatives("s", ["off"], user="t")
+    db.set_entity_activation("region", "r1", "off", False, user="t")
+    rows = db.query(
+        "SELECT entity, active, active_source FROM scenario_contents('s', "
+        "include_inactive := TRUE) ORDER BY entity"
+    ).read_all().to_pylist()
+    assert rows == [
+        {"entity": "n1", "active": True, "active_source": "default"},
+        {"entity": "r1", "active": False, "active_source": "own"},
+        {"entity": "r1__n1", "active": False, "active_source": "element"},
+    ]
+    # Leaving the group role needs no flag.
+    db.set_class_role("region", "plain", user="t")
+    assert role(db, "region") == "plain"
 
 
 def test_misspelled_keys_are_refused(db):

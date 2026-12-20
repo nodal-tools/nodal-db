@@ -49,7 +49,7 @@
 //!
 //! ## Partial-apply honesty
 //! When anything the template declares could not be applied (a narrowed type
-//! member kept because values bind it, a seed membership the user excluded, a
+//! member kept because values bind it, a
 //! default withheld because a non-scalar default occupies the slot, a seed
 //! entity that cannot be created because its name or element tuple is taken
 //! after a user's entity rename, and what depends on such a seed), the
@@ -82,8 +82,8 @@ use duckdb::{params, Connection};
 use serde_json::{json, Map, Value};
 
 use crate::api::{
-    create_parameter_type, lookup_class_set, lookup_entity, lookup_entity_class, lookup_parameter,
-    lookup_unit, lookup_value_list, parse_index_kind,
+    create_parameter_type, lookup_class_set, lookup_entity_class, lookup_parameter, lookup_unit,
+    lookup_value_list, parse_index_kind,
 };
 use crate::conn::{
     core_write_txn_retrying, core_write_txn_retrying_opts, head_on, with_read_plain, TxnOptions,
@@ -246,8 +246,8 @@ pub enum Action {
         display_order: Option<i64>,
         role: ClassRole,
     },
-    /// Revise a declared class's fields. A `role` change away from `Group`
-    /// over current membership is a plan blocker, and is re-checked (and
+    /// Revise a declared class's fields. A `role` change away from a link
+    /// role over current links is a plan blocker, and is re-checked (and
     /// refused) when it runs.
     UpdateClass {
         name: String,
@@ -325,15 +325,14 @@ pub enum Action {
         description: Option<String>,
         elements: Vec<String>,
     },
-    /// Insert a base membership row — unless one already exists: an
-    /// `included = TRUE` row is a benign no-op, an `included = FALSE` row is
-    /// a USER EXCLUSION the loader respects (skip + convergence withheld;
-    /// review item 10 — the loader never overrides user data).
-    CreateSeedMembership {
-        group_class: String,
-        group: String,
-        member_class: String,
-        member: String,
+    /// Set the relevance rule of a declared class on `positions` (canonical)
+    /// to exactly `within` (class names, canonical positions); an empty
+    /// `within` drops a rule the template does not declare (the template
+    /// owns the rules of its declared classes, specs/membership_roles §9).
+    SetRelevanceRule {
+        class: String,
+        positions: Vec<u32>,
+        within: Vec<(String, Vec<u32>)>,
     },
     /// Replace the template-owned keys of the Decision-7 `presentation`
     /// document; `doc` is the full merged document to store.
@@ -461,16 +460,21 @@ impl fmt::Display for Action {
                     write!(f, "seed entity {class}: {name} = ({})", elements.join(", "))
                 }
             }
-            Action::CreateSeedMembership {
-                group_class,
-                group,
-                member_class,
-                member,
+            Action::SetRelevanceRule {
+                class,
+                positions,
+                within,
             } => {
-                write!(
-                    f,
-                    "seed membership {group_class}:{group} <- {member_class}:{member}"
-                )
+                let p = crate::relevance::positions_label(positions);
+                if within.is_empty() {
+                    write!(f, "set relevance rule of {class} {p}: drop")
+                } else {
+                    write!(
+                        f,
+                        "set relevance rule of {class} {p} within {}",
+                        crate::relevance::within_label(within)
+                    )
+                }
             }
             Action::SetPresentation { .. } => {
                 write!(f, "store parameter groups (presentation document)")
@@ -518,7 +522,7 @@ pub struct ReconcilePlan {
     pub actions: Vec<Action>,
     pub blocked: Vec<String>,
     /// Declared template state that will be skipped, not applied (narrow
-    /// kept, membership excluded, non-scalar default in the way). Non-empty
+    /// kept, non-scalar default in the way). Non-empty
     /// skips withhold `template_content_hash` (module docs).
     pub skipped: Vec<String>,
     pub warnings: Vec<String>,
@@ -1050,6 +1054,10 @@ pub fn apply(
                     let effects = core_write_txn_retrying(db, user, &msg, |conn, c| {
                         let mut fx = StepEffects::default();
                         execute_step(conn, c, declarative, &mut fx)?;
+                        // A step that closes entities (drop_class, …) is a
+                        // save like any other: the relevance rules hold at
+                        // its end (a step sets no rule: no drops).
+                        crate::relevance::check(conn, c, &Default::default())?;
                         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
                         // Same-commit progress substamp: atomic with the
                         // step — but a SKIPPED step does NOT substamp (D14
@@ -1188,10 +1196,14 @@ pub fn apply(
                     })
                     .collect(),
             ),
+            rule_drops: Default::default(),
         };
         for a in &p.actions {
             execute_action(conn, c, a, &mut ctx)?;
         }
+        // The relevance rules hold at the end of the apply (seeds, rule
+        // changes; specs/membership_roles §5.4).
+        crate::relevance::check(conn, c, &ctx.rule_drops)?;
         // Every template-apply commit is template-owned (purge plan §3.8,
         // V-S1): what it closes is never "removed locally".
         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
@@ -1336,7 +1348,7 @@ fn pending_spans(vocab: &DbVocab, t: &Template) -> Vec<Migration> {
 
 /// Remove a class from the snapshot along with everything a DB-side class
 /// cascade would take: dependent dimension classes (B2, recursive), class-set
-/// memberships, entities, and memberships of the removed classes — so the
+/// memberships and entities of the removed classes — so the
 /// plan's diff sees the post-drop vocabulary.
 fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     let mut doomed: HashSet<String> = HashSet::new();
@@ -1372,8 +1384,7 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     // (`object_delete::cascade_edges`): every entity of a doomed class, then,
     // transitively, every entity with a closed element (edge B1), whatever
     // its class — this reaches surviving classes whose dimension is a class
-    // set containing a doomed class. Membership rows with a closed group or
-    // member close with them.
+    // set containing a doomed class.
     let doomed_ids: HashSet<i64> = vocab
         .classes
         .iter()
@@ -1401,22 +1412,10 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
         }
         closed_ents.extend(more);
     }
-    vocab
-        .membership_rows
-        .retain(|(g, m, _)| !closed_ents.contains(g) && !closed_ents.contains(m));
     vocab.entities.retain(|_, e| !closed_ents.contains(&e.id));
     vocab.classes.retain(|k, _| !doomed.contains(k));
     // Recount what the role-change blockers read (known counts only).
     for c in vocab.classes.values_mut() {
-        if c.live_memberships.is_some() {
-            c.live_memberships = Some(
-                vocab
-                    .membership_rows
-                    .iter()
-                    .filter(|(_, _, gc)| *gc == c.id)
-                    .count() as i64,
-            );
-        }
         if c.live_entities.is_some() {
             c.live_entities = Some(
                 vocab
@@ -1430,23 +1429,104 @@ fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     for s in vocab.class_sets.values_mut() {
         s.members.retain(|m| !doomed.contains(&fold(m)));
     }
-    let live_key =
-        |class: &str, name: &str| vocab.entities.contains_key(&(fold(class), fold(name)));
-    let keep: Vec<bool> = vocab
-        .memberships
+}
+
+/// The order of a class's role revision among the apply's `UpdateClass`
+/// actions (specs/membership_roles §3.3): entering `group` first (a
+/// membership class entering its role needs its dimension-1 class to be a
+/// group), then leaving a membership role (before its group class leaves
+/// `group`), then the rest. Stable within a rank (the template's order).
+fn role_revision_rank(from: ClassRole, to: ClassRole) -> u8 {
+    if from != ClassRole::Group && to == ClassRole::Group {
+        0
+    } else if from.is_membership() && !to.is_membership() {
+        1
+    } else {
+        2
+    }
+}
+
+/// Reorder the `UpdateClass` actions at `updates` (index, rank) by rank,
+/// in place: the other actions keep their slots.
+fn order_role_revisions(actions: &mut [Action], updates: &[(usize, u8)]) {
+    let mut ranked: Vec<(u8, Action)> = updates
         .iter()
-        .map(|m| live_key(&m.group_class, &m.group) && live_key(&m.member_class, &m.member))
+        .map(|&(i, r)| (r, actions[i].clone()))
         .collect();
-    let mut keep = keep.into_iter();
-    vocab.memberships.retain(|_| keep.next().unwrap_or(false));
+    ranked.sort_by_key(|(r, _)| *r);
+    for (&(i, _), (_, a)) in updates.iter().zip(ranked) {
+        actions[i] = a;
+    }
+}
+
+/// The role-change plan blockers of a declared class `c` that exists as
+/// `db` (specs/membership_roles §3.3), on the database's vocabulary after
+/// the simulated migration steps; pushed to `p.blocked` (true = blocked).
+/// With unknown counts (a `run:` program ran first) the definition check
+/// is a note and the apply's `check_role_change` decides.
+/// - entering `membership` (also from `membership_param`) while the class
+///   has parameter definitions;
+/// - leaving `group` while a membership class keeps the class at dimension
+///   1 after the apply (a class the template does not declare: a declared
+///   membership class has a declared group class at dimension 1, checked
+///   by `ir::validate`).
+fn role_blocked(
+    vocab: &DbVocab,
+    t: &Template,
+    c: &Class,
+    db: &super::dbvocab::DbClass,
+    p: &mut ReconcilePlan,
+) -> bool {
+    let mut blocked = false;
+    if c.role == ClassRole::Membership && db.role != ClassRole::Membership {
+        let n = db.params.len() as i64;
+        if db.live_entities.is_none() {
+            p.notes.push(format!(
+                "class {:?}: enters role membership; its parameter definitions are checked \
+                 after the migration steps",
+                c.name
+            ));
+        } else if n > 0 {
+            p.blocked.push(format!(
+                "{} (a migration step or the API) — the template declares role membership",
+                crate::structural::membership_with_definitions_error(&c.name, n)
+            ));
+            blocked = true;
+        }
+    }
+    if db.role == ClassRole::Group && c.role != ClassRole::Group {
+        let declared: HashSet<String> = t.classes.iter().map(|k| fold(&k.name)).collect();
+        let me = fold(&c.name);
+        let mut over: Vec<String> = vocab
+            .classes
+            .iter()
+            .filter(|(k, v)| {
+                !declared.contains(*k)
+                    && v.role.is_membership()
+                    && v.dims
+                        .first()
+                        .is_some_and(|d| !d.is_set() && fold(d.referent_name()) == me)
+            })
+            .map(|(_, v)| v.name.clone())
+            .collect();
+        over.sort_by_key(|n| fold(n));
+        if !over.is_empty() {
+            p.blocked.push(format!(
+                "{} (or declare role: group)",
+                crate::structural::leaving_group_error(&c.name, &over)
+            ));
+            blocked = true;
+        }
+    }
+    blocked
 }
 
 /// Can `step` change the counts the role-change blockers read (current
-/// membership per group class, current entities per class) in a way the
-/// simulation does not follow? A `run:` program is opaque. `drop_class`
-/// closes entities and their membership, which `simulate_drop_class`
-/// recomputes by running the entity cascade on the snapshot. Renames, moves,
-/// merges and the parameter / list drops touch no entity or membership row.
+/// entities per class) in a way the simulation does not follow? A `run:`
+/// program is opaque. `drop_class` closes entities, which
+/// `simulate_drop_class` recomputes by running the entity cascade on the
+/// snapshot. Renames, moves, merges and the parameter / list drops touch no
+/// entity.
 /// Exhaustive on purpose: a new step kind must answer.
 fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
     match step {
@@ -1467,14 +1547,13 @@ fn step_is_opaque_to_counts(step: &MigrationStep) -> bool {
 
 /// After a simulated span with a step the simulation cannot follow
 /// ([`step_is_opaque_to_counts`]: a `run:` program) the counts the
-/// role-change blockers read are unknown: current membership per group
-/// class (leaving `group`) and current entities per class (leaving a link
-/// role, `requires` or `excludes`). The diff then defers those checks to the apply's re-diff
+/// role-change blockers read are unknown: current entities per class
+/// (leaving a link role, `requires` or `excludes`). The diff then defers
+/// those checks to the apply's re-diff
 /// after the chain; every other span keeps exact counts, so a blocker
 /// refuses the apply before anything is written.
 fn forget_live_counts(vocab: &mut DbVocab) {
     for c in vocab.classes.values_mut() {
-        c.live_memberships = None;
         c.live_entities = None;
     }
 }
@@ -1644,6 +1723,20 @@ fn simulate_span(
                 from_class,
                 to_class,
             } => {
+                // A `membership` class has no definitions (the apply's
+                // `refuse_definition_on_membership` refuses the move).
+                if vocab
+                    .classes
+                    .get(&fold(to_class))
+                    .is_some_and(|tc| tc.role == ClassRole::Membership)
+                {
+                    blocked.push(format!(
+                        "migration {} -> {}: move_parameter {name:?} to {}",
+                        m.from,
+                        m.to,
+                        crate::structural::membership_definition_error(to_class)
+                    ));
+                }
                 let taken = vocab
                     .classes
                     .get_mut(&fold(from_class))
@@ -1865,6 +1958,9 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
 
     // --- classes (header + field updates; dims for new classes; blockers for
     //     reshape) ---
+    // (index in `p.actions`, rank) of every `UpdateClass` below: the role
+    // revisions are applied in rank order (`role_revision_rank`).
+    let mut updates: Vec<(usize, u8)> = Vec::new();
     for c in &t.classes {
         match vocab.classes.get(&fold(&c.name)) {
             None if renamed_away_class(vocab, t, c, &mut p.blocked) => {}
@@ -1922,27 +2018,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                 }
                 // The template owns the declared classes' fields, the role
                 // included (as `active_by_default`). Moving a class with
-                // membership away from `group` blocks; with an unknown count
+                // links away from its link role blocks; with an unknown count
                 // (a migration chain runs first) the apply re-diffs after it.
-                if db.role == ClassRole::Group && c.role != ClassRole::Group {
-                    match db.live_memberships {
-                        Some(n) if n > 0 => {
-                            p.blocked.push(format!(
-                                "class {:?}: the template declares role {}, but it is a group \
-                                 class with {n} current membership row(s) — declare role: group, \
-                                 or close its membership first (a migration step or the API)",
-                                c.name, c.role
-                            ));
-                            continue;
-                        }
-                        Some(_) => {}
-                        None => p.notes.push(format!(
-                            "class {:?}: leaves role group; its membership is checked after \
-                             the migration steps",
-                            c.name
-                        )),
-                    }
-                }
                 if db.role.is_link() && c.role != db.role {
                     match db.live_entities {
                         Some(n) if n > 0 => {
@@ -1963,12 +2040,16 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                         )),
                     }
                 }
+                if role_blocked(vocab, t, c, db, &mut p) {
+                    continue;
+                }
                 if db.description != c.description
                     || db.active_by_default != c.active_by_default
                     || db.required != c.required
                     || db.display_order != c.display_order
                     || db.role != c.role
                 {
+                    updates.push((p.actions.len(), role_revision_rank(db.role, c.role)));
                     p.actions.push(Action::UpdateClass {
                         name: c.name.clone(),
                         description: c.description.clone(),
@@ -1981,6 +2062,8 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
             }
         }
     }
+
+    order_role_revisions(&mut p.actions, &updates);
 
     // --- class sets ---
     for s in &t.class_sets {
@@ -2087,8 +2170,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
     // content hash (the apply is partial until the user resolves it): an
     // N-D seed whose name is taken by an entity over another tuple, an N-D
     // seed whose tuple a database entity already holds (one entity per
-    // tuple, E2), a seed whose element is a skipped seed, and a membership
-    // of a skipped seed. No rename is recognized: a 0-D seed the user
+    // tuple, E2), and a seed whose element is a skipped seed. No rename is recognized: a 0-D seed the user
     // renamed away is created again under its declared name.
     if let Some(seed) = &t.seed {
         let mut available: HashSet<(String, String)> = vocab.entities.keys().cloned().collect();
@@ -2268,63 +2350,14 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
                 pending.remove(i);
             }
         }
-        // Memberships: an included=TRUE row is converged; an included=FALSE
-        // row is a user exclusion — respected at execution (item 10); absence
-        // gets a create action.
-        let existing: HashMap<(String, String, String, String), bool> = vocab
-            .memberships
-            .iter()
-            .map(|m| {
-                (
-                    (
-                        fold(&m.group_class),
-                        fold(&m.group),
-                        fold(&m.member_class),
-                        fold(&m.member),
-                    ),
-                    m.included,
-                )
-            })
-            .collect();
-        for m in &seed.memberships {
-            let key = (
-                fold(&m.group.class),
-                fold(&m.group.entity),
-                fold(&m.member.class),
-                fold(&m.member.entity),
-            );
-            let gone = [(&m.group, "group"), (&m.member, "member")]
-                .into_iter()
-                .find(|(r, _)| skipped_seeds.contains(&(fold(&r.class), fold(&r.entity))));
-            if let Some((r, role)) = gone {
-                p.skipped.push(format!(
-                    "seed membership {}:{} <- {}:{} not created: its {role} seed {}:{} was \
-                     skipped",
-                    m.group.class,
-                    m.group.entity,
-                    m.member.class,
-                    m.member.entity,
-                    r.class,
-                    r.entity
-                ));
-                continue;
-            }
-            match existing.get(&key) {
-                Some(true) => {}
-                Some(false) => p.skipped.push(format!(
-                    "seed membership {}:{} <- {}:{} is EXCLUDED by a user base row \
-                     (included = FALSE) — the loader never overrides user data",
-                    m.group.class, m.group.entity, m.member.class, m.member.entity
-                )),
-                None => p.actions.push(Action::CreateSeedMembership {
-                    group_class: m.group.class.clone(),
-                    group: m.group.entity.clone(),
-                    member_class: m.member.class.clone(),
-                    member: m.member.entity.clone(),
-                }),
-            }
-        }
     }
+
+    // --- relevance rules (specs/membership_roles §9): the template owns the
+    // rules of its declared classes, so each declared class's rules become
+    // exactly the declared ones (hand-set rules on declared classes are
+    // dropped; undeclared classes are untouched). A predicted violation of
+    // the result is a plan blocker (§5.4). ---
+    relevance_actions(vocab, t, &mut p);
 
     // --- presentation document (groups, D8) ---
     let desired_presentation = desired_presentation(t);
@@ -2383,7 +2416,7 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
     // Execution-order pass: STABLE sort by kind precedence so every action's
     // referents exist when it runs (units/lists first, class headers before
     // sets, sets before set-typed dimension rows, definitions before
-    // defaults, entities before memberships, identity stamps last). Within a
+    // defaults, identity stamps last). Within a
     // kind, template/diff order is preserved (incl. the seed fixpoint order).
     p.actions.sort_by_key(action_rank);
     p.no_op = p.actions.is_empty() && p.blocked.is_empty();
@@ -2508,6 +2541,169 @@ fn renamed_away_parameter(
 }
 
 /// The apply precedence of an action kind (see the sort above).
+/// The relevance actions and blockers of the plan (see `diff`): one
+/// `SetRelevanceRule` per declared class and positions whose declared
+/// sources differ from the database's, and, for every declared rule, a
+/// blocker when the entities it checks after the apply would lack support:
+/// every entity of the class when the rule changes, the class's planned
+/// seeds otherwise; support = the source classes' current entities and
+/// planned seeds. Computed on the (simulated) database vocabulary by
+/// element names; after an opaque migration step the count is unknown and
+/// the apply's end-of-save check decides (a note).
+fn relevance_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
+    // An entity as the blocker sees it: (name, folded element names,
+    // element names).
+    type Ent = (String, Vec<String>, Vec<String>);
+    // Planned seeds per folded class.
+    let mut seeds: HashMap<String, Vec<Ent>> = HashMap::new();
+    for a in &p.actions {
+        if let Action::CreateSeedEntity {
+            class,
+            name,
+            elements,
+            ..
+        } = a
+        {
+            seeds.entry(fold(class)).or_default().push((
+                name.clone(),
+                elements.iter().map(|e| fold(e)).collect(),
+                elements.clone(),
+            ));
+        }
+    }
+    // The current (or seeded) entities of a folded class, as (name, folded
+    // elements, elements).
+    let entities_of = |cf: &str| -> Vec<Ent> {
+        let mut out: Vec<Ent> = vocab
+            .entities
+            .iter()
+            .filter(|((c, _), _)| c == cf)
+            .map(|(_, e)| {
+                (
+                    e.name.clone(),
+                    e.elements.iter().map(|x| fold(x)).collect(),
+                    e.elements.clone(),
+                )
+            })
+            .collect();
+        out.extend(seeds.get(cf).cloned().unwrap_or_default());
+        out
+    };
+    let mut actions = Vec::new();
+    for c in &t.classes {
+        let cf = fold(&c.name);
+        let declared = ir::canonical_relevance(c);
+        let db = vocab.classes.get(&cf);
+        let have: std::collections::BTreeMap<Vec<u32>, Vec<(String, Vec<u32>)>> = db
+            .map(|d| {
+                d.relevance
+                    .iter()
+                    .map(|(pos, sources)| {
+                        let mut named: Vec<(String, Vec<u32>)> = sources
+                            .iter()
+                            .map(|(tid, q)| {
+                                (
+                                    vocab.class_name_by_id(*tid).unwrap_or("?").to_string(),
+                                    q.clone(),
+                                )
+                            })
+                            .collect();
+                        named.sort_by(|a, b| (fold(&a.0), &a.1).cmp(&(fold(&b.0), &b.1)));
+                        (pos.clone(), named)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let same = |a: &[(String, Vec<u32>)], b: &[(String, Vec<u32>)]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| fold(&x.0) == fold(&y.0) && x.1 == y.1)
+        };
+        let mut changed: HashSet<Vec<u32>> = HashSet::new();
+        for (pos, want) in &declared {
+            if !have.get(pos).is_some_and(|h| same(h, want)) {
+                changed.insert(pos.clone());
+                actions.push(Action::SetRelevanceRule {
+                    class: c.name.clone(),
+                    positions: pos.clone(),
+                    within: want.clone(),
+                });
+            }
+        }
+        for pos in have.keys() {
+            if !declared.contains_key(pos) {
+                actions.push(Action::SetRelevanceRule {
+                    class: c.name.clone(),
+                    positions: pos.clone(),
+                    within: Vec::new(),
+                });
+            }
+        }
+        // The blocker, per declared rule.
+        for (pos, want) in &declared {
+            let rule_changes = changed.contains(pos);
+            let k_seeds = seeds.get(&cf).map(Vec::len).unwrap_or(0);
+            if !rule_changes && k_seeds == 0 {
+                continue;
+            }
+            if db.is_some_and(|d| d.live_entities.is_none()) {
+                p.notes.push(format!(
+                    "class {:?}: relevance rule {} is checked after the migration steps",
+                    c.name,
+                    crate::relevance::positions_label(pos)
+                ));
+                continue;
+            }
+            let project = |els: &[String], ps: &[u32]| -> Option<Vec<String>> {
+                ps.iter()
+                    .map(|&q| els.get(q as usize - 1).cloned())
+                    .collect()
+            };
+            let mut support: HashSet<Vec<String>> = HashSet::new();
+            for (src, q) in want {
+                for (_, els, _) in entities_of(&fold(src)) {
+                    if let Some(k) = project(&els, q) {
+                        support.insert(k);
+                    }
+                }
+            }
+            let candidates: Vec<Ent> = if rule_changes {
+                entities_of(&cf)
+            } else {
+                seeds.get(&cf).cloned().unwrap_or_default()
+            };
+            let mut bad: Vec<(String, Vec<String>)> = candidates
+                .into_iter()
+                .filter(|(_, els, _)| !project(els, pos).is_some_and(|k| support.contains(&k)))
+                .map(|(name, _, shown)| {
+                    let tuple: Vec<String> = pos
+                        .iter()
+                        .map(|&q| shown.get(q as usize - 1).cloned().unwrap_or_default())
+                        .collect();
+                    (name, tuple)
+                })
+                .collect();
+            if bad.is_empty() {
+                continue;
+            }
+            bad.sort_by_key(|(n, _)| fold(n));
+            p.blocked.push(format!(
+                "class {:?}: relevance rule {} within {}: {} entit(y/ies) have no support \
+                 (e.g. {:?}: ({})); delete them or create their support first (a migration \
+                 step or the API)",
+                c.name,
+                crate::relevance::positions_label(pos),
+                crate::relevance::within_label(want),
+                bad.len(),
+                bad[0].0,
+                bad[0].1.join(", ")
+            ));
+        }
+    }
+    p.actions.extend(actions);
+}
+
 fn action_rank(a: &Action) -> u8 {
     match a {
         Action::CreateUnit { .. } | Action::UpdateUnit { .. } => 0,
@@ -2525,7 +2721,7 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
-        Action::CreateSeedMembership { .. } => 8,
+        Action::SetRelevanceRule { .. } => 8,
         Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
         Action::StampIdentity { .. } => 10,
     }
@@ -2733,6 +2929,8 @@ struct ExecCtx<'a> {
     /// The element tuples of the N-D seed classes, for the backstop of the
     /// element-tuple rule (scoped to the plan's seed creates).
     tuples: TupleIndex<'a>,
+    /// The relevance-rule rows the apply's rule actions closed.
+    rule_drops: crate::relevance::RuleDrops,
 }
 
 /// Name→id cache for one transaction (review item 21). Safe: the transaction
@@ -3008,7 +3206,7 @@ pub(crate) struct EcRow {
     pub(crate) valid_from: i64,
 }
 
-/// A stored `entity_class.role` tag (the DDL CHECKs the four values).
+/// A stored `entity_class.role` tag (the DDL CHECKs the six values).
 pub(crate) fn stored_role(tag: &str) -> Result<ClassRole, DbError> {
     ClassRole::parse(tag)
         .ok_or_else(|| DbError::Internal(format!("entity_class.role {tag:?} is not a role")))
@@ -3185,63 +3383,6 @@ fn revise_identity_row(
     )?;
     Ok(())
 }
-/// The one `membership` INSERT site: base
-/// and
-/// alternative-scoped rows both insert here. The loader's seed base row
-/// (`Action::CreateSeedMembership`, via [`insert_base_membership_row`]) and the
-/// structural `SetMembership` applier share this one site.
-///
-/// The group-class gate lives here, so it covers every membership writer:
-/// a row whose group is not of a group class is refused unless the gate is
-/// `Allowed` (`structural::check_group_class`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn insert_membership_row(
-    conn: &Connection,
-    c: i64,
-    group_entity_id: i64,
-    member_entity_id: i64,
-    alternative_id: Option<i64>,
-    included: bool,
-    version: i64,
-    gate: crate::structural::MembershipGate<'_>,
-) -> Result<(), DbError> {
-    crate::structural::check_group_class(conn, gate)?;
-    conn.execute(
-        "INSERT INTO membership \
-           (group_entity_id, member_entity_id, alternative_id, included, valid_from_commit, version) \
-         VALUES (?, ?, ?, ?, ?, ?)",
-        params![group_entity_id, member_entity_id, alternative_id, included, c, version],
-    )?;
-    Ok(())
-}
-
-/// The base seed row (`alternative_id NULL`, `included TRUE`, version 1) — the
-/// loader's `CreateSeedMembership` path, over the one [`insert_membership_row`].
-/// A template seeds membership only into its declared group classes (the
-/// template check), registered before the seeds run, so no allowance.
-pub(crate) fn insert_base_membership_row(
-    conn: &Connection,
-    c: i64,
-    group_class_id: i64,
-    group: &str,
-    group_entity_id: i64,
-    member_entity_id: i64,
-) -> Result<(), DbError> {
-    insert_membership_row(
-        conn,
-        c,
-        group_entity_id,
-        member_entity_id,
-        None,
-        true,
-        1,
-        crate::structural::MembershipGate::Check {
-            class_id: group_class_id,
-            group,
-        },
-    )
-}
-
 struct ListRow {
     id: i64,
     name: String,
@@ -3452,6 +3593,7 @@ pub(crate) fn insert_definition_row(
     required: bool,
     display_order: Option<i64>,
 ) -> Result<i64, DbError> {
+    crate::structural::refuse_definition_on_membership(conn, class_id)?;
     Ok(conn.query_row(
         "INSERT INTO parameter_definition \
            (entity_class_id, name, description, parameter_value_list_id, unit_id, \
@@ -3690,7 +3832,7 @@ fn execute_action(
         } => {
             let id = ctx.ids.class(conn, name)?;
             let mut row = read_ec_row(conn, id)?;
-            // The membership check runs on the state after the migration
+            // The role-change check runs on the state after the migration
             // steps (this commit), with no allowance on the template path.
             crate::structural::check_role_change(conn, id, name, row.role, *role, false)?;
             row.description = description.clone();
@@ -3929,51 +4071,30 @@ fn execute_action(
                 ctx.tuples.add(cid, eid, name, el_ids);
             }
         }
-        Action::CreateSeedMembership {
-            group_class,
-            group,
-            member_class,
-            member,
-        } => {
-            let gc = ctx.ids.class(conn, group_class)?;
-            let mc = ctx.ids.class(conn, member_class)?;
-            let gid = require(
-                lookup_entity(conn, gc, group)?,
-                "seed membership group entity",
-                &format!("{group_class}:{group}"),
-            )?;
-            let mid = require(
-                lookup_entity(conn, mc, member)?,
-                "seed membership member entity",
-                &format!("{member_class}:{member}"),
-            )?;
-            // Item 10: consult ANY existing current base row first. TRUE ⇒
-            // converged no-op; FALSE ⇒ a user exclusion, respected (skip);
-            // absent ⇒ insert (never a second current row into the
-            // (group, member, alt) one-current index).
-            let existing: Option<bool> = match conn.query_row(
-                "SELECT included FROM membership WHERE cur_g = ? AND cur_m = ? AND cur_a = 0",
-                params![gid, mid],
-                |r| r.get(0),
-            ) {
-                Ok(v) => Some(v),
-                Err(duckdb::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(e.into()),
-            };
-            match existing {
-                Some(true) => {}
-                Some(false) => ctx.skipped.push(format!(
-                    "seed membership {group_class}:{group} <- {member_class}:{member} is \
-                     EXCLUDED by a user base row (included = FALSE) — respected, not \
-                     overridden"
-                )),
-                None => {
-                    insert_base_membership_row(conn, c, gc, group, gid, mid)?;
-                }
-            }
-        }
         Action::SetPresentation { doc } => {
             property::set_core(conn, c, "presentation", doc)?;
+        }
+        Action::SetRelevanceRule {
+            class,
+            positions,
+            within,
+        } => {
+            let within: Vec<crate::types::RelevanceSource> = within
+                .iter()
+                .map(|(cls, q)| crate::types::RelevanceSource {
+                    class: cls.clone(),
+                    positions: q.clone(),
+                })
+                .collect();
+            crate::relevance::apply_set_relevance_rule(
+                conn,
+                c,
+                class,
+                positions,
+                &within,
+                &mut crate::text::NameFolds::default(),
+                &mut ctx.rule_drops,
+            )?;
         }
         Action::SetAuditRules { doc } => match doc {
             Some(d) => property::set_core(conn, c, "audit_rules", d)?,
@@ -4581,6 +4702,7 @@ fn execute_step(
         } => {
             let from_cid = hint_class_id(conn, "move_parameter", from_class)?;
             let to_cid = hint_class_id(conn, "move_parameter", to_class)?;
+            crate::structural::refuse_definition_on_membership(conn, to_cid)?;
             let pd_id = lookup_parameter(conn, from_cid, name)?
                 .ok_or_else(|| DbError::Api(format!("move_parameter: {name:?} not found")))?;
             if lookup_parameter(conn, to_cid, name)?.is_some() {

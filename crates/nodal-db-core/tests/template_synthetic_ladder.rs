@@ -611,7 +611,6 @@ const MUST_BE_EMPTY: &[&str] = &[
     "audit_tier_intent",
     "audit_value_list_membership",
     "audit_value_link_version",
-    "audit_membership_cycle",
     "audit_requires_cycle",
     "audit_excludes_violation",
     "audit_history_tiling",

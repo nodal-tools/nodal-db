@@ -3,8 +3,9 @@
 
 Builds the schema into a scratch file, populates a small demo model
 (including the two worked examples from value_model_plan.md Part 2), and
-exercises: the tier function, axis dedup, scenario resolution, two-pass
-membership/activation, scenario-contents/diff, history on both mechanisms
+exercises: the tier function, axis dedup, scenario resolution, activation
+(element rule over membership links, requires propagation),
+scenario-contents/diff, history on both mechanisms
 (from/to close-out + array `_hist` pre-image), as-of-commit reads, and the
 audit views. A hostile-data regression section then replays every finding
 of specs/ddl_critique.md (F1-F10 + minors): corruption is planted raw, the
@@ -284,7 +285,8 @@ def activation_checks(workdir):
     scratch database of its own: the spinedb_api scenario-filter matrix
     (inactive_filter_PLAN §1.1; scenario S ranks `lo` 1, `hi` 2; `out` is
     in no scenario; one value in `lo` for every entity), plus nodal-db's own
-    propagation (group -> member, requires links) and the element rule's edges.
+    propagation (requires links only), membership links (N-D entities over a
+    group, by the element rule) and the element rule's edges.
     """
     db = workdir / "smoke_activation.duckdb"
     schema_build.build(str(db), force=True)
@@ -372,22 +374,20 @@ def activation_checks(workdir):
     act("uX__uA", "hi", True)
     act("uX__nA", "hi", True)
     act("uX__nA__uX", "hi", True)
-    # group -> member (base membership); a member with its own row is a barrier
+    # membership links: N-D entities whose element 1 is the group; they
+    # follow the element rule (uG off => its links off, also over an own
+    # active row) and never switch the members off
+    ug = cls("u__member", True, (u[0], u[0]))
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [ug[0]])
     for m in ("uM_member", "uM2_own_active"):
-        con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                    " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents["uG_group"], ents[m], c])
+        ent("uG__" + m, ug, ("uG_group", m))
+    act("uG__uM_member", "hi", True)
     # an element-inactive entity is not a seed: uC_norow requires uX__uA
     # (2-D, so never a group); the link itself is exempt from the element
     # rule
     uur = cls("u_requires_uu", True, (u[0], uu[0]))
     con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [uur[0]])
     ent("uC_uXuA", uur, ("uC_norow", "uX__uA"))
-    # the role is the switch: membership whose group is of a plain class is
-    # ignored by resolution (nD is off in S by its own row; uX would be
-    # propagated off if this row counted)
-    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                " valid_from_commit) VALUES (?, ?, TRUE, ?)",
-                [ents["nD_act_lo_inact_hi"], ents["uX"], c])
     # requires: class u__u is NOT a link class; add one (uF requires uP)
     ref = cls("u_requires_u", True, (u[0], u[0]))
     ent("uF__uP", ref, ("uF_fine", "uP_coarse"))
@@ -397,7 +397,7 @@ def activation_checks(workdir):
         "uA_inact_hi": (False, "own"), "uB_act_hi_inact_lo": (True, "own"),
         "uC_norow": (True, "default"), "uD_inact_outonly": (True, "default"),
         "uE_inact_lo_only": (False, "own"), "uX": (True, "default"),
-        "uG_group": (False, "own"), "uM_member": (False, "propagated"),
+        "uG_group": (False, "own"), "uM_member": (True, "default"),
         "uM2_own_active": (True, "own"), "uP_coarse": (False, "own"),
         "uF_fine": (False, "propagated"),
         "nA_norow": (False, "default"), "nB_act_hi": (True, "own"),
@@ -405,16 +405,18 @@ def activation_checks(workdir):
         "uX__nB": (True, "default"), "uX__nA": (False, "element"),
         "uA__nB": (False, "element"), "uX__uC": (True, "default"),
         "uX__uA": (False, "element"), "uX__uE": (False, "element"),
-        "uX__uM": (False, "element"), "nB__nB": (False, "default"),
+        "uX__uM": (True, "default"), "nB__nB": (False, "default"),
         "uX__nA__uX": (False, "element"), "uX__nB__uX": (True, "default"),
         "uF__uP": (True, "default"), "uC_uXuA": (True, "default"),
+        "uG__uM_member": (False, "element"), "uG__uM2_own_active": (False, "element"),
     }
     names = {v: k for k, v in ents.items()}
     got = {names[e]: (a, s) for e, a, s in q(
         "SELECT entity_id, active, active_source FROM entity_activation_resolved"
         " WHERE scenario_id = ?", [sid])}
     check("activation: own / default / propagated / element per the spinedb_api matrix"
-          " (+ group and requires propagation, links exempt from the element rule)",
+          " (+ requires propagation, links exempt from the element rule,"
+          " membership links by the element rule)",
           got == want, str({k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}))
     inact = {names[e]: s for e, s in q(
         "SELECT entity_id, active_source FROM entity_inactive_in(?)", [sid])}
@@ -424,15 +426,13 @@ def activation_checks(workdir):
     check("activation: an element-inactive entity is not a propagation seed"
           " (uC_norow, refined from element-inactive uX__uA, stays active)",
           got.get("uC_norow") == (True, "default"))
-    check("activation: membership with a group of a plain class does not propagate"
-          " (uX, member of own-inactive nD of plain class n, stays active)",
-          got.get("uX") == (True, "default"))
-    check("membership views ignore groups of non-group classes; the audit reports them",
-          q("SELECT count(*) FROM membership_resolved WHERE group_entity_id = ?",
-            [ents["nD_act_lo_inact_hi"]]) == [(0,)]
-          and q("SELECT count(*) FROM membership_base_flat WHERE group_entity_id = ?",
-                [ents["nD_act_lo_inact_hi"]]) == [(0,)]
-          and q("SELECT count(*) FROM audit_membership_non_group_class") == [(1,)])
+    check("activation: a group's deactivation does not propagate to its members"
+          " (uG off: links uG__* inactive by 'element', also over an own active row;"
+          " members uM / uM2 stay active)",
+          got.get("uG__uM_member") == (False, "element")
+          and got.get("uG__uM2_own_active") == (False, "element")
+          and got.get("uM_member") == (True, "default")
+          and got.get("uM2_own_active") == (True, "own"))
 
     rows = q("SELECT entity, active FROM resolved_value_rows('s')")  # case-insensitive
     check("resolved_value_rows: only the scenario's active entities, `active` TRUE",
@@ -453,62 +453,79 @@ def activation_checks(workdir):
     n_ids = q("SELECT count(*) FROM scenario_value_resolved WHERE scenario_id = ?", [sid])[0][0]
     check("scenario_value_resolved keeps every entity's winner (no activation filter)",
           n_ids == len(want), str(n_ids))
-    # scenario_contents: a model gets no inactive entity and no membership in
-    # an inactive group; include_inactive lists everything (the editor's view)
+    # scenario_contents: a model gets no inactive entity (membership links
+    # included); include_inactive lists everything (the editor's view)
     def contents(opt):
-        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
-                        f"{opt}) WHERE entity IN ('uG_group', 'uM_member', 'uM2_own_active',"
-                        " 'uC_norow', 'uX__uA')"), key=str)
-    check("scenario_contents: inactive entities and memberships in inactive groups"
-          " left out by default (uM2 active by its own row, its group uG off)",
-          contents("") == [("uC_norow", None, True), ("uM2_own_active", None, True)],
+        return sorted(q("SELECT entity, entity_class, active, active_source"
+                        f" FROM scenario_contents('S'{opt}) WHERE entity IN ('uG_group',"
+                        " 'uM_member', 'uM2_own_active', 'uC_norow', 'uX__uA',"
+                        " 'uG__uM_member', 'uG__uM2_own_active')"))
+    check("scenario_contents: (entity, entity_class, active, active_source)",
+          [r[0] for r in q("DESCRIBE SELECT * FROM scenario_contents('S')")]
+          == ["entity", "entity_class", "active", "active_source"])
+    check("scenario_contents: inactive entities and links left out by default"
+          " (members of the off group uG stay listed; its links do not)",
+          contents("") == [("uC_norow", "u", True, "default"),
+                           ("uM2_own_active", "u", True, "own"),
+                           ("uM_member", "u", True, "default")],
           str(contents("")))
-    check("scenario_contents(include_inactive := TRUE): every entity and membership",
+    check("scenario_contents(include_inactive := TRUE): every entity and link",
           contents(", include_inactive := TRUE") == sorted(
-              [("uC_norow", None, True), ("uG_group", None, False),
-               ("uM2_own_active", "uG_group", True), ("uM_member", "uG_group", False),
-               ("uX__uA", None, False)], key=str),
+              [("uC_norow", "u", True, "default"), ("uG_group", "u", False, "own"),
+               ("uG__uM2_own_active", "u__member", False, "element"),
+               ("uG__uM_member", "u__member", False, "element"),
+               ("uM2_own_active", "u", True, "own"), ("uM_member", "u", True, "default"),
+               ("uX__uA", "u__u", False, "element")]),
           str(contents(", include_inactive := TRUE")))
-    # nested groups: gA > gB_off > mM (gB_off off by its own row, mM active by
-    # its own row) and gA > gC_on > mN. By default membership is flattened only
-    # through active groups: mM is not listed in gA (only path: the off gB).
+    # nested groups: links gA__gB_off, gB_off__mM, gA__gC_on, gC_on__mN
+    # (gB_off off by its own row, mM active by its own row). No flattening,
+    # no propagation: only the links over gB_off are off (element rule).
     for name in ("gA", "gB_off", "mM", "gC_on", "mN"):
         ent(name, u)
     for g, m in (("gA", "gB_off"), ("gB_off", "mM"), ("gA", "gC_on"), ("gC_on", "mN")):
-        con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                    " valid_from_commit) VALUES (?, ?, TRUE, ?)", [ents[g], ents[m], c])
+        ent(f"{g}__{m}", ug, (g, m))
     act("gB_off", "hi", False)
     act("mM", "lo", True)
+    nest = ("'gA', 'gB_off', 'mM', 'gC_on', 'mN', 'gA__gB_off', 'gB_off__mM',"
+            " 'gA__gC_on', 'gC_on__mN'")
 
     def nested(opt):
-        return sorted(q("SELECT entity, in_group, active FROM scenario_contents('S'"
-                        f"{opt}) WHERE entity IN ('gA', 'gB_off', 'mM', 'gC_on', 'mN')"),
-                      key=str)
-    check("scenario_contents: membership flattened only through active groups"
-          " (mM not in gA via the off gB_off; mN in gA via gC_on)",
-          nested("") == sorted([("gA", None, True), ("gC_on", "gA", True), ("mM", None, True),
-                                ("mN", "gA", True), ("mN", "gC_on", True)], key=str),
+        return sorted(q("SELECT entity, active FROM scenario_contents('S'"
+                        f"{opt}) WHERE entity IN ({nest})"))
+    check("scenario_contents: nested membership links follow the element rule only"
+          " (links over the off gB_off left out; mM and the gC_on links stay)",
+          nested("") == sorted([("gA", True), ("gC_on", True), ("mM", True), ("mN", True),
+                                ("gA__gC_on", True), ("gC_on__mN", True)]),
           str(nested("")))
-    check("scenario_contents(include_inactive := TRUE): the full flattening (== membership_flat)",
+    check("scenario_contents(include_inactive := TRUE): one row per entity, no flattening",
           nested(", include_inactive := TRUE") == sorted(
-              [("gA", None, True), ("gB_off", "gA", False), ("gC_on", "gA", True),
-               ("mM", "gA", True), ("mM", "gB_off", True), ("mN", "gA", True),
-               ("mN", "gC_on", True)], key=str),
+              [("gA", True), ("gB_off", False), ("gC_on", True), ("mM", True),
+               ("mN", True), ("gA__gB_off", False), ("gB_off__mM", False),
+               ("gA__gC_on", True), ("gC_on__mN", True)]),
           str(nested(", include_inactive := TRUE")))
-    # a current membership row whose group entity is closed out: resolution
-    # reads only groups that are current entities of a group class, so the
-    # dangling row is ignored either way (audit_dangling_ref reports it)
+    # a closed-out group is not listed; its member is listed once either way
     gx = ent("gX_closed", u)
-    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                " valid_from_commit) VALUES (?, ?, TRUE, ?)", [gx, ents["mN"], c])
     c_close = new_commit(con, "close gX")
     con.execute("UPDATE entity SET valid_to_commit = ? WHERE id = ?", [c_close, gx])
     n_incl = q("SELECT count(*) FROM scenario_contents('S', include_inactive := TRUE)"
-               " WHERE entity = 'mN'")[0][0]
-    n_def = q("SELECT count(*) FROM scenario_contents('S') WHERE entity = 'mN'")[0][0]
-    check("scenario_contents: a membership in a closed-out group is ignored",
-          (n_incl, n_def) == (2, 2),
+               " WHERE entity IN ('mN', 'gX_closed')")[0][0]
+    n_def = q("SELECT count(*) FROM scenario_contents('S')"
+              " WHERE entity IN ('mN', 'gX_closed')")[0][0]
+    check("scenario_contents: a closed-out group is not listed, its member once",
+          (n_incl, n_def) == (1, 1),
           f"{n_incl}, {n_def}")
+    # group cycles over the membership links whose members are groups: none
+    # in the nesting above; a link gC_on -> gA closes gA > gC_on > gA
+    # (rolled back: the later checks count this fixture's entities)
+    cyc = "SELECT e.name FROM audit_group_cycle a JOIN entity e ON e.id = a.entity_id ORDER BY 1"
+    check("audit_group_cycle: nested membership links without a cycle report nothing",
+          q(cyc) == [], str(q(cyc)))
+    con.execute("BEGIN")
+    ent("gC_on__gA", ug, ("gC_on", "gA"))
+    got = [r[0] for r in q(cyc)]
+    con.execute("ROLLBACK")
+    check("audit_group_cycle: a 2-cycle gA > gC_on > gA reports both groups",
+          got == ["gA", "gC_on"], str(got))
     # a second scenario without `hi`: uA active again, so its lo value is back
     s2 = nextval(con, "seq_scenario")
     con.execute("INSERT INTO scenario (id, name, valid_from_commit) VALUES (?, 'S2', ?)", [s2, c])
@@ -583,23 +600,28 @@ def activation_checks(workdir):
         "SELECT entity_id FROM audit_missing_required_value WHERE scenario_id = ?"
         " AND parameter = 'need'", [sid]))
     check("audit_missing_required_value: only the scenario's active N-D entities"
-          " (an inactive element exempts uX__uA, uX__uE, uX__uM)",
-          flagged == ["uX__uC"], str(flagged))
+          " (an inactive element exempts uX__uA, uX__uE; uX__uM's member stays active)",
+          flagged == ["uX__uC", "uX__uM"], str(flagged))
     con.execute("UPDATE parameter_definition SET valid_to_commit = ? WHERE id = ?",
                 [new_commit(con, "drop need"), rq])
     # scenario_diff (per-scenario activation) == the rev-8 formula over the view
     old_diff = """
-      SELECT 'activation', e.name, aa.active, ab.active
+      SELECT ec.name, e.name, aa.active, ab.active
       FROM entity_activation_resolved aa
       JOIN entity_activation_resolved ab ON aa.entity_id = ab.entity_id
       JOIN entity e ON e.id = aa.entity_id AND e.valid_to_commit IS NULL
+      JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
       WHERE aa.scenario_id = ? AND ab.scenario_id = ? AND aa.active <> ab.active"""
     for a_name, a_id, b_name, b_id in (("S", sid, "S2", s2), ("S2", s2, "S", sid)):
-        new = sorted(q("SELECT kind, entity_name, active_a, active_b FROM"
-                       f" scenario_diff('{a_name}', '{b_name}') WHERE kind = 'activation'"))
+        new = sorted(q("SELECT * FROM"
+                       f" scenario_diff('{a_name}', '{b_name}')"))
         ref = sorted(q(old_diff, [a_id, b_id]))
-        check(f"scenario_diff({a_name}, {b_name}) activation rows == the view-based formula",
+        check(f"scenario_diff({a_name}, {b_name}) == the view-based formula"
+              " (entity_class, entity, active_a, active_b)",
               new == ref and len(new) > 0, f"{new} vs {ref}")
+    check("scenario_diff: membership links show as activation changes (uG__* off in S)",
+          ("u__member", "uG__uM_member", False, True) in
+          q("SELECT * FROM scenario_diff('S', 'S2')"))
     con.close()
 
 
@@ -975,29 +997,38 @@ def main():
         insert("scenario_alternative", "scenario_id, alternative_id, rank, valid_from_commit",
                [sc, alt, rank, c2])
 
-    # bag with alternative-scoped membership (Decision 3) + deactivation
-    for member in (node_a, node_b):
-        insert("membership", "group_entity_id, member_entity_id, included, valid_from_commit",
-               [west, member, True, c2])
-    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, alternative_id,"
-                " included, valid_from_commit) VALUES (?, ?, ?, FALSE, ?)",
-                [west, node_b, high, c2])
-    insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
-           [west, high, False, c2])
-    # group classes: while node_group is plain, its three membership rows
-    # (two base, one alternative-scoped) are outside the group classes
-    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class"
-                    " WHERE group_entity_id = ? AND group_class_id = ?",
-                    [west, node_group]).fetchone()[0]
-    check("group classes: audit_membership_non_group_class reports membership of a"
-          " plain class (base + alternative rows)", n == 3, f"n={n}")
+    # membership links (N-D entities over the group west) with an
+    # alternative-scoped exclusion (the link's own row) + deactivation of
+    # west; node_a requires west (opt-in "group off => member off")
     con.execute("UPDATE entity_class SET role = 'group' WHERE id = ?", [node_group])
     roles = con.execute("SELECT role, count(*) FROM entity_class_current"
                         " GROUP BY role ORDER BY role").fetchall()
     check("class roles: the column defaults to 'plain'; node_group is the group class",
           dict(roles).get("group") == 1 and dict(roles).get("plain", 0) > 0, str(roles))
-    n = con.execute("SELECT count(*) FROM audit_membership_non_group_class").fetchone()[0]
-    check("group classes: audit clean once the class is a group class", n == 0, f"n={n}")
+
+    def new_link(cls, name, a, b):
+        eid = new_entity(cls, name)
+        for pos, el in ((1, a), (2, b)):
+            insert("entity_element", "entity_id, position, element_entity_id, valid_from_commit",
+                   [eid, pos, el, c2])
+        return eid
+
+    west_member = new_class("node_group__node")
+    node_req_group = new_class("node_requires_node_group")
+    for cls_, d1, d2 in ((west_member, node_group, node), (node_req_group, node, node_group)):
+        for pos, d in ((1, d1), (2, d2)):
+            insert("entity_class_dimension",
+                   "entity_class_id, position, dimension_class_id, valid_from_commit",
+                   [cls_, pos, d, c2])
+    con.execute("UPDATE entity_class SET role = 'requires' WHERE id = ?", [node_req_group])
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [west_member])
+    west_a = new_link(west_member, "west__node_a", west, node_a)
+    west_b = new_link(west_member, "west__node_b", west, node_b)
+    new_link(node_req_group, "node_a__west", node_a, west)
+    insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
+           [west_b, high, False, c2])
+    insert("entity_alternative", "entity_id, alternative_id, active, valid_from_commit",
+           [west, high, False, c2])
 
 
     # scalars
@@ -1198,7 +1229,7 @@ def main():
     n = one("SELECT count(*) FROM read_parameter('node', 'inflow_forecast')")[0]
     check("rank-3 stochastics: 2 entities x 576 cells", n == 1152, f"n={n}")
 
-    # node_a is inactive in s1 (its group `west` is off in `high`, propagated):
+    # node_a is inactive in s1 (it requires `west`, off in `high`, propagated):
     # resolved_value_rows leaves its values out unless include_inactive.
     r = {(e, s): v for e, s, v in allrows(
         "SELECT entity, alternative, v_float FROM resolved_value_rows('s1',"
@@ -1219,39 +1250,78 @@ def main():
     check("pre-collapse conflict view exposes node_a demand under 2 alternatives",
           len(conf) == 2 and all(c[1] == 2 and c[0] == node_a for c in conf), str(conf))
 
-    m1 = {m for (m,) in allrows(
-        "SELECT member_entity_id FROM membership_resolved WHERE scenario_id = ? AND included", s1)}
-    m0 = {m for (m,) in allrows(
-        "SELECT member_entity_id FROM membership_resolved WHERE scenario_id = ? AND included", s0)}
-    check("membership pass 1: alternative-scoped exclusion (s1 = {node_a})", m1 == {node_a}, str(m1))
-    check("membership pass 1: base membership (s0 = {node_a, node_b})",
-          m0 == {node_a, node_b}, str(m0))
-
     act = {e: (a, src) for e, a, src in allrows(
         "SELECT entity_id, active, active_source FROM entity_activation_resolved"
         " WHERE scenario_id = ?", s1)}
-    check("membership pass 2: own row deactivates west in s1", act[west] == (False, "own"))
-    check("membership pass 2: deactivation propagates to node_a",
+    check("activation: own row deactivates west in s1", act[west] == (False, "own"))
+    check("activation: membership link over the off west is inactive by 'element';"
+          " the excluded one by its own row (own is reported first)",
+          act[west_a] == (False, "element") and act[west_b] == (False, "own"), str(act))
+    check("activation: requires propagates west's deactivation to node_a",
           act[node_a] == (False, "propagated"))
-    check("membership pass 2: excluded node_b stays on class default",
-          act[node_b] == (True, "default"))
+    check("activation: no propagation from a group to its members (node_b stays on"
+          " class default)", act[node_b] == (True, "default"))
     act0 = {e: a for e, a in allrows(
         "SELECT entity_id, active FROM entity_activation_resolved WHERE scenario_id = ?", s0)}
-    check("membership pass 2: everything active in s0", all(act0.values()))
+    check("activation: everything active in s0", all(act0.values()))
 
-    sc = allrows("SELECT entity, active, in_group FROM scenario_contents('s1',"
-                 " include_inactive := TRUE) WHERE entity = 'node_a'")
-    check("scenario_contents(include_inactive): node_a shown in west, inactive",
-          sc == [("node_a", False, "west")], str(sc))
+    sc = allrows("SELECT entity, entity_class, active, active_source FROM scenario_contents('s1',"
+                 " include_inactive := TRUE) WHERE entity IN ('node_a', 'west__node_a')"
+                 " ORDER BY entity")
+    check("scenario_contents(include_inactive): node_a and its membership link, inactive",
+          sc == [("node_a", "node", False, "propagated"),
+                 ("west__node_a", "node_group__node", False, "element")], str(sc))
     sc = allrows("SELECT entity FROM scenario_contents('s1') WHERE entity = 'node_a'")
     check("scenario_contents: inactive node_a is left out by default", sc == [], str(sc))
-    diff = {(k, g, e): (ia, ib, aa, ab) for k, g, e, ia, ib, aa, ab in allrows(
+    diff = {(k, e): (aa, ab) for k, e, aa, ab in allrows(
         "SELECT * FROM scenario_diff('s1', 's0')")}
-    check("scenario_diff: membership delta (west, node_b)",
-          diff.get(("membership", "west", "node_b")) == (False, True, None, None), str(diff))
-    check("scenario_diff: activation deltas (west, node_a)",
-          diff.get(("activation", None, "west")) == (None, None, False, True)
-          and diff.get(("activation", None, "node_a")) == (None, None, False, True), str(diff))
+    check("scenario_diff: activation deltas keyed by (entity_class, entity)"
+          " (west, node_a, both membership links)",
+          all(diff.get(k) == (False, True) for k in (
+              ("node_group", "west"), ("node", "node_a"),
+              ("node_group__node", "west__node_a"), ("node_group__node", "west__node_b")))
+          and ("node", "node_b") not in diff, str(diff))
+    gm = allrows("SELECT g.name, l.name, gm.member_ids, gm.member_names FROM group_member gm"
+                 " JOIN entity g ON g.id = gm.group_entity_id AND g.valid_to_commit IS NULL"
+                 " JOIN entity l ON l.id = gm.link_id AND l.valid_to_commit IS NULL"
+                 " WHERE gm.class_id = ? ORDER BY l.name", west_member)
+    check("group_member: one row per membership link, the group and the member tuple"
+          " (no activation: the excluded west__node_b is listed)",
+          gm == [("west", "west__node_a", [node_a], ["node_a"]),
+                 ("west", "west__node_b", [node_b], ["node_b"])], str(gm))
+    check("group_member: requires links are no membership",
+          one("SELECT count(*) FROM group_member WHERE class_id = ?", node_req_group) == (0,))
+
+    # ---- relevance rules (relevance_rule): node_group__node (2) within
+    # node_requires_node_group (1), i.e. a member must require something.
+    # node_a has the requires link node_a__west, node_b none.
+    order = unique_index_order(con, "one_current_relevance_rule")
+    check("index key order: one_current_relevance_rule is (cur_k, cur_p, cur_t, cur_q)",
+          order == "[cur_k, cur_p, cur_t, cur_q]", str(order))
+    insert("relevance_rule",
+           "entity_class_id, positions, target_class_id, target_positions, valid_from_commit",
+           [west_member, "2", node_req_group, "1", c2])
+    try:
+        con.execute("INSERT INTO relevance_rule (entity_class_id, positions, target_class_id,"
+                    " target_positions, valid_from_commit) VALUES (?, '2', ?, '1', ?)",
+                    [west_member, node_req_group, c2])
+        dup_refused = False
+    except duckdb.ConstraintException:
+        dup_refused = True
+    check("relevance_rule: one current row per (class, positions, target, target positions)",
+          dup_refused)
+    cr = allrows("SELECT class, positions, target_class, target_positions FROM class_relevance")
+    check("class_relevance: one row per current source, positions as lists",
+          cr == [("node_group__node", [2], "node_requires_node_group", [1])], str(cr))
+    rv = allrows("SELECT a.entity_id, a.positions, a.element_ids"
+                 " FROM audit_relevance_violation a ORDER BY 1")
+    check("audit_relevance_violation: the member without support (west__node_b: node_b"
+          " requires nothing), not the supported one",
+          rv == [(west_b, [2], [node_b])], str(rv))
+    check("relevance_rule_current mirrors the current row",
+          one("SELECT count(*) FROM relevance_rule_current") == (1,))
+    # Off again: the audit sweeps below expect a clean file.
+    con.execute("DELETE FROM relevance_rule")
 
     # ---- update commit: history on both mechanisms ------------------------
     con.execute("BEGIN")
@@ -1357,14 +1427,14 @@ def main():
     # ---- audits -----------------------------------------------------------
     for view in ["audit_dangling_ref", "audit_history_tiling", "audit_array_integrity",
                  "audit_type_conformance", "audit_index_accelerator", "audit_axis_integrity",
-                 "audit_array_payload_xor", "audit_cross_tier_duplicate", "audit_membership_cycle",
+                 "audit_array_payload_xor", "audit_cross_tier_duplicate",
                  "audit_class_set_entity_name_dup", "audit_entity_tuple_dup",
                  "audit_element_class_mismatch",
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
+                 "audit_group_cycle", "audit_relevance_violation",
                  "audit_dangling_semantic_ref",
-                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
         check(f"{view} clean", n == 0, f"n={n}")
@@ -1490,9 +1560,9 @@ def main():
         "INSERT INTO run (id, tool_entity_id, result_alternative_id, input_commit_id,"
         " produced_at_commit_id) VALUES (900001, ?, ?, ?, ?)", [ce_tool, ce_out, c3, c2])
 
-    # ---- F7: alternative id 0 collides with the D3 base-membership sentinel
+    # ---- F7: alternative id 0 is never an alternative id (CHECK id > 0)
     expect_constraint(
-        "F7: alternative id=0 rejected (D3 sentinel guard)",
+        "F7: alternative id=0 rejected (id > 0 guard)",
         "INSERT INTO alternative (id, name, valid_from_commit) VALUES (0, 'zero', ?)", [c3])
 
     # ---- F2: reversed validity spans rejected at entry, on value and narrow tables
@@ -2198,25 +2268,12 @@ def main():
         bad = False
     except duckdb.ConstraintException:
         bad = True
-    check("class roles: the CHECK refuses a role outside plain/group/requires/excludes", bad)
-
-    # ---- F10/M2: membership cycle surfaces, incl. the scenario-free base branch
-    # (a 2-cycle between two groups of the group class node_group)
-    con.execute("BEGIN")
-    east = one("INSERT INTO entity (entity_class_id, name, valid_from_commit)"
-               " VALUES (?, 'east', ?) RETURNING id", node_group, c3)[0]
-    con.execute("INSERT INTO membership (group_entity_id, member_entity_id, included,"
-                " valid_from_commit) VALUES (?, ?, TRUE, ?), (?, ?, TRUE, ?)",
-                [east, west, c3, west, east, c3])
-    con.execute("COMMIT")
-    cyc = allrows("SELECT DISTINCT scenario_id IS NULL AS base_branch FROM audit_membership_cycle")
-    check("F10/M2: 2-cycle west<->east fires audit_membership_cycle in both branches",
-          sorted(x[0] for x in cyc) == [False, True], str(cyc))
-    n = one("SELECT count(*) FROM membership_base_flat")[0]
-    check("M2: base membership flattening not gated on scenarios", n > 0, f"n={n}")
-    con.execute("DELETE FROM membership WHERE group_entity_id = ? OR member_entity_id = ?",
-                [east, east])
-    con.execute("DELETE FROM entity WHERE id = ?", [east])
+    check("class roles: the CHECK refuses a role outside plain/group/requires/excludes/"
+          "membership/membership_param", bad)
+    con.execute("UPDATE entity_class SET role = 'membership_param' WHERE id = ?", [west_member])
+    con.execute("UPDATE entity_class SET role = 'membership' WHERE id = ?", [west_member])
+    check("class roles: the CHECK accepts membership and membership_param",
+          one("SELECT role FROM entity_class WHERE id = ?", west_member) == ("membership",))
 
     # ---- M1: value_metadata_link dangling entity / dangling triple
     con.execute("BEGIN")
@@ -2468,9 +2525,9 @@ def main():
         "database_property_asof", "metadata_pair_asof", "source_asof", "license_asof",
         "source_license_asof", "metadata_role_asof", "object_metadata_link_asof",
         "value_metadata_link_asof", "entity_class_asof", "class_set_asof", "class_set_member_asof",
-        "entity_class_dimension_asof", "entity_asof", "entity_location_asof",
+        "entity_class_dimension_asof", "relevance_rule_asof", "entity_asof", "entity_location_asof",
         "entity_element_asof", "alternative_asof", "scenario_asof",
-        "scenario_alternative_asof", "entity_alternative_asof", "membership_asof",
+        "scenario_alternative_asof", "entity_alternative_asof",
         "units_of_measure_asof", "parameter_value_list_asof", "list_value_asof",
         "parameter_definition_asof", "entity_parameter_unit_asof",
         "parameter_type_asof", "parameter_type_dimension_asof", "display_mode_asof",
@@ -2628,7 +2685,7 @@ def main():
     # ---- everything green again after the hostile section's cleanups
     final_sweep = ["audit_dangling_ref", "audit_history_tiling", "audit_array_integrity",
                  "audit_type_conformance", "audit_index_accelerator",
-                 "audit_cross_tier_duplicate", "audit_membership_cycle",
+                 "audit_cross_tier_duplicate",
                  "audit_class_set_entity_name_dup", "audit_entity_tuple_dup",
                  "audit_element_class_mismatch",
                  "audit_element_arity", "audit_value_class_mismatch",
@@ -2637,8 +2694,8 @@ def main():
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
+                 "audit_group_cycle", "audit_relevance_violation",
                  "audit_dangling_semantic_ref",
-                 "audit_membership_non_group_class",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:
         n = one(f"SELECT count(*) FROM {view}")[0]

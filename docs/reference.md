@@ -30,12 +30,12 @@ exactly that id, else they raise `Stale` with nothing written.
 
 | Method | What it does |
 |---|---|
-| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata, clears)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
+| `commit(*, segments, structural, deletes, object_deletes, purges, metadata, user, message, retain_content, expect_commit, covered_writes, value_metadata, clears, delete_dependents)` | The one save: every channel in one atomic commit. All channels are optional; at least one must be non-empty. |
 | `write_parameter(class_name, parameter, alternative, batch, *, user, message, domains, retain_content, expect_commit, value_metadata)` | Write one parameter's values for one alternative. |
 | `commit_structural(changes, *, user, message, expect_commit)` | Structural changes only. |
 | `delete_values(keys, *, user, message, expect_commit)` | Delete values by `(class, parameter, alternative, entity)` tuples. |
 | `clear_values(keys, *, user, message, retain_content, expect_commit)` | Clear values by `(class, parameter, alternative, entity)` tuples: each gets a cleared value ("no value here"). |
-| `purge(requests, *, user, message, retain_content, expect_commit)` | Purges only. |
+| `purge(requests, *, user, message, retain_content, expect_commit, delete_dependents)` | Purges only. |
 | `template_apply(template_path, *, user, message, programs, expect_commit, allow_retarget, allow_downgrade, recreate_removed)` | Apply a template (migration chain, then the additive diff). |
 | `ensure_alternative(name, *, description, user)` | Create an alternative if absent; returns its id. |
 | `ensure_class(name, dims=[], *, user)` | Create a class (0-D or N-D) if absent; returns its id. |
@@ -44,7 +44,8 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_scenario_alternatives(scenario, alternatives, *, user)` | Replace a scenario's alternative ranking. |
 | `set_entity_activation(class_name, entity, alternative, active, *, user)` | Set (`True`/`False`) or clear (`None`) an entity's activation in an alternative. |
 | `set_class_active_by_default(class_name, active_by_default, *, user)` | Set a class's default activation. |
-| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; membership needs a group of a group class), `"requires"` or `"excludes"` (2-D link classes); leaving `"group"` with membership, or a link role with entities, needs `allow_role_mismatch=True`. |
+| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; its entities are groups), `"requires"` or `"excludes"` (2-D link classes), `"membership"` or `"membership_param"` (2 or more dimensions, a group class at dimension 1; `"membership"` has no parameter definitions); leaving a link role with entities needs `allow_role_mismatch=True`. |
+| `set_relevance_rule(class_name, positions, within, *, user)` | Set a class's relevance rule on `positions` to exactly `within` (`[{"class", "positions"}, …]`, OR'ed; empty drops it); a save that leaves an entity without support raises `RelevanceViolation` (`.violations`). |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
 | `erase_alternative(alternative, *, user, note, expect_present)` | Physically remove one alternative's data, with an erasure marker. |
@@ -62,6 +63,18 @@ the content even where the parameter's setting says not to. New
 versions are written either way, and values equal to the stored ones
 are not rewritten.
 
+`delete_dependents=True` applies to the whole save: the entities its
+object deletes and purges leave without relevance support are closed
+too, transitively, and listed in the report's `"deleted_dependents"`,
+instead of raising `RelevanceViolation`. The widened deletes keep the
+object-delete guards and the save's strictest options: the save raises
+`ApiError` when a dependent has a value the save writes or was created,
+revised or given an activation in it, when an object delete has
+`"cascade": False` and a dependent has dependent rows or N-D entities
+that use it, or when a purge lacks `allow_outside_scope` and a
+dependent has N-D entities that use it. An entity created without
+support, or left without it by a rule change, is refused either way.
+
 ### Reading and previews
 
 | Method | What it returns |
@@ -74,7 +87,7 @@ are not rewritten.
 | `db_identity()` | The database's identity UUID. |
 | `database_property(key)` / `database_properties()` | One / every current database property. |
 | `read_surface_status()` | The file's read-surface status (`current`, `missing`, `older`, `drift`, `newer`). |
-| `preview_purge(requests)` | What purge requests would close (upper bounds). |
+| `preview_purge(requests)` | What purge requests would close (upper bounds; relevance not checked, `relevance_rules` names the rules reached). |
 | `preview_object_deletes(keys)` | What object deletes would close or be blocked by. |
 | `preview_erase_alternative(alternative, *, expect_present)` | Row counts and a size estimate of an erase. |
 | `template_plan(template_path, *, recreate_removed=False)` | The plan a `template_apply` would run, as a dict. |
@@ -100,6 +113,7 @@ NodalDbError
 │   ├── UndeclaredValueType a batch matches none of the declared value types
 │   ├── ValueMetadataUnstated  a changed value with metadata links needs a statement
 │   ├── ReadSurfaceStale    a read needs a view the file's older read surface lacks
+│   ├── RelevanceViolation  a save would leave entities without relevance support (violations)
 │   ├── TemplateStampedRename  a class/parameter rename on a template-stamped file
 │   └── TemplateStampedPurge   a vocabulary purge on a template-stamped file
 ├── VersionTooOld           the bundled DuckDB is older than the verified line
@@ -144,13 +158,14 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 | `rename_scenario` | `current`, `new_name`, `description`? |
 | `set_scenario_alternatives` | `scenario`, `alternatives` (ranked list) |
 | `set_entity_activation` | `class`, `entity`, `alternative`, `active` (`True`/`False`; `None` clears) |
-| `create_class` | `name`, `dims` (class names), `description`? |
+| `create_class` | `name`, `dims` (class names), `description`?, `role`? |
+| `set_class_role` | `class`, `role`, `allow_role_mismatch`? |
+| `set_relevance_rule` | `class`, `positions` (1-based), `within` (`[{"class", "positions"}, …]`; empty or absent drops the rule) |
 | `rename_class` | `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_parameter` | `class`, `name`, `types`? (list of type dicts, as `ensure_parameter`), `value_list`?, `description`? |
 | `rename_parameter` | `class`, `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_entity` | `class`, `name`? and/or `elements`?, `description`? |
 | `rename_entity` | `class`, `current`, `new_name`, `description`? |
-| `set_membership` | `group` and `member` (each `(class, name)` or `{"class", "name"}`), `alternative`?, `included`? (`None` clears) |
 
 A rename with `new_name == current` and a `description` revises only the
 description; `description: ""` clears it.
@@ -160,7 +175,7 @@ description; `description: ""` clears it.
 `{"scope", <filters>, "allow_outside_scope"?, "allow_on_template"?}`.
 Scopes and their filters: `values` (`class`, `parameter`, `alternative`),
 `entities` (`class`), `activations` (`class`, `alternative`),
-`memberships` (`group_class`), `alternatives` (`except`), `scenarios`,
+`alternatives` (`except`), `scenarios`,
 `classes` (`except`), `parameters` (`class`), `value_lists` (`except`).
 
 ### Metadata (`metadata`, keyed on `"op"`)
@@ -241,7 +256,7 @@ the call's list for that channel:
 | metadata | `item_index`, `kind`, `id`, `effect`, `links_closed`, `blockers` |
 
 Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
-`activation`, `membership`, `entity`, `class`, `parameter`. Metadata
+`activation`, `entity`, `class`, `parameter`, `relevance_rule`. Metadata
 `kind`: `source`, `license`, `source_licenses`, `pair`, `role`,
 `property`, `link`, `value_link`, `value_metadata`.
 
@@ -251,7 +266,7 @@ Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
 | `renamed` | an object got a new name (same id) |
 | `updated` | an existing object changed (a description, a ranking, a flag, fields) |
 | `no_op` | it was already so; nothing was written |
-| `cleared` | a setting was removed (an activation, a membership, a property) |
+| `cleared` | a setting was removed (an activation, a property) |
 | `deleted` | a metadata record or link was deleted |
 | `restricted` | a delete without `cascade` was blocked by links (`blockers`) |
 | `dropped_by_delete` | the item's subject was deleted by the same call (`covered_writes="delete_wins"`) |
@@ -292,7 +307,8 @@ every database a command opens.
 | `purge DB --scope SCOPE [filters] [--preview] …` | Close out everything in one scope |
 | `erase-alternative DB NAME [--preview] [--note] [--expect-present NAME] [--user]` | Physically remove one alternative's data |
 | `extract SRC DEST [--as-of N] [--note] [--user]` | Write a history-free copy into a new file |
-| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires` or `excludes`); leaving `group` with membership, or a link role with entities, needs `--allow-role-mismatch` |
+| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires`, `excludes`, `membership` or `membership_param`); leaving a link role with entities needs `--allow-role-mismatch` |
+| `class set-relevance DB CLASS --positions P,… [--within CLASS:Q,…]… [--user]` | Set a class's relevance rule on the positions (no `--within` drops it) |
 | `maintain compact DB [--if-needed [--growth F] [--max-commits N]]` | Rewrite the file densely packed |
 | `maintain refresh-views DB [--check \| --allow-downgrade]` | Replace an older read surface; `--check` only reports; `--allow-downgrade` also replaces a newer one (development only) |
 | `template load FILE --db DB [--user] [--message]` | Load a template into a new database |

@@ -109,4 +109,8 @@ pub mod metadata;
 
 pub mod structural;
 
+/// Relevance rules: the static checks, the rule writer and the end-of-save
+/// data check (`relevance_rule`).
+pub mod relevance;
+
 pub mod template;

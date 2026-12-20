@@ -30,7 +30,7 @@ as the object.
 | **stable** | The API: a documented name, parameters, columns (name, type, order) and semantics. | New columns appended at the end; new objects; speed-ups and bug fixes that keep the documented semantics. |
 | **mirror** | `<table>_current` and `<table>_asof(c)`: one base table's real (non-generated) columns under one validity predicate. | Columns follow the table, so they change only with a schema version. Select them by name. The mirror names are stable. |
 | **advisory** | The `audit_*` reports. A non-empty result is a finding, one row per finding (`audit_health` and `audit_erasure` are inventories). | Their columns may change in any revision: display or count them, never decode them by position. |
-| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `membership_in_group_class`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`, `entity_activation_resolved_in`). | Anything, including removal. Not for outside readers. |
+| **internal** | Helpers the stable objects are built from (`axis_param_*`, `axis_parametric`, `axis_position_stored*`, `value_array_cells`, `entity_activation_own`, `entity_activation_own_in`, `deact_edge`, `entity_element_closure`, `entity_inactive_in`, `entity_activation_resolved_in`). | Anything, including removal. Not for outside readers. |
 
 Read through stable and mirror objects, never through internal ones and
 never through the base tables. The [reference](#reference) below lists
@@ -101,11 +101,11 @@ other names, for example a prefix of your tool's.
 | One scenario's winners | `resolved_value_rows(scenario)` | It still reads `value_rows` (a full scan; the dict-cache rule applies). A cleared winner has no row, nor has an entity inactive in the scenario (`include_inactive := TRUE` keeps those; see [Activation](#activation)). |
 | One scenario's winners by id, cleared ones included | `scenario_value_resolved` (`cleared` column) | Fetch the payloads of the winners you need with `value_rows_for` or `read_values`. It lists inactive entities too: join `entity_activation_resolved` on (`scenario_id`, `entity_id`). |
 | Which entities are active in a scenario, and why | `entity_activation_in(scenario)` | It computes that one scenario; `entity_activation_resolved` (every scenario, same columns) costs that much only when filtered by a constant `scenario_id`. |
-| One scenario's groups and members, nested groups flattened | `scenario_contents(scenario)` (by name, with activation) or `membership_flat` filtered by a constant `scenario_id` | Both compute that one scenario; `membership_flat` unfiltered flattens every scenario. |
+| One scenario's entities with their activation, membership links included | `scenario_contents(scenario)` (by name) | It computes that one scenario. A group's members are entities of an N-D class whose dimension 1 is the group class. |
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |
-| Which classes hold groups (where to offer membership editing, empty groups included) | `entity_class_current WHERE role = 'group'` | Membership rows show only groups that have members; see [Class roles](../usage.md#class-roles). |
+| Which classes hold groups (empty groups included) | `entity_class_current WHERE role = 'group'` | See [Class roles](../usage.md#class-roles). |
 | Past state | `<table>_asof(c)`, `value_array_asof_for(c, …)` | They fail loudly instead of answering when an erasure removed content of that commit. |
 | Every position of every axis | `axis_position` | For audits and exports only: it expands every axis of the file, so never join it in a read path. |
 
@@ -204,7 +204,7 @@ and the reason, `active_source`:
 | `active_source` | Meaning |
 |---|---|
 | `own` | the entity's own activation row (`entity_alternative`) in the highest-ranked alternative of the scenario that has one |
-| `propagated` | no own row; an explicitly deactivated group it is a member of (through resolved membership of a group class, also nested), or an entity it requires through a [requires link](../usage.md#links-requires-and-excludes) that applies in the scenario, switches it off. Only an explicit deactivation propagates (not an entity off by its class default or by the element rule; `audit_requires_violation` lists those requires cases), and an own row stops it |
+| `propagated` | no own row; an entity it requires through a [requires link](../usage.md#links-requires-and-excludes) that applies in the scenario is explicitly deactivated. A group's deactivation does not propagate: its membership links go by the element rule, its members stay. Only an explicit deactivation propagates (not an entity off by its class default or by the element rule; `audit_requires_violation` lists those requires cases), and an own row stops it |
 | `default` | neither: the class's `active_by_default` |
 | `element` | an N-D entity with an inactive element (by any of the three above, also through nested N-D elements, but not through a link). This wins over the entity's own active row, and it does not propagate further |
 
@@ -219,23 +219,13 @@ Activation rows of alternatives outside the scenario play no part.
   trailing `active` column says which rows are active (always true
   without the option).
 - `scenario_contents(scenario)` lists the entities active in the
-  scenario and their memberships in active groups, with nested groups
-  flattened only through active groups (in A ⊃ B ⊃ m with B inactive, m is
-  not listed in A); an entity left with no active group appears with
-  `in_group` NULL. This is what a model should get. `include_inactive := TRUE` lists every entity and membership with
-  its activation, as an editor shows them. The membership views
-  (`membership_resolved`, `membership_flat`) are not filtered by
-  activation.
-- Every membership reader (`membership_resolved`, `membership_flat`,
-  `membership_base_flat`, `scenario_contents`, `scenario_diff`, the
-  activation propagation and so `resolved_value_rows` and
-  `audit_missing_required_value`, and `audit_membership_cycle`, which no
-  longer sees cycles among such rows) reads only rows whose group is a current entity
-  of a class with role `group`; other rows (written with
-  `allow_role_mismatch`) are ignored and reported by
-  `audit_membership_non_group_class`. Likewise `requires_edge`,
-  `excludes_edge` and the propagation read only links of classes with
-  role `requires` / `excludes`. The role is the switch for both.
+  scenario, `(entity, entity_class, active, active_source)`; membership
+  links are entities like any other. This is what a model should get.
+  `include_inactive := TRUE` lists every entity with its activation, as
+  an editor shows them. `scenario_diff(a, b)` lists the entities whose
+  activation differs, `(entity_class, entity, active_a, active_b)`.
+- `requires_edge`, `excludes_edge` and the propagation read only links of
+  classes with role `requires` / `excludes`: the role is the switch.
 - `audit_excludes_violation` lists, per scenario, the excludes links that
   apply and whose two entities are both active; `audit_requires_violation`
   the requires links that apply where the requiring entity is active and
@@ -321,11 +311,10 @@ What nodal-db does with a file whose surface differs from its own:
   `ReadSurfaceStale` (`conn::with_read`). From 1.0.0 the objects of one
   contract major are compatible; **through 0.x a revision may change what
   an object returns** (revision 9: `resolved_value_rows` leaves out
-  inactive entities; revision 10: the membership views, activation and
-  the audits built on them (`audit_membership_cycle`,
-  `audit_missing_required_value`) read only groups of classes with role
-  `group`; contract 2, revision 10: links of the `requires` and
-  `excludes` roles), so on an older file such a read returns the older
+  inactive entities; contract 2, revision 10: links of the `requires` and
+  `excludes` roles; contract 3, revision 11: the membership table and its
+  views are gone, `scenario_contents` and `scenario_diff` are reshaped),
+  so on an older file such a read returns the older
   answer until the file is refreshed. A file of another contract major is always read
   through this build's objects. Do not `ATTACH` another nodal-db file
   inside such a read: the temporary copies would shadow its views too.

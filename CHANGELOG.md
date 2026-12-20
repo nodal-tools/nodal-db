@@ -7,13 +7,15 @@ release copies its section of this file as its release notes.
 
 ## [Unreleased] (0.2.0)
 
-**Breaking: schema version 9.** Files made by 0.1.0 (schema 8) cannot be
-written, compacted or extracted by this release: re-create them
-(`nodal-db init`, then import the data again). There is no migration
-before 1.0.0. Read-surface contract 2.10 (`contract_major` 2, `revision`
-10): the `entity_class` mirrors gain a column, which goes with the schema
-version; `realizes_edge` is replaced by `requires_edge` (breaking, hence
-contract 2).
+**Breaking: schema version 10.** Files made by 0.1.0 (schema 8), or by a
+development build of 0.2.0 (schema 9), cannot be written, compacted or
+extracted by this release: re-create them (`nodal-db init`, then import
+the data again). There is no migration before 1.0.0. Read-surface
+contract 3.11 (`contract_major` 3, `revision` 11): the `entity_class`
+mirrors gain a column, and the `membership` mirrors go with their table,
+which goes with the schema version; `realizes_edge` is replaced by
+`requires_edge`, the membership views are removed and `scenario_contents`
+and `scenario_diff` change their columns (breaking, hence contract 3).
 
 ### Added
 
@@ -23,14 +25,11 @@ contract 2).
   versioned with the class row, follows renames and is checked against the
   class's shape on every path that sets it. Set it with
   `CreateClass { role }` / `SetClassRole` structural changes (Python ops
-  `create_class` with `role`, `set_class_role`), so a class created as a
-  group can get members in the same save; with the verb
+  `create_class` with `role`, `set_class_role`); with the verb
   `verbs::set_class_role` / Python `db.set_class_role(class_name, role)`;
   with the CLI `nodal-db class set-role DB CLASS ROLE`; and in templates
   with a class's `role:` (templates own the roles of the classes they
   declare; export writes them).
-- The advisory view `audit_membership_non_group_class` reports current
-  membership whose group is not of a group class.
 - **Links: `requires` and `excludes` (replacing `refinement`).** A link is
   an entity (a, b) of a 2-D class with role `requires` ("a requires b": in
   a scenario where the link applies, an explicit deactivation of b, own
@@ -56,32 +55,29 @@ contract 2).
 
 ### Changed
 
-- **A membership write needs a group of a group class.** A `SetMembership`
-  (Python op `set_membership`) that adds a membership row whose group's
-  class role is not `group` is refused unless it sets
-  `allow_role_mismatch`; closing a row is always allowed. Moving a class
-  that has membership away from `group`, or a class that has entities
-  (links) away from `requires` or `excludes` (also to the other link
-  role), needs the same flag (a template apply
-  that would do it is blocked). A template's seed memberships must use
-  groups of classes it declares `role: group`. `allow_role_mismatch` is the
-  one override for data that does not match its class's role.
-- **Resolution follows the role (behaviour change, read-surface revision
-  10).** `membership_resolved`, `membership_flat`, `membership_base_flat`,
-  `scenario_contents`, `scenario_diff`, `entity_activation_resolved` /
-  `entity_activation_in` (a group's deactivation propagating to its
-  members), `resolved_value_rows`, `audit_missing_required_value` (through
-  activation) and `audit_membership_cycle` (a cycle among membership of
-  non-group classes is no longer reported there; such rows show only in
-  `audit_membership_non_group_class`) read only membership whose group is a
-  current entity of a class with role `group`, as `requires_edge` reads
-  only `requires` classes. Other membership rows are kept, reported by
-  `audit_membership_non_group_class`, and ignored. A membership row whose
-  group entity is closed is no longer listed by `scenario_contents(…,
-  include_inactive := TRUE)`.
+- **Group membership is stored as N-D entities, not as membership rows.**
+  A group's members are the entities of an N-D class whose dimension 1
+  is the group class (e.g. `region__node` over `[region, node]`): add a
+  member with `CreateEntity`, exclude it in an alternative with its own
+  activation row, remove it with an object delete. Such a link follows
+  the element rule like any N-D entity: it is inactive where its group or
+  its member is inactive, whatever its own row says. **A group's
+  deactivation no longer propagates to its members** (behaviour change);
+  a tool that wants "group off, members off" declares `requires` links
+  (member, group). Only `requires` links propagate.
+- **`scenario_contents` and `scenario_diff` change their columns
+  (breaking).** `scenario_contents(scenario, include_inactive := FALSE)`
+  returns `(entity, entity_class, active, active_source)`: the `in_group`
+  column and the flattening of nested groups are gone, and membership
+  links are listed as entities of their class. `scenario_diff(a, b)`
+  returns `(entity_class, entity, active_a, active_b)`, one row per
+  entity whose activation differs; membership changes show as activation
+  changes of membership links.
+- **Leaving the `group` role needs no flag.** `allow_role_mismatch` now
+  covers only moving a class with links away from `requires` or
+  `excludes`.
 - **Rust API (breaking for struct literals):** `StructuralChange::CreateClass`
-  gains `role: Option<ClassRole>`, `StructuralChange::SetMembership` gains
-  `allow_role_mismatch: bool`, and the template IR's `Class` gains
+  gains `role: Option<ClassRole>`, and the template IR's `Class` gains
   `role: ClassRole` (all serde-defaulted, so JSON/YAML inputs are
   unaffected). New `StructuralChange::SetClassRole` and `types::ClassRole`.
 - `CreateClass` on an existing class now refuses a stated `role` that
@@ -90,6 +86,19 @@ contract 2).
 
 ### Removed
 
+- **The `membership` table** and everything built on it: the structural
+  change `StructuralChange::SetMembership` (Python op `set_membership`)
+  and `types::EntityAddr`, the structural outcome kind `membership`, the
+  purge scope `memberships` (`PurgeScope::Memberships`, CLI `--scope
+  memberships --group-class`), template seed memberships (a template
+  with `seed.memberships` fails to load: seed entities of the membership
+  class instead), and the read-surface objects `membership_current`,
+  `membership_asof`, `membership_resolved`, `membership_flat`,
+  `membership_base_flat` and `audit_membership_cycle` (a refresh drops
+  them from older files). A purge of `entities` now reaches the
+  membership links of a purged entity as N-D entities of another class
+  (the reach-outside-scope refusal), where it used to close membership
+  rows silently.
 - The `refinement_classes` core database property and the 0.1.0
   refinement links: `realizes_edge (coarse_id, fine_id)` and
   `audit_realizes_cycle` are replaced by the `requires` role with the
@@ -105,25 +114,22 @@ contract 2).
 ### Fixed
 
 - **Scenario resolution no longer computes every scenario to answer for
-  one, nor re-reads every edge per nesting level** (same results; read
-  surface revision 10 with a new hash). `entity_activation_in`,
-  `resolved_value_rows`, `scenario_contents` and `scenario_diff` resolved
-  membership (and `resolved_value_rows` the values) of all scenarios
-  before keeping one; they now filter by the scenario first.
-  `membership_flat` filtered by a constant `scenario_id` computes that one
-  scenario. The group-flattening and deactivation fixpoints read their
-  edges once and iterate over the group-to-group edges only. On a model
-  of 162 000 entities, 133 000 (group, member) pairs, 51 scenarios and a
-  100-deep group chain (medians of 5 interleaved runs on a loaded host): one
-  scenario's activation 12.4 s → 0.07 s, the chain scenario's 278 s →
-  0.2 s, every scenario's 271 s → 5 s, `scenario_contents` 3.6 s → 0.3 s,
-  `scenario_diff` 78 s → 0.3 s, `membership_flat` of one scenario 20 s →
-  0.15 s, the activation-based completeness audits 270-290 s → 5 s,
-  `audit_membership_cycle` 24 s → 4 s. New internal
-  macros `membership_resolved_in`, `membership_flat_in`, `deact_edge_in`,
-  `scenario_value_candidate_in` and `scenario_value_resolved_in` define
-  the corresponding views (engine rules 13-15); `requires_edge_in` and
-  `excludes_violation_in` follow the same rules.
+  one, nor re-reads every edge per nesting level** (same results).
+  `entity_activation_in`, `resolved_value_rows`, `scenario_contents` and
+  `scenario_diff` resolved the activation (and `resolved_value_rows` the
+  values) of all scenarios before keeping one; they now filter by the
+  scenario first. The deactivation fixpoint reads its edges once and
+  iterates over the edges into entities with edges out only. On a model
+  of 162 000 entities, 133 000 (group, member) pairs of the 0.1.0
+  membership table, 51 scenarios and a 100-deep group chain (medians of 5
+  interleaved runs on a loaded host): one scenario's activation 12.4 s →
+  0.07 s, the chain scenario's 278 s → 0.2 s, every scenario's 271 s →
+  5 s, `scenario_contents` 3.6 s → 0.3 s, `scenario_diff` 78 s → 0.3 s,
+  the activation-based completeness audits 270-290 s → 5 s. New internal
+  macros `deact_edge_in`, `scenario_value_candidate_in` and
+  `scenario_value_resolved_in` define the corresponding views (engine
+  rules 13-15); `requires_edge_in` and `excludes_violation_in` follow the
+  same rules.
 
 ## [0.1.0] - 2026-12-09
 

@@ -14,15 +14,15 @@ class such as `unit__node` with dimensions `[unit, node]` has entities
 that are tuples of entities from other classes. This is how relationships
 such as "unit feeds node" are modelled.
 
-Entities can also be grouped (membership), and each entity can be
-switched on or off per alternative (activation). Groups are the entities
-of **group classes**, 0-D classes whose `role` is `group` (a class's role
-is `plain`, `group`, `requires` or `excludes`); membership with a group of
-another class is refused unless the write explicitly allows it. Both are
-resolved per scenario in SQL. An entity without an activation row in the
-scenario follows its class's `active_by_default`; explicitly switching off
-a group switches off its members (unless a member has its own activation
-row); an N-D entity is off when any of its elements is off. Links
+Entities can also be grouped, and each entity can be switched on or off
+per alternative (activation). Groups are the entities of **group
+classes**, 0-D classes whose `role` is `group` (a class's role is
+`plain`, `group`, `requires` or `excludes`); a group's members are the
+entities of an N-D class whose first dimension is the group class.
+Activation is resolved per scenario in SQL. An entity without an
+activation row in the scenario follows its class's `active_by_default`;
+an N-D entity is off when any of its elements is off, so switching off a
+group switches off its member entities, not the members themselves. Links
 (entities of `requires` and `excludes` classes) say that one entity
 requires another (switching the required one off switches the requiring
 one off) or excludes it (an audit reports scenarios where both are on);
@@ -279,8 +279,7 @@ exactly one way: **erasing an alternative**
 Rust). In one transaction, the erase:
 
 - deletes every row keyed to that alternative, current or superseded:
-  its values in all tiers, and its scenario-ranking, activation and
-  membership rows,
+  its values in all tiers, and its scenario-ranking and activation rows,
 - closes out the alternative itself,
 - writes an `erasure_marker` row that records the commit, the number of
   rows removed and an optional note.
@@ -430,7 +429,7 @@ schema includes views that report problems as rows:
   `audit_scenario_empty`.
 - Integrity: `audit_dangling_ref`, `audit_type_conformance`,
   `audit_value_list_membership`, `audit_axis_integrity`,
-  `audit_membership_cycle`, `audit_membership_non_group_class` and others.
+  `audit_requires_cycle` and others.
 - History and maintenance: `audit_history_tiling`, `audit_erasure`, and
   `audit_health`, a one-glance summary of live versus dead rows and file
   size.
@@ -442,7 +441,7 @@ let editors and tools show what is missing without refusing to save work.
 
 Besides values, the core API writes structure: creating and renaming
 alternatives and scenarios, setting a scenario's alternative ranking,
-setting entity activation and group membership, and creating entities,
+setting entity activation, and creating entities,
 classes and parameter definitions. Values, structural changes and
 deletions can be combined into **one commit** (`commit`), which
 is what an editor save needs.

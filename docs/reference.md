@@ -44,7 +44,7 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_scenario_alternatives(scenario, alternatives, *, user)` | Replace a scenario's alternative ranking. |
 | `set_entity_activation(class_name, entity, alternative, active, *, user)` | Set (`True`/`False`) or clear (`None`) an entity's activation in an alternative. |
 | `set_class_active_by_default(class_name, active_by_default, *, user)` | Set a class's default activation. |
-| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; membership needs a group of a group class), `"requires"` or `"excludes"` (2-D link classes); leaving `"group"` with membership, or a link role with entities, needs `allow_role_mismatch=True`. |
+| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; its entities are groups), `"requires"` or `"excludes"` (2-D link classes); leaving a link role with entities needs `allow_role_mismatch=True`. |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
 | `erase_alternative(alternative, *, user, note, expect_present)` | Physically remove one alternative's data, with an erasure marker. |
@@ -150,7 +150,6 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 | `rename_parameter` | `class`, `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_entity` | `class`, `name`? and/or `elements`?, `description`? |
 | `rename_entity` | `class`, `current`, `new_name`, `description`? |
-| `set_membership` | `group` and `member` (each `(class, name)` or `{"class", "name"}`), `alternative`?, `included`? (`None` clears) |
 
 A rename with `new_name == current` and a `description` revises only the
 description; `description: ""` clears it.
@@ -160,7 +159,7 @@ description; `description: ""` clears it.
 `{"scope", <filters>, "allow_outside_scope"?, "allow_on_template"?}`.
 Scopes and their filters: `values` (`class`, `parameter`, `alternative`),
 `entities` (`class`), `activations` (`class`, `alternative`),
-`memberships` (`group_class`), `alternatives` (`except`), `scenarios`,
+`alternatives` (`except`), `scenarios`,
 `classes` (`except`), `parameters` (`class`), `value_lists` (`except`).
 
 ### Metadata (`metadata`, keyed on `"op"`)
@@ -241,7 +240,7 @@ the call's list for that channel:
 | metadata | `item_index`, `kind`, `id`, `effect`, `links_closed`, `blockers` |
 
 Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
-`activation`, `membership`, `entity`, `class`, `parameter`. Metadata
+`activation`, `entity`, `class`, `parameter`. Metadata
 `kind`: `source`, `license`, `source_licenses`, `pair`, `role`,
 `property`, `link`, `value_link`, `value_metadata`.
 
@@ -251,7 +250,7 @@ Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
 | `renamed` | an object got a new name (same id) |
 | `updated` | an existing object changed (a description, a ranking, a flag, fields) |
 | `no_op` | it was already so; nothing was written |
-| `cleared` | a setting was removed (an activation, a membership, a property) |
+| `cleared` | a setting was removed (an activation, a property) |
 | `deleted` | a metadata record or link was deleted |
 | `restricted` | a delete without `cascade` was blocked by links (`blockers`) |
 | `dropped_by_delete` | the item's subject was deleted by the same call (`covered_writes="delete_wins"`) |
@@ -292,7 +291,7 @@ every database a command opens.
 | `purge DB --scope SCOPE [filters] [--preview] …` | Close out everything in one scope |
 | `erase-alternative DB NAME [--preview] [--note] [--expect-present NAME] [--user]` | Physically remove one alternative's data |
 | `extract SRC DEST [--as-of N] [--note] [--user]` | Write a history-free copy into a new file |
-| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires` or `excludes`); leaving `group` with membership, or a link role with entities, needs `--allow-role-mismatch` |
+| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires` or `excludes`); leaving a link role with entities needs `--allow-role-mismatch` |
 | `maintain compact DB [--if-needed [--growth F] [--max-commits N]]` | Rewrite the file densely packed |
 | `maintain refresh-views DB [--check \| --allow-downgrade]` | Replace an older read surface; `--check` only reports; `--allow-downgrade` also replaces a newer one (development only) |
 | `template load FILE --db DB [--user] [--message]` | Load a template into a new database |

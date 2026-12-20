@@ -1079,10 +1079,9 @@ scope and anything it no longer states must go.
 | Scope | Closes |
 |---|---|
 | `values` (`class`, `parameter` (needs `class`), `alternative`) | values of every tier and their value metadata |
-| `entities` (`class`) | entities with everything keyed on them: values, activations, memberships, locations, units, metadata, annotations, and the N-D entities that use them as elements |
+| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, units, metadata, annotations, and the N-D entities that use them as elements |
 | `activations` (`class`, `alternative`) | activation rows |
-| `memberships` (`group_class`) | membership rows of the class's groups |
-| `alternatives` (`except`) | every alternative but those listed, with their values, activations, scoped memberships and scenario rankings |
+| `alternatives` (`except`) | every alternative but those listed, with their values, activations and scenario rankings |
 | `scenarios` | every scenario and its ranking |
 | `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, class-set membership, annotations, and the classes that use them as a dimension |
 | `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata and annotations |
@@ -1489,7 +1488,7 @@ Commonly used parts of the read surface:
 | `entity_activation_in(scenario)` | the same for one scenario, by name (faster than filtering the view) |
 | `parameter_default_rows` | the declared scalar defaults by name (never applied by nodal-db) |
 | `scenario_value_conflict` | values that compete within a scenario, before resolution |
-| `scenario_contents(scenario)` | the entities active in a scenario and their memberships in active groups, nested groups flattened through active groups only (`include_inactive := TRUE`: every entity and membership, with activation) |
+| `scenario_contents(scenario)` | the entities active in a scenario, with their class and why (`include_inactive := TRUE`: every entity, with activation) |
 | `value_rows`, `value_cells` | all current values as long rows |
 | `<table>_asof(commit)` | a table as of an earlier commit, e.g. `value_scalar_asof(3)` |
 | `value_array_asof_for(commit, parameter_definition_id, entity_id, alternative_id)` | one array value as of an earlier commit (see [Read history](#read-history)) |

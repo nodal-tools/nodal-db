@@ -826,38 +826,71 @@ fn a_file_without_rules_pays_one_probe() {
     assert_eq!(statements() - before, 3);
 }
 
-/// 10^5 members created in one save under a rule, against the same save
-/// without the rule.
+/// The end-of-save check on a file with 10^5 members under a rule (built
+/// by raw SQL: the writer's per-item creates are not what is measured):
+/// a save that creates one member and deletes one arc with its member
+/// costs about what it costs without the rule, and re-setting the rule
+/// (which checks all 10^5) stays cheap.
 #[test]
 #[ignore = "slow: pre-release tier"]
-fn a_large_save_with_rules_stays_cheap() {
+fn a_large_file_with_rules_stays_cheap() {
     let dir = tempfile::tempdir().unwrap();
-    let build = |name: &str, with_rule: bool| -> std::time::Duration {
+    let build = |name: &str, with_rule: bool| -> PathBuf {
         let db = dir.path().join(name);
         init_schema(&db).unwrap();
-        let mut ch = vec![
-            class("unit", &[], ClassRole::Plain),
-            class("node", &[], ClassRole::Plain),
-            class("flowGroup", &[], ClassRole::Group),
-            class("unit__inputNode", &["unit", "node"], ClassRole::Plain),
-            class(FG, &["flowGroup", "unit", "node"], ClassRole::Membership),
-            entity("flowGroup", "fg"),
-        ];
-        for u in 0..1000 {
-            ch.push(entity("unit", &format!("u{u}")));
-        }
-        for n in 0..100 {
-            ch.push(entity("node", &format!("n{n}")));
-        }
-        for u in 0..1000 {
-            for n in 0..100 {
-                ch.push(link(
-                    "unit__inputNode",
-                    &[&format!("u{u}"), &format!("n{n}")],
-                ));
-            }
-        }
-        save(&db, ch).unwrap();
+        save(
+            &db,
+            vec![
+                class("unit", &[], ClassRole::Plain),
+                class("node", &[], ClassRole::Plain),
+                class("flowGroup", &[], ClassRole::Group),
+                class("unit__inputNode", &["unit", "node"], ClassRole::Plain),
+                class(FG, &["flowGroup", "unit", "node"], ClassRole::Membership),
+                entity("flowGroup", "fg"),
+                entity("unit", "u_new"),
+                entity("node", "n_new"),
+                link("unit__inputNode", &["u_new", "n_new"]),
+            ],
+        )
+        .unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TEMP TABLE ids AS SELECT \
+               (SELECT id FROM entity_class WHERE name = 'unit') AS cu, \
+               (SELECT id FROM entity_class WHERE name = 'node') AS cn, \
+               (SELECT id FROM entity_class WHERE name = 'unit__inputNode') AS ca, \
+               (SELECT id FROM entity_class WHERE name = 'flowGroup__unit__node') AS cm, \
+               (SELECT id FROM entity WHERE name = 'fg') AS fg, \
+               (SELECT max(id) FROM \"commit\") AS c;
+             INSERT INTO entity (entity_class_id, name, valid_from_commit) \
+               SELECT cu, 'u' || i, c FROM ids, range(1000) r(i);
+             INSERT INTO entity (entity_class_id, name, valid_from_commit) \
+               SELECT cn, 'n' || i, c FROM ids, range(100) r(i);
+             INSERT INTO entity (entity_class_id, name, valid_from_commit) \
+               SELECT cm, 'fg__u' || u.i || '__n' || n.i, c FROM ids, range(1000) u(i), range(100) n(i);
+             INSERT INTO entity (entity_class_id, name, valid_from_commit) \
+               SELECT ca, 'u' || u.i || '__n' || n.i, c FROM ids, range(1000) u(i), range(100) n(i);
+             INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+               SELECT a.id, 1, u.id, ids.c FROM ids, entity a, entity u \
+               WHERE a.entity_class_id = ids.ca AND a.name <> 'u_new__n_new' \
+                 AND u.entity_class_id = ids.cu AND u.name = split_part(a.name, '__', 1);
+             INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+               SELECT a.id, 2, n.id, ids.c FROM ids, entity a, entity n \
+               WHERE a.entity_class_id = ids.ca AND a.name <> 'u_new__n_new' \
+                 AND n.entity_class_id = ids.cn AND n.name = split_part(a.name, '__', 2);
+             INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+               SELECT m.id, 1, ids.fg, ids.c FROM ids, entity m WHERE m.entity_class_id = ids.cm;
+             INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+               SELECT m.id, 2, u.id, ids.c FROM ids, entity m, entity u \
+               WHERE m.entity_class_id = ids.cm AND u.entity_class_id = ids.cu \
+                 AND u.name = split_part(m.name, '__', 2);
+             INSERT INTO entity_element (entity_id, position, element_entity_id, valid_from_commit) \
+               SELECT m.id, 3, n.id, ids.c FROM ids, entity m, entity n \
+               WHERE m.entity_class_id = ids.cm AND n.entity_class_id = ids.cn \
+                 AND n.name = split_part(m.name, '__', 3);",
+        )
+        .unwrap();
+        conn.close().unwrap();
         if with_rule {
             save(
                 &db,
@@ -865,23 +898,73 @@ fn a_large_save_with_rules_stays_cheap() {
             )
             .unwrap();
         }
-        let mut ch = Vec::new();
-        for u in 0..1000 {
-            for n in 0..100 {
-                ch.push(link(FG, &["fg", &format!("u{u}"), &format!("n{n}")]));
-            }
-        }
+        db
+    };
+    let touch = |db: &Path| -> std::time::Duration {
         let t = std::time::Instant::now();
-        save(&db, ch).unwrap();
+        commit(
+            db,
+            ChangeSet {
+                structural: vec![link(FG, &["fg", "u_new", "n_new"])],
+                object_deletes: vec![
+                    del_entity("unit__inputNode", "u7__n7"),
+                    del_entity(FG, "fg__u7__n7"),
+                ],
+                ..ChangeSet::default()
+            },
+            U,
+            "touch",
+            WriteOptions::default(),
+        )
+        .unwrap();
         t.elapsed()
     };
-    let without = build("a.duckdb", false);
-    let with = build("b.duckdb", true);
-    eprintln!("10^5 members: without rule {without:?}, with rule {with:?}");
+    let a = build("a.duckdb", false);
+    let b = build("b.duckdb", true);
+    assert_eq!(
+        q_i64(&b, "SELECT count(*) FROM audit_relevance_violation"),
+        0
+    );
+    let without = touch(&a);
+    let with = touch(&b);
+    let t = std::time::Instant::now();
+    save(
+        &b,
+        vec![rule(
+            FG,
+            &[2, 3],
+            &[("unit__inputNode", &[1, 2]), ("unit__outputNode", &[1, 2])],
+        )],
+    )
+    .unwrap_err(); // no unit__outputNode class here: refused statically
+    save(
+        &b,
+        vec![class(
+            "unit__outputNode",
+            &["unit", "node"],
+            ClassRole::Plain,
+        )],
+    )
+    .unwrap();
+    save(
+        &b,
+        vec![rule(
+            FG,
+            &[2, 3],
+            &[("unit__inputNode", &[1, 2]), ("unit__outputNode", &[1, 2])],
+        )],
+    )
+    .unwrap();
+    let rule_change = t.elapsed();
+    eprintln!(
+        "10^5 members: save without rule {without:?}, with rule {with:?}; \
+         rule change (checks all) {rule_change:?}"
+    );
     assert!(
-        with.as_secs_f64() < without.as_secs_f64() * 1.25 + 0.5,
+        with.as_secs_f64() < without.as_secs_f64() * 1.5 + 0.2,
         "with {with:?} vs without {without:?}"
     );
+    assert!(rule_change.as_secs_f64() < 5.0, "{rule_change:?}");
 }
 
 // ---------------------------------------------------------------------------

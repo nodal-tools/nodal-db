@@ -34,6 +34,14 @@ SELECT 'class_set_member', 'set=' || class_set_id, 'entity_class', member_class_
 FROM class_set_member WHERE valid_to_commit IS NULL
   AND member_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
 UNION ALL
+SELECT 'relevance_rule', 'class=' || entity_class_id || ',pos=' || positions, 'entity_class', entity_class_id
+FROM relevance_rule WHERE valid_to_commit IS NULL
+  AND entity_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
+SELECT 'relevance_rule', 'class=' || entity_class_id || ',pos=' || positions, 'entity_class', target_class_id
+FROM relevance_rule WHERE valid_to_commit IS NULL
+  AND target_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
 -- the FK-enforced import intent of #1015 lands here (deviation D1)
 SELECT 'entity_element', 'entity=' || entity_id || ',pos=' || position, 'entity', entity_id
 FROM entity_element WHERE valid_to_commit IS NULL
@@ -873,6 +881,51 @@ reach(group_id, member_id) AS (
 )
 SELECT group_id AS entity_id FROM reach WHERE group_id = member_id;
 
+-- Relevance violations (the rules of relevance_rule, class_relevance): the
+-- current entities that break a current relevance rule, i.e. whose
+-- elements at the rule's positions (`positions`, ascending; `element_ids`
+-- in that order) are not the elements at the target positions of any
+-- current entity of any of the rule's current sources. The writer refuses
+-- such saves; this covers files written by raw SQL or with a rule added
+-- outside the writer. Structural: no scenario, no activation. The rules
+-- are few, so their rows are MATERIALIZED once.
+-- @surface: advisory
+CREATE VIEW audit_relevance_violation AS
+WITH
+_arv_src AS MATERIALIZED (
+  SELECT entity_class_id AS class_id, positions, target_class_id,
+         CAST(string_split(positions, ',') AS INTEGER[]) AS p,
+         CAST(string_split(target_positions, ',') AS INTEGER[]) AS q
+  FROM relevance_rule WHERE valid_to_commit IS NULL
+),
+_arv_rule AS MATERIALIZED (
+  SELECT DISTINCT class_id, positions, p FROM _arv_src
+),
+_arv_cand AS (
+  SELECT r.class_id, r.positions, r.p, e.id AS entity_id,
+         list(x.element_entity_id ORDER BY x.position) AS element_ids
+  FROM _arv_rule r
+  JOIN entity e ON e.entity_class_id = r.class_id AND e.valid_to_commit IS NULL
+  JOIN entity_element x ON x.entity_id = e.id AND x.valid_to_commit IS NULL
+   AND list_contains(r.p, CAST(x.position AS INTEGER))
+  GROUP BY r.class_id, r.positions, r.p, e.id
+),
+_arv_sup AS (
+  SELECT s.class_id, s.positions,
+         list(y.element_entity_id ORDER BY list_position(s.q, CAST(y.position AS INTEGER)))
+           AS element_ids
+  FROM _arv_src s
+  JOIN entity f ON f.entity_class_id = s.target_class_id AND f.valid_to_commit IS NULL
+  JOIN entity_element y ON y.entity_id = f.id AND y.valid_to_commit IS NULL
+   AND list_contains(s.q, CAST(y.position AS INTEGER))
+  GROUP BY s.class_id, s.positions, s.target_class_id, s.q, f.id
+)
+SELECT c.class_id, c.entity_id, c.p AS positions, c.element_ids
+FROM _arv_cand c
+WHERE NOT EXISTS (SELECT 1 FROM _arv_sup s
+                  WHERE s.class_id = c.class_id AND s.positions = c.positions
+                    AND s.element_ids = c.element_ids);
+
 -- The requires violations of audit_requires_violation for `sid` (NULL =
 -- every current scenario, a scenario id = that one): the requires links
 -- that apply in the scenario (requires_edge_in) whose requiring entity
@@ -1121,6 +1174,7 @@ FROM (
     UNION ALL SELECT valid_to_commit FROM value_metadata_link
     UNION ALL SELECT valid_to_commit FROM entity_class UNION ALL SELECT valid_to_commit FROM class_set
     UNION ALL SELECT valid_to_commit FROM class_set_member UNION ALL SELECT valid_to_commit FROM entity_class_dimension
+    UNION ALL SELECT valid_to_commit FROM relevance_rule
     UNION ALL SELECT valid_to_commit FROM entity UNION ALL SELECT valid_to_commit FROM entity_element
     UNION ALL SELECT valid_to_commit FROM entity_location UNION ALL SELECT valid_to_commit FROM alternative
     UNION ALL SELECT valid_to_commit FROM scenario UNION ALL SELECT valid_to_commit FROM scenario_alternative

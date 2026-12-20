@@ -1036,6 +1036,76 @@ pub enum StructuralChange {
         value_list: Option<String>,
         description: Option<String>,
     },
+    /// Declarative: the relevance rule of `class` on `positions` is exactly
+    /// `within` (specs/membership_roles §5). An entity of `class` is valid
+    /// iff its elements at `positions` are the elements at the positions of
+    /// some source of `within` in some current entity of that source's
+    /// class; several rules of one class must all hold. `positions` are
+    /// 1-based dimension positions of `class`, distinct, at least one; each
+    /// source names another class and as many of its positions, pairwise of
+    /// compatible types (the same class, a class and a class set containing
+    /// it, or two class sets with a common member). The rule's identity is
+    /// (`class`, `positions` in ascending order, each source's positions
+    /// permuted with them). An empty `within` drops the rule. Checked
+    /// statically when applied; the data is checked once, at the end of the
+    /// save: the save is refused with [`crate::error::DbError::RelevanceViolation`]
+    /// when any entity is left without support. Outcome
+    /// [`StructuralKind::RelevanceRule`] with the class id: `Created`,
+    /// `Updated` (sources changed), `Cleared` (dropped) or `NoOp`.
+    SetRelevanceRule {
+        class: String,
+        positions: Vec<u32>,
+        within: Vec<RelevanceSource>,
+    },
+}
+
+/// One source of a relevance rule ([`StructuralChange::SetRelevanceRule`]):
+/// a class and as many of its dimension positions (1-based) as the rule
+/// has.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelevanceSource {
+    pub class: String,
+    pub positions: Vec<u32>,
+}
+
+/// One entity a save would leave without relevance support
+/// ([`crate::error::DbError::RelevanceViolation`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelevanceViolation {
+    /// The ruled class and the entity, by their current names.
+    pub class: String,
+    pub entity: String,
+    /// The rule's positions (ascending) and the entity's elements there,
+    /// by name: the unsupported sub-tuple.
+    pub positions: Vec<u32>,
+    pub elements: Vec<String>,
+    /// The rule's current sources: class name and positions.
+    pub within: Vec<(String, Vec<u32>)>,
+    pub cause: ViolationCause,
+}
+
+/// Why a [`RelevanceViolation`] was checked in this save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViolationCause {
+    /// The entity was created in this save.
+    Created,
+    /// An entity that supported it (`class`, `entity`) was closed in this
+    /// save.
+    SupportClosed { class: String, entity: String },
+    /// The rule was set, changed, or lost a source in this save.
+    RuleChanged,
+}
+
+impl ViolationCause {
+    /// The snake_case tag (`created`, `support_closed`, `rule_changed`).
+    pub fn tag(&self) -> &'static str {
+        match self {
+            ViolationCause::Created => "created",
+            ViolationCause::SupportClosed { .. } => "support_closed",
+            ViolationCause::RuleChanged => "rule_changed",
+        }
+    }
 }
 
 /// The role of an entity class (`entity_class.role`).
@@ -1148,6 +1218,8 @@ pub enum StructuralKind {
     Entity,
     Class,
     Parameter,
+    /// A relevance rule; the outcome id is the ruled class's id.
+    RelevanceRule,
 }
 
 impl StructuralKind {
@@ -1162,6 +1234,7 @@ impl StructuralKind {
             StructuralKind::Entity => "entity",
             StructuralKind::Class => "class",
             StructuralKind::Parameter => "parameter",
+            StructuralKind::RelevanceRule => "relevance_rule",
         }
     }
 }

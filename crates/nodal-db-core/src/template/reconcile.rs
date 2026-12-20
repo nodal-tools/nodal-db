@@ -325,6 +325,15 @@ pub enum Action {
         description: Option<String>,
         elements: Vec<String>,
     },
+    /// Set the relevance rule of a declared class on `positions` (canonical)
+    /// to exactly `within` (class names, canonical positions); an empty
+    /// `within` drops a rule the template does not declare (the template
+    /// owns the rules of its declared classes, specs/membership_roles §9).
+    SetRelevanceRule {
+        class: String,
+        positions: Vec<u32>,
+        within: Vec<(String, Vec<u32>)>,
+    },
     /// Replace the template-owned keys of the Decision-7 `presentation`
     /// document; `doc` is the full merged document to store.
     SetPresentation {
@@ -449,6 +458,22 @@ impl fmt::Display for Action {
                     write!(f, "seed entity {class}: {name}")
                 } else {
                     write!(f, "seed entity {class}: {name} = ({})", elements.join(", "))
+                }
+            }
+            Action::SetRelevanceRule {
+                class,
+                positions,
+                within,
+            } => {
+                let p = crate::relevance::positions_label(positions);
+                if within.is_empty() {
+                    write!(f, "set relevance rule of {class} {p}: drop")
+                } else {
+                    write!(
+                        f,
+                        "set relevance rule of {class} {p} within {}",
+                        crate::relevance::within_label(within)
+                    )
                 }
             }
             Action::SetPresentation { .. } => {
@@ -1029,6 +1054,10 @@ pub fn apply(
                     let effects = core_write_txn_retrying(db, user, &msg, |conn, c| {
                         let mut fx = StepEffects::default();
                         execute_step(conn, c, declarative, &mut fx)?;
+                        // A step that closes entities (drop_class, …) is a
+                        // save like any other: the relevance rules hold at
+                        // its end.
+                        crate::relevance::check(conn, c)?;
                         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
                         // Same-commit progress substamp: atomic with the
                         // step — but a SKIPPED step does NOT substamp (D14
@@ -1171,6 +1200,9 @@ pub fn apply(
         for a in &p.actions {
             execute_action(conn, c, a, &mut ctx)?;
         }
+        // The relevance rules hold at the end of the apply (seeds, rule
+        // changes; specs/membership_roles §5.4).
+        crate::relevance::check(conn, c)?;
         // Every template-apply commit is template-owned (purge plan §3.8,
         // V-S1): what it closes is never "removed locally".
         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
@@ -2305,6 +2337,13 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
         }
     }
 
+    // --- relevance rules (specs/membership_roles §9): the template owns the
+    // rules of its declared classes, so each declared class's rules become
+    // exactly the declared ones (hand-set rules on declared classes are
+    // dropped; undeclared classes are untouched). A predicted violation of
+    // the result is a plan blocker (§5.4). ---
+    relevance_actions(vocab, t, &mut p);
+
     // --- presentation document (groups, D8) ---
     let desired_presentation = desired_presentation(t);
     let current_sub = vocab.presentation.as_ref().map(presentation_subtree);
@@ -2487,6 +2526,169 @@ fn renamed_away_parameter(
 }
 
 /// The apply precedence of an action kind (see the sort above).
+/// The relevance actions and blockers of the plan (see `diff`): one
+/// `SetRelevanceRule` per declared class and positions whose declared
+/// sources differ from the database's, and, for every declared rule, a
+/// blocker when the entities it checks after the apply would lack support:
+/// every entity of the class when the rule changes, the class's planned
+/// seeds otherwise; support = the source classes' current entities and
+/// planned seeds. Computed on the (simulated) database vocabulary by
+/// element names; after an opaque migration step the count is unknown and
+/// the apply's end-of-save check decides (a note).
+fn relevance_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
+    // An entity as the blocker sees it: (name, folded element names,
+    // element names).
+    type Ent = (String, Vec<String>, Vec<String>);
+    // Planned seeds per folded class.
+    let mut seeds: HashMap<String, Vec<Ent>> = HashMap::new();
+    for a in &p.actions {
+        if let Action::CreateSeedEntity {
+            class,
+            name,
+            elements,
+            ..
+        } = a
+        {
+            seeds.entry(fold(class)).or_default().push((
+                name.clone(),
+                elements.iter().map(|e| fold(e)).collect(),
+                elements.clone(),
+            ));
+        }
+    }
+    // The current (or seeded) entities of a folded class, as (name, folded
+    // elements, elements).
+    let entities_of = |cf: &str| -> Vec<Ent> {
+        let mut out: Vec<Ent> = vocab
+            .entities
+            .iter()
+            .filter(|((c, _), _)| c == cf)
+            .map(|(_, e)| {
+                (
+                    e.name.clone(),
+                    e.elements.iter().map(|x| fold(x)).collect(),
+                    e.elements.clone(),
+                )
+            })
+            .collect();
+        out.extend(seeds.get(cf).cloned().unwrap_or_default());
+        out
+    };
+    let mut actions = Vec::new();
+    for c in &t.classes {
+        let cf = fold(&c.name);
+        let declared = ir::canonical_relevance(c);
+        let db = vocab.classes.get(&cf);
+        let have: std::collections::BTreeMap<Vec<u32>, Vec<(String, Vec<u32>)>> = db
+            .map(|d| {
+                d.relevance
+                    .iter()
+                    .map(|(pos, sources)| {
+                        let mut named: Vec<(String, Vec<u32>)> = sources
+                            .iter()
+                            .map(|(tid, q)| {
+                                (
+                                    vocab.class_name_by_id(*tid).unwrap_or("?").to_string(),
+                                    q.clone(),
+                                )
+                            })
+                            .collect();
+                        named.sort_by(|a, b| (fold(&a.0), &a.1).cmp(&(fold(&b.0), &b.1)));
+                        (pos.clone(), named)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let same = |a: &[(String, Vec<u32>)], b: &[(String, Vec<u32>)]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| fold(&x.0) == fold(&y.0) && x.1 == y.1)
+        };
+        let mut changed: HashSet<Vec<u32>> = HashSet::new();
+        for (pos, want) in &declared {
+            if !have.get(pos).is_some_and(|h| same(h, want)) {
+                changed.insert(pos.clone());
+                actions.push(Action::SetRelevanceRule {
+                    class: c.name.clone(),
+                    positions: pos.clone(),
+                    within: want.clone(),
+                });
+            }
+        }
+        for pos in have.keys() {
+            if !declared.contains_key(pos) {
+                actions.push(Action::SetRelevanceRule {
+                    class: c.name.clone(),
+                    positions: pos.clone(),
+                    within: Vec::new(),
+                });
+            }
+        }
+        // The blocker, per declared rule.
+        for (pos, want) in &declared {
+            let rule_changes = changed.contains(pos);
+            let k_seeds = seeds.get(&cf).map(Vec::len).unwrap_or(0);
+            if !rule_changes && k_seeds == 0 {
+                continue;
+            }
+            if db.is_some_and(|d| d.live_entities.is_none()) {
+                p.notes.push(format!(
+                    "class {:?}: relevance rule {} is checked after the migration steps",
+                    c.name,
+                    crate::relevance::positions_label(pos)
+                ));
+                continue;
+            }
+            let project = |els: &[String], ps: &[u32]| -> Option<Vec<String>> {
+                ps.iter()
+                    .map(|&q| els.get(q as usize - 1).cloned())
+                    .collect()
+            };
+            let mut support: HashSet<Vec<String>> = HashSet::new();
+            for (src, q) in want {
+                for (_, els, _) in entities_of(&fold(src)) {
+                    if let Some(k) = project(&els, q) {
+                        support.insert(k);
+                    }
+                }
+            }
+            let candidates: Vec<Ent> = if rule_changes {
+                entities_of(&cf)
+            } else {
+                seeds.get(&cf).cloned().unwrap_or_default()
+            };
+            let mut bad: Vec<(String, Vec<String>)> = candidates
+                .into_iter()
+                .filter(|(_, els, _)| !project(els, pos).is_some_and(|k| support.contains(&k)))
+                .map(|(name, _, shown)| {
+                    let tuple: Vec<String> = pos
+                        .iter()
+                        .map(|&q| shown.get(q as usize - 1).cloned().unwrap_or_default())
+                        .collect();
+                    (name, tuple)
+                })
+                .collect();
+            if bad.is_empty() {
+                continue;
+            }
+            bad.sort_by_key(|(n, _)| fold(n));
+            p.blocked.push(format!(
+                "class {:?}: relevance rule {} within {}: {} entit(y/ies) have no support \
+                 (e.g. {:?}: ({})); delete them or create their support first (a migration \
+                 step or the API)",
+                c.name,
+                crate::relevance::positions_label(pos),
+                crate::relevance::within_label(want),
+                bad.len(),
+                bad[0].0,
+                bad[0].1.join(", ")
+            ));
+        }
+    }
+    p.actions.extend(actions);
+}
+
 fn action_rank(a: &Action) -> u8 {
     match a {
         Action::CreateUnit { .. } | Action::UpdateUnit { .. } => 0,
@@ -2504,6 +2706,7 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
+        Action::SetRelevanceRule { .. } => 8,
         Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
         Action::StampIdentity { .. } => 10,
     }
@@ -3853,6 +4056,27 @@ fn execute_action(
         }
         Action::SetPresentation { doc } => {
             property::set_core(conn, c, "presentation", doc)?;
+        }
+        Action::SetRelevanceRule {
+            class,
+            positions,
+            within,
+        } => {
+            let within: Vec<crate::types::RelevanceSource> = within
+                .iter()
+                .map(|(cls, q)| crate::types::RelevanceSource {
+                    class: cls.clone(),
+                    positions: q.clone(),
+                })
+                .collect();
+            crate::relevance::apply_set_relevance_rule(
+                conn,
+                c,
+                class,
+                positions,
+                &within,
+                &mut crate::text::NameFolds::default(),
+            )?;
         }
         Action::SetAuditRules { doc } => match doc {
             Some(d) => property::set_core(conn, c, "audit_rules", d)?,

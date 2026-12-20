@@ -145,6 +145,13 @@ WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
   AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);
 
 -- @surface: mirror
+CREATE MACRO relevance_rule_asof(c) AS TABLE
+SELECT * EXCLUDE (cur_k, cur_p, cur_t, cur_q) FROM relevance_rule
+WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
+       OR error('as-of ' || c || ' is unreliable: content erased at a later commit — see erasure_marker / audit_erasure'))
+  AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);
+
+-- @surface: mirror
 CREATE MACRO entity_asof(c) AS TABLE
 SELECT * EXCLUDE (cur_id, cur_cls, cur_name) FROM entity
 WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)

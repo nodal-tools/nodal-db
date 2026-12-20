@@ -816,7 +816,7 @@ fn t3_asof_before_e_fails_loudly_and_is_exact_at_e() {
     let r = extract(&fx.db, &dest, &opts("tester")).expect("extract");
     let e = r.extract_commit;
     let macros = asof_macros(&dest);
-    assert_eq!(macros.len(), 35);
+    assert_eq!(macros.len(), 36);
 
     let conn = Connection::open(&dest).unwrap();
     for m in &macros {

@@ -291,6 +291,28 @@ fn apply_one(
             )?;
             (StructuralKind::Parameter, id, e)
         }
+        StructuralChange::SetRelevanceRule {
+            class,
+            positions,
+            within,
+        } => {
+            let (id, e, targets) = crate::relevance::apply_set_relevance_rule(
+                conn, c, class, positions, within, folds,
+            )?;
+            // The rule's rows reference the ruled class and its sources: a
+            // purge spares them, and an object delete of this call may not
+            // reach them while a row of this call is live.
+            if touches.enabled {
+                touches.classes.extend(targets.iter().copied());
+            }
+            if !matches!(e, StructuralEffect::NoOp | StructuralEffect::Cleared) {
+                touches.row_refs.insert((ObjectKind::Class, id));
+                touches
+                    .row_refs
+                    .extend(targets.iter().map(|&t| (ObjectKind::Class, t)));
+            }
+            (StructuralKind::RelevanceRule, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -414,7 +436,8 @@ impl CallTouches {
             }
             StructuralChange::CreateClass { .. }
             | StructuralChange::RenameClass { .. }
-            | StructuralChange::SetClassRole { .. } => {
+            | StructuralChange::SetClassRole { .. }
+            | StructuralChange::SetRelevanceRule { .. } => {
                 self.classes.insert(object_id);
             }
             StructuralChange::CreateParameter { .. } | StructuralChange::RenameParameter { .. } => {
@@ -2834,6 +2857,12 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             Ok(())
         }
         StructuralChange::SetClassRole { class, .. } => require_nonempty("class", class),
+        StructuralChange::SetRelevanceRule { class, within, .. } => {
+            require_nonempty("class", class)?;
+            within
+                .iter()
+                .try_for_each(|w| require_nonempty("class", &w.class))
+        }
         StructuralChange::CreateClass { name, dims, .. } => {
             require_charset("class", name)?;
             if dims.len() > 4 {

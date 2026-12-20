@@ -901,6 +901,12 @@ pub fn commit(
         if purged_vocabulary {
             crate::property::clear_core(conn, commit_id, "template_content_hash")?;
         }
+        // The relevance rules hold after every entity change of the save
+        // (structural items, object deletes, purges): checked once, here,
+        // order-independent like a deferred foreign key
+        // (specs/membership_roles §5.4). One statement on a file without
+        // rules.
+        crate::relevance::check(conn, commit_id)?;
         // Metadata runs last (metadata_write plan §5): pool, statements and
         // value links, object links, pool deletes. Its resolutions are
         // fresh (closure locals), never the segment phase's caches.
@@ -1001,6 +1007,10 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             dims.iter_mut().for_each(|d| n.nfc_in_place(d));
         }
         StructuralChange::SetClassRole { class, .. } => n.nfc_in_place(class),
+        StructuralChange::SetRelevanceRule { class, within, .. } => {
+            n.nfc_in_place(class);
+            within.iter_mut().for_each(|w| n.nfc_in_place(&mut w.class));
+        }
         StructuralChange::RenameClass {
             current, new_name, ..
         } => {

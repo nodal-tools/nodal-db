@@ -445,7 +445,7 @@ SURFACE_VERSION_FILE = SCHEMA_DIR / "130_read_surface.sql"
 _ASOF_MIRRORS = (
     "database_property", "metadata_pair", "source", "license", "source_license",
     "metadata_role", "object_metadata_link", "value_metadata_link", "entity_class",
-    "class_set", "class_set_member", "entity_class_dimension", "entity",
+    "class_set", "class_set_member", "entity_class_dimension", "relevance_rule", "entity",
     "entity_location", "entity_element", "alternative", "scenario",
     "scenario_alternative", "entity_alternative",
     "units_of_measure", "parameter_value_list", "list_value",

@@ -96,6 +96,33 @@ CREATE TABLE entity_class_dimension (
 );
 CREATE UNIQUE INDEX one_current_ec_dimension ON entity_class_dimension (cur_c, cur_p);
 
+-- Relevance rules (specs/membership_roles_2026-12-20.md §5). One row per
+-- SOURCE of a rule; a rule is the current rows of one (entity_class_id,
+-- positions). An entity of the ruled class K is valid iff, for some source
+-- (target class C, target positions Q), a current entity f of C has
+-- f.element[Q_i] = e.element[P_i] for every i. Positions are 1-based
+-- entity_element positions in canonical text ('2,3'): P ascending, Q
+-- permuted with it. Class ids, so class renames follow. Writer-enforced at
+-- the end of each save; audit_relevance_violation finds the rest. Text
+-- positions, not INTEGER[]: a unique index needs scalar keys. The rows are
+-- few (tens per template), so the key order (engine_rules §4) costs
+-- nothing; the class leads, as in the other class-keyed indexes.
+CREATE TABLE relevance_rule (
+  entity_class_id   BIGINT  NOT NULL,
+  positions         VARCHAR NOT NULL,
+  target_class_id   BIGINT  NOT NULL,
+  target_positions  VARCHAR NOT NULL,
+  valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
+  valid_to_commit   BIGINT REFERENCES commit(id),
+  version           INTEGER NOT NULL DEFAULT 1,
+  CHECK (valid_to_commit IS NULL OR valid_to_commit > valid_from_commit),  -- span coherence (critique F2)
+  cur_k BIGINT  GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN entity_class_id END) VIRTUAL,
+  cur_p VARCHAR GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN positions END) VIRTUAL,
+  cur_t BIGINT  GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN target_class_id END) VIRTUAL,
+  cur_q VARCHAR GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN target_positions END) VIRTUAL
+);
+CREATE UNIQUE INDEX one_current_relevance_rule ON relevance_rule (cur_k, cur_p, cur_t, cur_q);
+
 -- Entity (SDP Part 1 `entity`): day-one name rules; ids durable (#3218).
 CREATE TABLE entity (
   id                BIGINT NOT NULL DEFAULT nextval('seq_entity'),

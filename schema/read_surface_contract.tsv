@@ -133,6 +133,10 @@ advisory	audit_position_range	view		5	dim	INTEGER
 advisory	audit_position_range	view		6	axis_id	BIGINT
 advisory	audit_position_range	view		7	pos	INTEGER
 advisory	audit_position_range	view		8	length	INTEGER
+advisory	audit_relevance_violation	view		1	class_id	BIGINT
+advisory	audit_relevance_violation	view		2	entity_id	BIGINT
+advisory	audit_relevance_violation	view		3	positions	INTEGER[]
+advisory	audit_relevance_violation	view		4	element_ids	BIGINT[]
 advisory	audit_required_class_empty	view		1	scenario_id	BIGINT
 advisory	audit_required_class_empty	view		2	scenario	VARCHAR
 advisory	audit_required_class_empty	view		3	entity_class_id	BIGINT
@@ -179,6 +183,12 @@ stable	axis_position	view		7	num	BIGINT
 stable	axis_position	view		8	label	VARCHAR
 stable	axis_position	view		9	years_presented	DOUBLE
 stable	axis_position	view		10	coord	DOUBLE
+stable	class_relevance	view		1	class_id	BIGINT
+stable	class_relevance	view		2	class	VARCHAR
+stable	class_relevance	view		3	positions	INTEGER[]
+stable	class_relevance	view		4	target_class_id	BIGINT
+stable	class_relevance	view		5	target_class	VARCHAR
+stable	class_relevance	view		6	target_positions	INTEGER[]
 mirror	class_set_asof	table_macro	c	1	id	BIGINT
 mirror	class_set_asof	table_macro	c	2	name	VARCHAR
 mirror	class_set_asof	table_macro	c	3	description	VARCHAR
@@ -831,6 +841,20 @@ stable	read_values	table_macro	class_name,parameter_name,entity_names,alternativ
 stable	read_values	table_macro	class_name,parameter_name,entity_names,alternative_names:=NULL,drop_cleared:=FALSE	33	idx2_end_ts	TIMESTAMP
 stable	read_values	table_macro	class_name,parameter_name,entity_names,alternative_names:=NULL,drop_cleared:=FALSE	34	idx3_end_ts	TIMESTAMP
 stable	read_values	table_macro	class_name,parameter_name,entity_names,alternative_names:=NULL,drop_cleared:=FALSE	35	idx4_end_ts	TIMESTAMP
+mirror	relevance_rule_asof	table_macro	c	1	entity_class_id	BIGINT
+mirror	relevance_rule_asof	table_macro	c	2	positions	VARCHAR
+mirror	relevance_rule_asof	table_macro	c	3	target_class_id	BIGINT
+mirror	relevance_rule_asof	table_macro	c	4	target_positions	VARCHAR
+mirror	relevance_rule_asof	table_macro	c	5	valid_from_commit	BIGINT
+mirror	relevance_rule_asof	table_macro	c	6	valid_to_commit	BIGINT
+mirror	relevance_rule_asof	table_macro	c	7	version	INTEGER
+mirror	relevance_rule_current	view		1	entity_class_id	BIGINT
+mirror	relevance_rule_current	view		2	positions	VARCHAR
+mirror	relevance_rule_current	view		3	target_class_id	BIGINT
+mirror	relevance_rule_current	view		4	target_positions	VARCHAR
+mirror	relevance_rule_current	view		5	valid_from_commit	BIGINT
+mirror	relevance_rule_current	view		6	valid_to_commit	BIGINT
+mirror	relevance_rule_current	view		7	version	INTEGER
 stable	requires_edge	view		1	link_id	BIGINT
 stable	requires_edge	view		2	entity_id	BIGINT
 stable	requires_edge	view		3	required_id	BIGINT

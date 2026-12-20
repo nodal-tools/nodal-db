@@ -1292,6 +1292,37 @@ def main():
     check("group_member: requires links are no membership",
           one("SELECT count(*) FROM group_member WHERE class_id = ?", node_req_group) == (0,))
 
+    # ---- relevance rules (relevance_rule): node_group__node (2) within
+    # node_requires_node_group (1), i.e. a member must require something.
+    # node_a has the requires link node_a__west, node_b none.
+    order = unique_index_order(con, "one_current_relevance_rule")
+    check("index key order: one_current_relevance_rule is (cur_k, cur_p, cur_t, cur_q)",
+          order == "[cur_k, cur_p, cur_t, cur_q]", str(order))
+    insert("relevance_rule",
+           "entity_class_id, positions, target_class_id, target_positions, valid_from_commit",
+           [west_member, "2", node_req_group, "1", c2])
+    try:
+        con.execute("INSERT INTO relevance_rule (entity_class_id, positions, target_class_id,"
+                    " target_positions, valid_from_commit) VALUES (?, '2', ?, '1', ?)",
+                    [west_member, node_req_group, c2])
+        dup_refused = False
+    except duckdb.ConstraintException:
+        dup_refused = True
+    check("relevance_rule: one current row per (class, positions, target, target positions)",
+          dup_refused)
+    cr = allrows("SELECT class, positions, target_class, target_positions FROM class_relevance")
+    check("class_relevance: one row per current source, positions as lists",
+          cr == [("node_group__node", [2], "node_requires_node_group", [1])], str(cr))
+    rv = allrows("SELECT a.entity_id, a.positions, a.element_ids"
+                 " FROM audit_relevance_violation a ORDER BY 1")
+    check("audit_relevance_violation: the member without support (west__node_b: node_b"
+          " requires nothing), not the supported one",
+          rv == [(west_b, [2], [node_b])], str(rv))
+    check("relevance_rule_current mirrors the current row",
+          one("SELECT count(*) FROM relevance_rule_current") == (1,))
+    # Off again: the audit sweeps below expect a clean file.
+    con.execute("DELETE FROM relevance_rule")
+
     # ---- update commit: history on both mechanisms ------------------------
     con.execute("BEGIN")
     c3 = new_commit(con, "revise demand and coal ladder")
@@ -1402,7 +1433,7 @@ def main():
                  "audit_value_class_mismatch", "audit_value_list_membership",
                  "audit_scenario_empty", "audit_required_class_empty",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
-                 "audit_group_cycle",
+                 "audit_group_cycle", "audit_relevance_violation",
                  "audit_dangling_semantic_ref",
                  "audit_array_id_coherence", "audit_long_value_coherence"]:
         n = one(f"SELECT count(*) FROM {view}")[0]
@@ -2494,7 +2525,7 @@ def main():
         "database_property_asof", "metadata_pair_asof", "source_asof", "license_asof",
         "source_license_asof", "metadata_role_asof", "object_metadata_link_asof",
         "value_metadata_link_asof", "entity_class_asof", "class_set_asof", "class_set_member_asof",
-        "entity_class_dimension_asof", "entity_asof", "entity_location_asof",
+        "entity_class_dimension_asof", "relevance_rule_asof", "entity_asof", "entity_location_asof",
         "entity_element_asof", "alternative_asof", "scenario_asof",
         "scenario_alternative_asof", "entity_alternative_asof",
         "units_of_measure_asof", "parameter_value_list_asof", "list_value_asof",
@@ -2663,7 +2694,7 @@ def main():
                  "audit_array_payload_xor", "audit_position_range",
                  "audit_value_link_version",
                  "audit_requires_cycle", "audit_excludes_violation", "audit_requires_violation",
-                 "audit_group_cycle",
+                 "audit_group_cycle", "audit_relevance_violation",
                  "audit_dangling_semantic_ref",
                  "audit_array_id_coherence", "audit_long_value_coherence"]
     for view in final_sweep:

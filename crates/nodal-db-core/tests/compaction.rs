@@ -125,6 +125,7 @@ const ALL_TABLES: &[&str] = &[
     "class_set",
     "class_set_member",
     "entity_class_dimension",
+    "relevance_rule",
     "entity",
     "entity_element",
     "entity_location",

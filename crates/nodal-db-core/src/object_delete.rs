@@ -627,6 +627,27 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     erase: false,
                     grain: Grain::Attached,
                 },
+                // The relevance rules of the class (specs/membership_roles
+                // §5.3: they go with it) and the sources that name it as a
+                // target (a rule left with no source is gone).
+                DepLeg {
+                    table: "relevance_rule",
+                    column: "entity_class_id",
+                    key: LegKey::col("entity_class_id"),
+                    array: false,
+                    sample_expr: "'positions=' || positions || ',target=' || target_class_id",
+                    erase: false,
+                    grain: Grain::Attached,
+                },
+                DepLeg {
+                    table: "relevance_rule",
+                    column: "target_class_id",
+                    key: LegKey::col("target_class_id"),
+                    array: false,
+                    sample_expr: "'class=' || entity_class_id || ',positions=' || positions",
+                    erase: false,
+                    grain: Grain::Attached,
+                },
                 // Metadata links of the entity class (never a blocker, OD2).
                 DepLeg {
                     table: "object_metadata_link",

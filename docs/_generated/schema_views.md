@@ -33,6 +33,7 @@ From `schema/070_views_current.sql`.
 | `parameter_type_current` | view | Current rows of `parameter_type` |
 | `parameter_type_dimension_current` | view | Current rows of `parameter_type_dimension` |
 | `parameter_value_list_current` | view | Current rows of `parameter_value_list` |
+| `relevance_rule_current` | view | Current rows of `relevance_rule` |
 | `scenario_alternative_current` | view | Current rows of `scenario_alternative` |
 | `scenario_current` | view | Current rows of `scenario` |
 | `semantic_annotation_current` | view | Current rows of `semantic_annotation` |
@@ -54,6 +55,7 @@ From `schema/080_views_read.sql`.
 | `axis_position` | view | One row per (axis, position), for audits, extract and users |
 | `axis_position_stored` | view | Stored (child-table) positions of every axis |
 | `axis_position_stored_in_use(pd_id)` | macro | Stored positions of the axes that CURRENT value rows reference |
+| `class_relevance` | view | Relevance rules (the table relevance_rule) |
 | `database_properties` | view | The current database properties |
 | `dataset_metadata` | view | Dataset-level metadata |
 | `entity_byname` | view | Every current entity with its direct elements by name |
@@ -147,6 +149,7 @@ From `schema/110_views_history.sql`.
 | `parameter_type_asof(c)` | macro | Rows of `parameter_type` as of commit `c` |
 | `parameter_type_dimension_asof(c)` | macro | Rows of `parameter_type_dimension` as of commit `c` |
 | `parameter_value_list_asof(c)` | macro | Rows of `parameter_value_list` as of commit `c` |
+| `relevance_rule_asof(c)` | macro | Rows of `relevance_rule` as of commit `c` |
 | `scenario_alternative_asof(c)` | macro | Rows of `scenario_alternative` as of commit `c` |
 | `scenario_asof(c)` | macro | Rows of `scenario` as of commit `c` |
 | `semantic_annotation_asof(c)` | macro | Rows of `semantic_annotation` as of commit `c` |
@@ -188,6 +191,7 @@ From `schema/120_views_audit.sql`.
 | `audit_license_non_spdx` | view | Licenses not flagged as SPDX identifiers (free license names are allowed; this lists them for review) |
 | `audit_long_value_coherence` | view | Long-value coherence audit |
 | `audit_position_range` | view | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
+| `audit_relevance_violation` | view | Relevance violations (the rules of relevance_rule, class_relevance) |
 | `audit_requires_cycle` | view | Requires cycles |
 | `audit_requires_violation` | view | Requires violations |
 | `audit_tier_intent` | view | Tier-intent audit |

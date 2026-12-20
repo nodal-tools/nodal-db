@@ -55,6 +55,9 @@ CREATE VIEW class_set_member_current AS
 CREATE VIEW entity_class_dimension_current AS
   SELECT * EXCLUDE (cur_c, cur_p) FROM entity_class_dimension WHERE valid_to_commit IS NULL;
 -- @surface: mirror
+CREATE VIEW relevance_rule_current AS
+  SELECT * EXCLUDE (cur_k, cur_p, cur_t, cur_q) FROM relevance_rule WHERE valid_to_commit IS NULL;
+-- @surface: mirror
 CREATE VIEW entity_current AS
   SELECT * EXCLUDE (cur_id, cur_cls, cur_name) FROM entity WHERE valid_to_commit IS NULL;
 -- @surface: mirror

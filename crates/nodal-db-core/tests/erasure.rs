@@ -680,6 +680,7 @@ const ASOF_MACROS: &[&str] = &[
     "class_set_asof",
     "class_set_member_asof",
     "entity_class_dimension_asof",
+    "relevance_rule_asof",
     "entity_asof",
     "entity_location_asof",
     "entity_element_asof",

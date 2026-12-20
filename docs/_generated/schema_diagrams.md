@@ -173,7 +173,7 @@ erDiagram
 
 ### Entity classes, class-sets, dimensions, entities, elements, locations
 
-From `schema/010_entities.sql`: `class_set`, `class_set_member`, `entity`, `entity_class`, `entity_class_dimension`, `entity_element`, `entity_location`.
+From `schema/010_entities.sql`: `class_set`, `class_set_member`, `entity`, `entity_class`, `entity_class_dimension`, `entity_element`, `entity_location`, `relevance_rule`.
 
 ```mermaid
 erDiagram
@@ -219,6 +219,12 @@ erDiagram
         DOUBLE alt
         VARCHAR shape
     }
+    relevance_rule {
+        BIGINT entity_class_id FK
+        VARCHAR positions
+        BIGINT target_class_id FK
+        VARCHAR target_positions
+    }
     class_set_member }o..|| class_set : "class_set_id"
     class_set_member }o..|| entity_class : "member_class_id"
     entity }o..|| entity_class : "entity_class_id"
@@ -226,9 +232,10 @@ erDiagram
     entity_class_dimension }o..|| entity_class : "dimension_class_id, entity_class_id"
     entity_element }o..|| entity : "element_entity_id, entity_id"
     entity_location }o..|| entity : "entity_id"
+    relevance_rule }o..|| entity_class : "entity_class_id, target_class_id"
 ```
 
-??? info "Columns: class_set, class_set_member, entity, entity_class, entity_class_dimension, entity_element, entity_location"
+??? info "Columns: class_set, class_set_member, entity, entity_class, entity_class_dimension, entity_element, entity_location, relevance_rule"
 
     | Table | Column | Type | Null | Key |
     | --- | --- | --- | --- | --- |
@@ -281,6 +288,13 @@ erDiagram
     | `entity_location` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_location` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_location` | `version` | `INTEGER` |  |  |
+    | `relevance_rule` | `entity_class_id` | `BIGINT` |  | FK |
+    | `relevance_rule` | `positions` | `VARCHAR` |  |  |
+    | `relevance_rule` | `target_class_id` | `BIGINT` |  | FK |
+    | `relevance_rule` | `target_positions` | `VARCHAR` |  |  |
+    | `relevance_rule` | `valid_from_commit` | `BIGINT` |  | FK |
+    | `relevance_rule` | `valid_to_commit` | `BIGINT` | yes | FK |
+    | `relevance_rule` | `version` | `INTEGER` |  |  |
 
 ### Alternatives, scenarios and entity activation
 

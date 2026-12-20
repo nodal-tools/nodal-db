@@ -23,6 +23,21 @@ View. One row per (axis, position), for audits, extract and users.
     | 9 | `years_presented` | `DOUBLE` |
     | 10 | `coord` | `DOUBLE` |
 
+#### `class_relevance`
+
+View. Relevance rules (the table relevance_rule).
+
+??? info "Columns of class_relevance (6)"
+
+    | # | Column | Type |
+    | --- | --- | --- |
+    | 1 | `class_id` | `BIGINT` |
+    | 2 | `class` | `VARCHAR` |
+    | 3 | `positions` | `INTEGER[]` |
+    | 4 | `target_class_id` | `BIGINT` |
+    | 5 | `target_class` | `VARCHAR` |
+    | 6 | `target_positions` | `INTEGER[]` |
+
 #### `commit_log`
 
 View. The commit log, one row per commit.
@@ -864,6 +879,8 @@ Each has the real (non-generated) columns of its base table; select them by name
 | `parameter_type_dimension_current` | view | Current rows of `parameter_type_dimension` |
 | `parameter_value_list_asof(c)` | table macro | Rows of `parameter_value_list` as of commit `c` |
 | `parameter_value_list_current` | view | Current rows of `parameter_value_list` |
+| `relevance_rule_asof(c)` | table macro | Rows of `relevance_rule` as of commit `c` |
+| `relevance_rule_current` | view | Current rows of `relevance_rule` |
 | `scenario_alternative_asof(c)` | table macro | Rows of `scenario_alternative` as of commit `c` |
 | `scenario_alternative_current` | view | Current rows of `scenario_alternative` |
 | `scenario_asof(c)` | table macro | Rows of `scenario` as of commit `c` |
@@ -913,6 +930,7 @@ A non-empty result is a finding, one row per finding (`audit_health` and `audit_
 | `audit_long_value_coherence` | Long-value coherence audit |
 | `audit_missing_required_value` | Required parameters (#2710) on active entities with neither a resolved value nor a definition default — per scenario |
 | `audit_position_range` | Long-tier positions must fall inside the bound axis (otherwise an out-of-range iN_pos would escape every audit and render a NULL index) |
+| `audit_relevance_violation` | Relevance violations (the rules of relevance_rule, class_relevance) |
 | `audit_required_class_empty` | Required classes (#3133) with no active entity in the resolved scenario |
 | `audit_requires_cycle` | Requires cycles |
 | `audit_requires_violation` | Requires violations |

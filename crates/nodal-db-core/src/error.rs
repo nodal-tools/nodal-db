@@ -284,6 +284,20 @@ pub enum DbError {
         message: String,
     },
 
+    /// The save would leave entities without relevance support
+    /// (specs/membership_roles §5): an entity of a class with a relevance
+    /// rule whose elements at the rule's positions match no current entity
+    /// of any of the rule's sources, after every channel of the save ran
+    /// (the check runs once, at the end). `violations` lists every such
+    /// entity, with why it was checked ([`crate::types::ViolationCause`]);
+    /// the message names the first 20. The whole save is rolled back.
+    /// Delete the dependents in the same save, or create their support.
+    #[error("{message}")]
+    RelevanceViolation {
+        violations: Vec<crate::types::RelevanceViolation>,
+        message: String,
+    },
+
     /// A writer-internal invariant failed before any data reached DuckDB —
     /// e.g. the columnar-insert length check (a bound list shorter or longer
     /// than its chunk would be NULL-padded silently by the zip-unnest). Never

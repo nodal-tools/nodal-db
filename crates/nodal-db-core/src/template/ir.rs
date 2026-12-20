@@ -280,6 +280,23 @@ pub struct Class {
     pub dimensions: Vec<DimRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<Parameter>,
+    /// The class's relevance rules (specs/membership_roles §5, §9): each an
+    /// AND-ed rule over `positions` whose `within` sources are OR'ed. The
+    /// sources must be classes this template declares. The template owns
+    /// the rules of the classes it declares: an apply sets each declared
+    /// class's rules to exactly these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relevance: Vec<RelevanceRule>,
+}
+
+/// One relevance rule of a class (`relevance:`): the entity's elements at
+/// `positions` must be the elements at the positions of some source of
+/// `within` in some current entity of the source's class.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelevanceRule {
+    pub positions: Vec<u32>,
+    pub within: Vec<crate::types::RelevanceSource>,
 }
 
 /// A dimension referent: a bare name ALWAYS resolves as a class; a
@@ -1079,6 +1096,9 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
                 DimRef::Set { class_set } => n(class_set),
             }
         }
+        for r in &mut c.relevance {
+            r.within.iter_mut().for_each(|w| n(&mut w.class));
+        }
         for p in &mut c.parameters {
             n(&mut p.name);
             if let Some(types) = &mut p.types {
@@ -1421,6 +1441,59 @@ pub struct Checked<'a> {
     /// The `template_content_hash`, computed ONCE here and carried so
     /// plan/apply never recompute it.
     pub hash: String,
+}
+
+/// A declared class's shape for the relevance static check: its
+/// dimensions as the template declares them (a class set with its declared
+/// members).
+fn declared_desc(t: &Template, c: &Class) -> crate::relevance::ClassDesc {
+    use crate::relevance::DimDesc;
+    let dims = c
+        .dimensions
+        .iter()
+        .map(|d| match d {
+            DimRef::Class(n) => DimDesc::Class {
+                fold: fold(n),
+                label: n.clone(),
+            },
+            DimRef::Set { class_set } => DimDesc::Set {
+                label: class_set.clone(),
+                members: t
+                    .class_sets
+                    .iter()
+                    .find(|s| fold(&s.name) == fold(class_set))
+                    .map(|s| s.members.iter().map(|m| fold(m)).collect())
+                    .unwrap_or_default(),
+            },
+        })
+        .collect();
+    crate::relevance::ClassDesc {
+        name: c.name.clone(),
+        dims,
+    }
+}
+
+/// The canonical relevance rules of a declared class: per canonical
+/// positions, the sources (declared class name, canonical positions),
+/// sorted by folded class name and positions. Unchecked input yields what
+/// `relevance::canonical` makes of it.
+pub fn canonical_relevance(
+    c: &Class,
+) -> std::collections::BTreeMap<Vec<u32>, Vec<(String, Vec<u32>)>> {
+    let mut out = std::collections::BTreeMap::new();
+    for r in &c.relevance {
+        let qs: Vec<&[u32]> = r.within.iter().map(|w| w.positions.as_slice()).collect();
+        let canon = crate::relevance::canonical(&r.positions, &qs);
+        let mut sources: Vec<(String, Vec<u32>)> = r
+            .within
+            .iter()
+            .zip(canon.sources)
+            .map(|(w, q)| (w.class.clone(), q))
+            .collect();
+        sources.sort_by(|a, b| (fold(&a.0), &a.1).cmp(&(fold(&b.0), &b.1)));
+        out.insert(canon.positions, sources);
+    }
+    out
 }
 
 /// Validate a parsed template: name rules and per-kind uniqueness,
@@ -1865,6 +1938,57 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                 }
             }
             effective_types.insert((ci, pi), eff);
+        }
+    }
+
+    // --- relevance rules (specs/membership_roles §5.2, §9): the static
+    // checks of every path (`relevance::static_check`) on the declared
+    // shapes; the sources must be declared classes. ---
+    for c in &t.classes {
+        let mut seen_rules: HashSet<Vec<u32>> = HashSet::new();
+        for r in &c.relevance {
+            if r.within.is_empty() {
+                errs.push(format!(
+                    "class {:?}: a relevance rule needs at least one source in within",
+                    c.name
+                ));
+                continue;
+            }
+            let mut sources = Vec::with_capacity(r.within.len());
+            let mut missing = false;
+            for w in &r.within {
+                match class_ix.get(&fold(&w.class)) {
+                    Some(&i) => sources.push(declared_desc(t, &t.classes[i])),
+                    None => {
+                        errs.push(format!(
+                            "class {:?}: relevance source {:?} is not a declared class",
+                            c.name, w.class
+                        ));
+                        missing = true;
+                    }
+                }
+            }
+            if missing {
+                continue;
+            }
+            let pairs: Vec<(&crate::relevance::ClassDesc, &[u32])> = sources
+                .iter()
+                .zip(&r.within)
+                .map(|(d, w)| (d, w.positions.as_slice()))
+                .collect();
+            match crate::relevance::static_check(&declared_desc(t, c), &r.positions, &pairs) {
+                Ok(canon) => {
+                    if !seen_rules.insert(canon.positions.clone()) {
+                        errs.push(format!(
+                            "class {:?}: relevance rule {} declared twice (one rule per \
+                             positions; list its sources in one within)",
+                            c.name,
+                            crate::relevance::positions_label(&canon.positions)
+                        ));
+                    }
+                }
+                Err(e) => errs.push(e),
+            }
         }
     }
 
@@ -2405,6 +2529,22 @@ pub fn normalized_model(t: &Template) -> Value {
                     })
                     .collect();
                 m.insert("dimensions".into(), Value::Array(dims));
+            }
+            // Relevance rules in canonical form (only when present:
+            // templates without rules keep their hash).
+            let rel = canonical_relevance(c);
+            if !rel.is_empty() {
+                let arr: Vec<Value> = rel
+                    .iter()
+                    .map(|(p, sources)| {
+                        let within: Vec<Value> = sources
+                            .iter()
+                            .map(|(c, q)| json!({"class": c, "positions": q}))
+                            .collect();
+                        json!({"positions": p, "within": within})
+                    })
+                    .collect();
+                m.insert("relevance".into(), Value::Array(arr));
             }
             let mut params: Vec<&Parameter> = c.parameters.iter().collect();
             params.sort_by_key(|p| fold(&p.name));

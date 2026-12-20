@@ -106,6 +106,10 @@ pub struct DbClass {
     pub dims: Vec<DbDimRef>,
     /// folded name -> parameter.
     pub params: BTreeMap<String, DbParam>,
+    /// The class's current relevance rules: canonical positions -> sources
+    /// (target class id, canonical positions), sorted. Class ids, so a
+    /// simulated rename keeps them.
+    pub relevance: crate::relevance::ClassRules,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +163,16 @@ pub struct DbEntity {
     pub elements: Vec<String>,
     /// Element entity ids, position order (empty for 0-D).
     pub element_ids: Vec<i64>,
+}
+
+impl DbVocab {
+    /// The current name of the class with id `id`.
+    pub fn class_name_by_id(&self, id: i64) -> Option<&str> {
+        self.classes
+            .values()
+            .find(|c| c.id == id)
+            .map(|c| c.name.as_str())
+    }
 }
 
 /// The whole current vocabulary + scaffolding snapshot.
@@ -357,6 +371,7 @@ pub(crate) fn read_vocab(
                     live_entities: Some(n_entities.get(&id).copied().unwrap_or(0)),
                     dims: Vec::new(),
                     params: BTreeMap::new(),
+                    relevance: BTreeMap::new(),
                 },
                 r.get::<_, String>(6)?,
             ))
@@ -370,6 +385,13 @@ pub(crate) fn read_vocab(
     // id -> folded name for joins below.
     let class_by_id: BTreeMap<i64, String> =
         v.classes.values().map(|c| (c.id, fold(&c.name))).collect();
+
+    // --- relevance rules (rows of live classes) ---
+    for (k, rules) in crate::relevance::current_rules(conn)? {
+        if let Some(kf) = class_by_id.get(&k) {
+            v.classes.get_mut(kf).unwrap().relevance = rules;
+        }
+    }
 
     // --- class sets + members ---
     {

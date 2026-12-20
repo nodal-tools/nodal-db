@@ -357,6 +357,23 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
                 })
                 .collect(),
             parameters,
+            relevance: c
+                .relevance
+                .iter()
+                .map(|(p, sources)| crate::template::ir::RelevanceRule {
+                    positions: p.clone(),
+                    within: sources
+                        .iter()
+                        .filter_map(|(t, q)| {
+                            v.class_name_by_id(*t)
+                                .map(|cls| crate::types::RelevanceSource {
+                                    class: cls.to_string(),
+                                    positions: q.clone(),
+                                })
+                        })
+                        .collect(),
+                })
+                .collect(),
         });
     }
     classes.sort_by_key(|c| fold(&c.name));

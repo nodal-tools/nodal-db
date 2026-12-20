@@ -134,8 +134,11 @@ rules that every save must satisfy.
   when a closed dependent supported others, and listed in the new
   `WriteReport::deleted_dependents` (class, entity, id, the support it
   lost, the rows closed; Python `"deleted_dependents"`). Without it the
-  save is refused (RESTRICT, the default). Entities created without
-  support are refused either way.
+  save is refused (RESTRICT, the default). The widened deletes keep the
+  object-delete guards and the save's strictest options (`cascade:
+  false`, a purge without `allow_outside_scope`): a dependent they cannot
+  close refuses the save. Entities created without support, or left
+  without it by a rule change, are refused either way.
 - **The Spine importer imports entity groups.** The `entity_group` rows of
   a 0-D class X become membership links: X gets the role `group` and a new
   class `X__X` (`[X, X]`, role `membership`) one entity (group, member)

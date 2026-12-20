@@ -66,7 +66,14 @@ are not rewritten.
 `delete_dependents=True` applies to the whole save: the entities its
 object deletes and purges leave without relevance support are closed
 too, transitively, and listed in the report's `"deleted_dependents"`,
-instead of raising `RelevanceViolation`.
+instead of raising `RelevanceViolation`. The widened deletes keep the
+object-delete guards and the save's strictest options: the save raises
+`ApiError` when a dependent has a value the save writes or was created,
+revised or given an activation in it, when an object delete has
+`"cascade": False` and a dependent has dependent rows or N-D entities
+that use it, or when a purge lacks `allow_outside_scope` and a
+dependent has N-D entities that use it. An entity created without
+support, or left without it by a rule change, is refused either way.
 
 ### Reading and previews
 

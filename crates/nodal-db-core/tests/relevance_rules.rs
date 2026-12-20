@@ -815,6 +815,42 @@ fn a_file_without_rules_pays_one_probe() {
     let before = statements();
     save(&db, vec![link(FG, &["fg", "u1", "n1"])]).unwrap();
     assert_eq!(statements() - before, 3);
+    // A save that changes no entity (values only) runs no statement of the
+    // check (review finding 6).
+    use duckdb::arrow::array::{ArrayRef, Float64Array, StringArray};
+    use duckdb::arrow::datatypes::{DataType, Field, Schema};
+    use duckdb::arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("entity", DataType::Utf8, false),
+            Field::new("value", DataType::Float64, false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec!["u1"])) as ArrayRef,
+            Arc::new(Float64Array::from(vec![1.0])) as ArrayRef,
+        ],
+    )
+    .unwrap();
+    let before = statements();
+    commit(
+        &db,
+        ChangeSet {
+            segments: vec![nodal_db_core::api::Segment {
+                class: "unit".into(),
+                parameter: "cap".into(),
+                alternative: "Base".into(),
+                batches: vec![batch],
+                domains: vec![],
+            }],
+            ..ChangeSet::default()
+        },
+        U,
+        "v",
+        WriteOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(statements() - before, 0, "a value-only save");
 }
 
 /// The end-of-save check on a file with 10^5 members under a rule (built

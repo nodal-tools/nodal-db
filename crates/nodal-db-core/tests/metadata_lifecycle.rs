@@ -371,7 +371,9 @@ fn value_table_closers_are_in_the_reviewed_files() {
     found.sort();
     let want: Vec<(String, usize)> = [
         ("history.rs", 25),
-        ("object_delete.rs", 1),
+        // `close_leg` and `close_dependents` (delete_dependents): both run
+        // the entity leg set, whose `value_metadata_link` leg closes the links.
+        ("object_delete.rs", 2),
         ("purge.rs", 1),
         ("template/reconcile.rs", 1),
     ]

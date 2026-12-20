@@ -905,13 +905,29 @@ pub fn commit(
         // (structural items, object deletes, purges): checked once, here,
         // order-independent like a deferred foreign key
         // (specs/membership_roles §5.4). One statement on a file without
-        // rules.
-        // `delete_dependents` (a save option, owner decision O4) first
-        // closes what the deletes left without support.
-        if opts.delete_dependents {
-            crate::relevance::widen(conn, commit_id, &mut report)?;
+        // rules; none for a save that changes no entity (segments
+        // auto-create only 0-D entities, which no rule can rule or
+        // support).
+        let deletes = !prepared_object_deletes.is_empty() || !purges.is_empty();
+        if !structural.is_empty() || deletes {
+            // `delete_dependents` (a save option, owner decision O4) first
+            // closes what the deletes left without support, under the
+            // object-delete guards and the save's strictest options.
+            if opts.delete_dependents && deletes {
+                crate::relevance::widen(
+                    conn,
+                    commit_id,
+                    &mut report,
+                    &crate::object_delete::DependentGuard {
+                        written: &written_ids,
+                        revised: &revised,
+                        cascade: prepared_object_deletes.iter().all(|p| p.opts.cascade),
+                        outside_scope: purges.iter().all(|r| r.allow_outside_scope),
+                    },
+                )?;
+            }
+            crate::relevance::check(conn, commit_id)?;
         }
-        crate::relevance::check(conn, commit_id)?;
         // Metadata runs last (metadata_write plan §5): pool, statements and
         // value links, object links, pool deletes. Its resolutions are
         // fresh (closure locals), never the segment phase's caches.

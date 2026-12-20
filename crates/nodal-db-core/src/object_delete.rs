@@ -1850,6 +1850,274 @@ pub(crate) fn reaches_created(
         .find(|x| created.contains(x)))
 }
 
+// ---------------------------------------------------------------------------
+// `delete_dependents` (specs/membership_roles §5.4, Q4 / O4): the set-based
+// close of the entities a save leaves without relevance support, under the
+// guards and options an explicit object delete has.
+// ---------------------------------------------------------------------------
+
+/// What a widened delete must respect: the same-save guards of an explicit
+/// object delete (D10 [`written_value_covered`], [`reaches_created`]) and
+/// the save's strictest options.
+pub(crate) struct DependentGuard<'a> {
+    /// The value keys the save wrote.
+    pub(crate) written: &'a WrittenIds<'a>,
+    /// The objects a structural change of the save created or revised, or
+    /// set an activation or ranking on (`api::commit`'s `revised`).
+    pub(crate) revised: &'a HashSet<(ObjectKind, i64)>,
+    /// Every object delete of the save cascades.
+    pub(crate) cascade: bool,
+    /// Every purge of the save allows a reach outside its scope.
+    pub(crate) outside_scope: bool,
+}
+
+/// The txn-local work table of [`close_dependents`]: `(root, id)`, every
+/// entity it closes with the dependent (`root`) it closes for.
+const DEP_CLOSE: &str = "rv_close";
+/// The `array_id`s of [`DEP_CLOSE`]'s arrays, with their roots.
+const DEP_ARRAYS: &str = "rv_arrays";
+
+/// Close the entities `roots` (id, label for messages) with their entity
+/// cascade (the N-D entities that use them, transitively), set-based: one
+/// statement per leg and per container round, whatever the number of
+/// entities. Refused, with nothing closed, when an explicit delete of
+/// them would be refused ([`DependentGuard`]). Returns each root's counts
+/// (its containers' rows included).
+pub(crate) fn close_dependents(
+    conn: &Connection,
+    c: i64,
+    roots: &[(i64, String)],
+    guard: &DependentGuard<'_>,
+) -> Result<std::collections::HashMap<i64, CascadeCounts>, DbError> {
+    use crate::purge::{exec, exec_batch};
+    use std::collections::HashMap;
+    let count = crate::purge::test_hooks::count;
+    exec_batch(
+        conn,
+        &format!("CREATE OR REPLACE TEMP TABLE {DEP_CLOSE} (root BIGINT, id BIGINT)"),
+    )?;
+    let ids: Vec<i64> = roots.iter().map(|r| r.0).collect();
+    exec(
+        conn,
+        &format!("INSERT INTO {DEP_CLOSE} SELECT x, x FROM (SELECT unnest(?::BIGINT[]) AS x)"),
+        [duckdb::types::Value::List(
+            ids.iter().map(|&i| i.into()).collect(),
+        )],
+    )?;
+    // The entity cascade edge (B1, [`cascade_edges`]) as a frontier, each
+    // container attributed to one dependent that reaches it.
+    while exec(
+        conn,
+        &format!(
+            "INSERT INTO {DEP_CLOSE} SELECT min(w.root), ee.entity_id FROM entity_element ee \
+             JOIN {DEP_CLOSE} w ON w.id = ee.element_entity_id \
+             JOIN entity e ON e.id = ee.entity_id AND e.valid_to_commit IS NULL \
+             WHERE ee.valid_to_commit IS NULL \
+               AND ee.entity_id NOT IN (SELECT id FROM {DEP_CLOSE}) \
+             GROUP BY ee.entity_id"
+        ),
+        [],
+    )? > 0
+    {}
+    // Everything it would close, for the guards and the messages.
+    count();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT w.root, w.id, coalesce(ec.name, '?'), e.name FROM {DEP_CLOSE} w \
+         JOIN entity e ON e.id = w.id AND e.valid_to_commit IS NULL \
+         LEFT JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL \
+         ORDER BY ec.name, e.name"
+    ))?;
+    let closure: Vec<(i64, i64, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let label: HashMap<i64, &str> = roots.iter().map(|(i, l)| (*i, l.as_str())).collect();
+    let root_of = |r: i64| label.get(&r).copied().unwrap_or("?");
+    // The same-save guards: a value this save writes, an object it creates,
+    // revises or sets an activation on (the same-commit guard would leave
+    // that row live over a closed entity).
+    for (root, id, cls, name) in &closure {
+        let why = if guard.written.entities.contains(id) {
+            "has a value this save writes"
+        } else if guard.revised.contains(&(ObjectKind::Entity, *id)) {
+            "is created or revised by this save, or given an activation in it"
+        } else {
+            continue;
+        };
+        let what = if id == root {
+            String::new()
+        } else {
+            format!(", through {cls} {name:?},")
+        };
+        return Err(DbError::Api(format!(
+            "delete_dependents: the dependent {}{what} {why}, so it cannot be deleted in \
+             this save (an explicit delete would be refused too); write, create or set it \
+             and delete it in separate saves, or keep its support",
+            root_of(*root)
+        )));
+    }
+    let sample = |items: &[String]| -> String {
+        let mut s = items
+            .iter()
+            .take(SAMPLE_LIMIT)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if items.len() > SAMPLE_LIMIT {
+            s.push_str(", …");
+        }
+        s
+    };
+    // The save's options: the containers are outside every purge's scope,
+    // and a restricted (`cascade: false`) delete closes none.
+    let containers: Vec<String> = closure
+        .iter()
+        .filter(|(root, id, ..)| root != id)
+        .map(|(root, _, cls, name)| format!("{cls} {name:?} (uses {})", root_of(*root)))
+        .collect();
+    if !containers.is_empty() && !guard.outside_scope {
+        return Err(DbError::Api(format!(
+            "delete_dependents: the dependents of this save are used by {} N-D entit(y/ies) \
+             outside the purge's scope: {}; delete them in the save too, or set \
+             allow_outside_scope on the purge",
+            containers.len(),
+            sample(&containers)
+        )));
+    }
+    if !containers.is_empty() && !guard.cascade {
+        return Err(DbError::Api(format!(
+            "delete_dependents: an object delete of this save has cascade: false, and the \
+             dependents are used by {} N-D entit(y/ies): {}; delete them in the save too, \
+             or use cascade: true",
+            containers.len(),
+            sample(&containers)
+        )));
+    }
+    let legs = object_legs(ObjectKind::Entity).expect("the entity leg set");
+    if !guard.cascade {
+        let mut rows = Vec::new();
+        for leg in legs.dependents.iter().filter(|l| l.blocks()) {
+            let n = count_leg_set(conn, leg, DEP_CLOSE, None)?;
+            if n > 0 {
+                rows.push(format!("{} ({n})", leg.table));
+            }
+        }
+        if !rows.is_empty() {
+            let names: Vec<String> = roots.iter().map(|r| r.1.clone()).collect();
+            return Err(DbError::Api(format!(
+                "delete_dependents: an object delete of this save has cascade: false, and \
+                 the dependents ({}) have dependent rows: {}; delete them explicitly, or use \
+                 cascade: true",
+                sample(&names),
+                rows.join(", ")
+            )));
+        }
+    }
+    // Close, per leg over the whole set, counting per root first (the same
+    // predicate and same-commit guard as the close).
+    let mut acc: HashMap<i64, CascadeAccum> = HashMap::new();
+    let grouped = |sql: &str| -> Result<Vec<(i64, usize)>, DbError> {
+        count();
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as usize))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    };
+    let per_root = |leg: &DepLeg| -> String {
+        format!(
+            "SELECT w.root, count(*) FROM {t} JOIN {DEP_CLOSE} w ON w.id = {t}.{col} \
+             WHERE {pred} AND {t}.valid_from_commit < {c} AND {t}.valid_to_commit IS NULL \
+             GROUP BY w.root",
+            t = leg.table,
+            col = leg.key_column(),
+            pred = leg.key.render(IdSet::Table(DEP_CLOSE)),
+        )
+    };
+    let check = |leg: &str, want: usize, got: usize| -> Result<(), DbError> {
+        if want == got {
+            Ok(())
+        } else {
+            Err(DbError::Internal(format!(
+                "delete_dependents: {leg}: counted {want} rows to close, closed {got}"
+            )))
+        }
+    };
+    for leg in &legs.dependents {
+        if leg.array {
+            // Engine rule 2: resolve the `array_id`s on narrow columns, then
+            // copy the pre-images and delete by `array_id` (an object delete
+            // keeps the content, as `close_leg` does).
+            exec_batch(
+                conn,
+                &format!(
+                    "CREATE OR REPLACE TEMP TABLE {DEP_ARRAYS} AS \
+                     SELECT v.array_id, w.root FROM \
+                       (SELECT array_id, entity_id FROM value_array \
+                        WHERE entity_id IN (SELECT id FROM {DEP_CLOSE}) \
+                          AND valid_from_commit < {c}) v \
+                     JOIN {DEP_CLOSE} w ON w.id = v.entity_id"
+                ),
+            )?;
+            let counts = grouped(&format!(
+                "SELECT root, count(*) FROM {DEP_ARRAYS} GROUP BY root"
+            ))?;
+            let copied = exec(
+                conn,
+                &format!(
+                    "{}array_id IN (SELECT array_id FROM {DEP_ARRAYS})",
+                    crate::history::ARRAY_PREIMAGE
+                ),
+                params![c],
+            )?;
+            let deleted = exec(
+                conn,
+                &format!(
+                    "DELETE FROM value_array WHERE array_id IN (SELECT array_id FROM {DEP_ARRAYS})"
+                ),
+                [],
+            )?;
+            let want: usize = counts.iter().map(|x| x.1).sum();
+            check("value_array copy", want, copied)?;
+            check("value_array", want, deleted)?;
+            for (root, n) in counts {
+                acc.entry(root).or_default().add_table(leg.table, n);
+            }
+            continue;
+        }
+        let counts = grouped(&per_root(leg))?;
+        let closed = close_leg_set(conn, leg, c, DEP_CLOSE, None)?;
+        check(leg.table, counts.iter().map(|x| x.1).sum(), closed)?;
+        for (root, n) in counts {
+            acc.entry(root).or_default().add_table(leg.table, n);
+        }
+    }
+    for leg in &legs.identity {
+        let counts = grouped(&per_root(leg))?;
+        let closed = close_leg_set(conn, leg, c, DEP_CLOSE, None)?;
+        check(leg.table, counts.iter().map(|x| x.1).sum(), closed)?;
+        for (root, n) in counts {
+            acc.entry(root).or_default().object_rows += n;
+        }
+    }
+    let counts = grouped(&format!(
+        "SELECT w.root, count(*) FROM entity JOIN {DEP_CLOSE} w ON w.id = entity.id \
+         WHERE entity.valid_from_commit < {c} AND entity.valid_to_commit IS NULL \
+         GROUP BY w.root"
+    ))?;
+    let closed = close_current_rows_set(conn, legs.object_table, c, DEP_CLOSE)?;
+    check("entity", counts.iter().map(|x| x.1).sum(), closed)?;
+    for (root, n) in counts {
+        acc.entry(root).or_default().object_rows += n;
+    }
+    exec_batch(
+        conn,
+        &format!("DROP TABLE IF EXISTS {DEP_CLOSE}; DROP TABLE IF EXISTS {DEP_ARRAYS}"),
+    )?;
+    Ok(acc.into_iter().map(|(k, v)| (k, v.into_counts())).collect())
+}
+
 /// The value keys a call wrote, indexed by each id column, for the D10
 /// commit-time check ([`written_value_covered`]).
 pub(crate) struct WrittenIds<'a> {

@@ -706,8 +706,15 @@ impl Database {
     ///   closed too, transitively, and listed in the report's
     ///   `"deleted_dependents"` (dicts with `class`, `entity`, `id`,
     ///   `support_class`, `support_entity`, `closed_out`), instead of
-    ///   raising `RelevanceViolation`. An entity created without support
-    ///   is refused either way.
+    ///   raising `RelevanceViolation`. The widened deletes keep the
+    ///   object-delete guards and the save's strictest options: `ApiError`,
+    ///   nothing written, when a dependent has a value this save writes or
+    ///   was created, revised or given an activation by it; when an object
+    ///   delete has `cascade=False` and a dependent has dependent rows or
+    ///   N-D entities that use it; when a purge lacks `allow_outside_scope`
+    ///   and a dependent has N-D entities that use it. An entity created
+    ///   without support, or left without it by a rule change, is refused
+    ///   either way.
     ///
     /// Unchanged values are not rewritten (`values_unchanged`), and a call
     /// whose every item changes nothing (unchanged values, deletes that

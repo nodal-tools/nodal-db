@@ -14,13 +14,21 @@
 //!   (the structural item, the verb and the template apply); class deletes
 //!   and purges close rows through the object-delete leg registry.
 //! - **The data check** (`check`) runs once at the end of every save that
-//!   can change entities (`api::commit` after the purges, `ensure_entity`,
-//!   the template apply and its declarative migration steps). It reads the
+//!   can change entities (`api::commit` after the purges, when the save has
+//!   structural items, object deletes or purges; `ensure_entity`; the
+//!   template apply and its declarative migration steps). It reads the
 //!   rules first: a file without rules pays that one statement. Otherwise
 //!   it finds what this commit touched from the rows themselves (rules
 //!   whose rows changed at this commit, entities created or closed at it),
 //!   so every path gets the same check with no bookkeeping, and runs one
 //!   anti-join per affected rule.
+//! - **Sources at the end of a save**: a current source row supports; a
+//!   row closed at the commit because its class closed (a class delete,
+//!   purge or template `drop_class`) supports nothing, but the closure of
+//!   its entities still counts as closed support, so the rule keeps its
+//!   protection for that save (SPEC §5.3), whether it had one source or
+//!   several; a row dropped from the rule at the commit (its class still
+//!   current) is a rule change, never closed support.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -408,7 +416,8 @@ pub(crate) fn current_rules(conn: &Connection) -> Result<BTreeMap<i64, ClassRule
 struct SourceRow {
     target: i64,
     q: Vec<u32>,
-    /// Current (else closed at this commit).
+    /// Current (else closed at this commit with its class: it supports
+    /// nothing, but the closure of its entities is closed support).
     current: bool,
 }
 
@@ -417,7 +426,8 @@ struct SourceRow {
 struct RuleRows {
     positions: Vec<u32>,
     sources: Vec<SourceRow>,
-    /// A row of the rule was inserted or closed at this commit.
+    /// A row of the rule was inserted at this commit, or dropped from it
+    /// (closed while its class stays current).
     changed: bool,
 }
 
@@ -432,37 +442,48 @@ pub(crate) fn check(conn: &Connection, c: i64) -> Result<(), DbError> {
     }
 }
 
-/// `delete_dependents` (specs/membership_roles §18 Q4): close the entities
-/// commit `c` leaves without support because a supporting entity closed,
-/// each with its entity cascade, until none is left (a closed dependent can
-/// be the support of another rule's entities: transitive), and report them.
-/// The check that follows refuses whatever remains (entities created
-/// without support, a rule changed over unsupported entities).
+/// `delete_dependents` (specs/membership_roles §18 Q4, a save option since
+/// O4): close the entities commit `c` leaves without support because a
+/// supporting entity closed, round by round until none is left (a closed
+/// dependent can be the support of another rule's entities: transitive),
+/// and report them. Each round closes its whole set at once
+/// ([`crate::object_delete::close_dependents`]: the object-delete guards and
+/// the save's options, set-based). The check that follows refuses whatever
+/// remains (entities created without support, a rule changed over
+/// unsupported entities).
 pub(crate) fn widen(
     conn: &Connection,
     c: i64,
     report: &mut crate::types::WriteReport,
+    guard: &crate::object_delete::DependentGuard<'_>,
 ) -> Result<(), DbError> {
     loop {
+        // One entity can break several rules: closed once.
+        let mut seen = HashSet::new();
         let closable: Vec<Unsupported> = unsupported(conn, c)?
             .into_iter()
-            .filter(|u| matches!(u.v.cause, ViolationCause::SupportClosed { .. }))
+            .filter(|u| {
+                matches!(u.v.cause, ViolationCause::SupportClosed { .. })
+                    && seen.insert(u.entity_id)
+            })
             .collect();
         if closable.is_empty() {
             return Ok(());
         }
-        let mut seen = HashSet::new();
+        let roots: Vec<(i64, String)> = closable
+            .iter()
+            .map(|u| (u.entity_id, format!("{} {:?}", u.v.class, u.v.entity)))
+            .collect();
+        let mut counts = crate::object_delete::close_dependents(conn, c, &roots, guard)?;
         for u in closable {
-            // One entity can break several rules: closed once.
-            if !seen.insert(u.entity_id) {
-                continue;
+            let closed_out = counts.remove(&u.entity_id).unwrap_or_default();
+            if closed_out.object_rows == 0 {
+                // The guards refuse what the same-commit guard would skip.
+                return Err(DbError::Internal(format!(
+                    "delete_dependents: {} {:?} was not closed",
+                    u.v.class, u.v.entity
+                )));
             }
-            let closed_out = crate::object_delete::close_cascade(
-                conn,
-                c,
-                crate::types::ObjectKind::Entity,
-                u.entity_id,
-            )?;
             let ViolationCause::SupportClosed { class, entity } = u.v.cause else {
                 unreachable!()
             };
@@ -487,14 +508,21 @@ pub(crate) fn widen(
 pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>, DbError> {
     // 1. The rules: current rows and rows closed at this commit. On a file
     //    without rules this is the only statement.
+    //    Per row: current, inserted at c, its source class current, its
+    //    ruled class current.
     test_hooks::count();
     let mut stmt = conn.prepare_cached(
-        "SELECT entity_class_id, positions, target_class_id, target_positions, \
-                valid_to_commit IS NULL, coalesce(valid_from_commit = ? OR valid_to_commit = ?, FALSE) \
-         FROM relevance_rule WHERE valid_to_commit IS NULL OR valid_to_commit = ?",
+        "SELECT r.entity_class_id, r.positions, r.target_class_id, r.target_positions, \
+                r.valid_to_commit IS NULL, coalesce(r.valid_from_commit = ?, FALSE), \
+                EXISTS (SELECT 1 FROM entity_class t WHERE t.id = r.target_class_id \
+                        AND t.valid_to_commit IS NULL), \
+                EXISTS (SELECT 1 FROM entity_class k WHERE k.id = r.entity_class_id \
+                        AND k.valid_to_commit IS NULL) \
+         FROM relevance_rule r WHERE r.valid_to_commit IS NULL OR r.valid_to_commit = ?",
     )?;
-    let rows: Vec<(i64, String, i64, String, bool, bool)> = stmt
-        .query_map(params![c, c, c], |r| {
+    type Row = (i64, String, i64, String, bool, bool, bool, bool);
+    let rows: Vec<Row> = stmt
+        .query_map(params![c, c], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -502,24 +530,39 @@ pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>,
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
             ))
         })?
         .collect::<Result<_, _>>()?;
-    if !rows.iter().any(|r| r.4) {
-        return Ok(Vec::new());
-    }
     let mut rules: BTreeMap<(i64, String), RuleRows> = BTreeMap::new();
-    for (k, p, t, q, current, changed) in rows {
+    for (k, p, t, q, current, inserted, target_live, k_live) in rows {
+        if !k_live {
+            // The ruled class closed: its entities with it.
+            continue;
+        }
         let r = rules.entry((k, p.clone())).or_default();
         r.positions = parse_positions(&p);
-        r.changed |= changed;
+        if current {
+            r.changed |= inserted;
+        } else if target_live {
+            // Dropped from the rule at c: a rule change, neither support
+            // nor closed support (review finding 5).
+            r.changed = true;
+            continue;
+        }
+        // Current, or closed with its class at c: its entities' closure is
+        // closed support (SPEC §5.3, review finding 2).
         r.sources.push(SourceRow {
             target: t,
             q: parse_positions(&q),
             current,
         });
     }
-    rules.retain(|_, r| r.sources.iter().any(|s| s.current));
+    rules.retain(|_, r| !r.sources.is_empty());
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
 
     // 2. What this commit created and closed in the classes involved.
     let mut ids: Vec<i64> = rules
@@ -585,9 +628,11 @@ pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>,
         if found.is_empty() {
             continue;
         }
+        // The current sources (the closed ones when none is left).
         let within: Vec<(String, Vec<u32>)> = {
+            let any_current = r.sources.iter().any(|s| s.current);
             let mut w = Vec::new();
-            for s in r.sources.iter().filter(|s| s.current) {
+            for s in r.sources.iter().filter(|s| s.current || !any_current) {
                 w.push((names.get(conn, s.target)?, s.q.clone()));
             }
             w
@@ -747,12 +792,24 @@ fn rule_violations(
                 .collect::<Vec<_>>()
                 .join(" UNION ALL ")
         };
-    let sup = source_sql(
-        "valid_to_commit IS NULL",
-        "valid_to_commit IS NULL",
-        "",
-        true,
-    );
+    let sup = if r.sources.iter().any(|s| s.current) {
+        source_sql(
+            "valid_to_commit IS NULL",
+            "valid_to_commit IS NULL",
+            "",
+            true,
+        )
+    } else {
+        // Every source closed with its class: no support is left.
+        format!(
+            "SELECT {} WHERE FALSE",
+            kcols
+                .iter()
+                .map(|k| format!("NULL::BIGINT AS {k}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     let with_closed = matches!(mode, Mode::All | Mode::Touched { closed: true, .. });
     let closed_live = format!("valid_to_commit = {c}");
     let (closed_cte, closed_join, closed_cols) = if with_closed {

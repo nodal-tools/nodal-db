@@ -120,9 +120,18 @@ pub struct WriteOptions {
     ///
     /// It applies to the whole save: the relevance check runs once, at
     /// the end of the save, and cannot attribute a closed support to one
-    /// request. An entity created in the save without support is refused
-    /// either way. Meaningless outside the `api` entry points (like
-    /// `expect_commit`).
+    /// request. The widened deletes go through the object-delete guards
+    /// and take the save's strictest options: the save is refused (with
+    /// [`crate::error::DbError::Api`], nothing written) when a dependent
+    /// has a value this save writes, or was created, revised or given an
+    /// activation by it; when an object delete of the save says
+    /// `cascade: false` and a dependent has dependent rows (values,
+    /// activations, …) or N-D entities that use it; and when a purge of
+    /// the save lacks `allow_outside_scope` and a dependent has N-D
+    /// entities that use it. Only a support closed by a delete widens: an
+    /// entity created without support, or left without it by a change of
+    /// its rule, is refused either way. Meaningless outside the `api`
+    /// entry points (like `expect_commit`).
     pub delete_dependents: bool,
 }
 

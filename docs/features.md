@@ -17,8 +17,9 @@ such as "unit feeds node" are modelled.
 Entities can also be grouped, and each entity can be switched on or off
 per alternative (activation). Groups are the entities of **group
 classes**, 0-D classes whose `role` is `group` (a class's role is
-`plain`, `group`, `requires` or `excludes`); a group's members are the
-entities of an N-D class whose first dimension is the group class.
+`plain`, `group`, `requires`, `excludes`, `membership` or
+`membership_param`); a group's members are the entities of a membership
+class, an N-D class whose first dimension is the group class.
 Activation is resolved per scenario in SQL. An entity without an
 activation row in the scenario follows its class's `active_by_default`;
 an N-D entity is off when any of its elements is off, so switching off a

@@ -1561,3 +1561,60 @@ classes:
     assert!(apply_text(&db, &v3).is_err());
     assert_eq!(head_commit(&db).unwrap(), head);
 }
+
+/// A `move_parameter` migration step onto a `membership` class is refused:
+/// a plan blocker, and the apply's step refuses it too (review, slice 2).
+#[test]
+fn a_parameter_cannot_move_onto_a_membership_class() {
+    let v1 = r#"
+template: {name: mv, version: "1"}
+classes:
+  - name: node
+    parameters:
+      - {name: w}
+  - name: grp
+    role: group
+  - name: grp__node
+    dimensions: [grp, node]
+    role: membership
+"#;
+    let v2 = r#"
+template: {name: mv, version: "2"}
+classes:
+  - name: node
+  - name: grp
+    role: group
+  - name: grp__node
+    dimensions: [grp, node]
+    role: membership
+migrations:
+  - from: "1"
+    to: "2"
+    steps:
+      - move_parameter: {name: w, from_class: node, to_class: grp__node}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("mv.duckdb");
+    init_schema(&db).unwrap();
+    apply_text(&db, v1).unwrap();
+    let p = plan(&db, &parse_str(v2).unwrap()).unwrap();
+    assert!(
+        p.blocked.iter().any(|b| b.contains("move_parameter \"w\"")
+            && b.contains("cannot have parameter definitions")),
+        "{p}"
+    );
+    let err = apply_text(&db, v2).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("cannot have parameter definitions"),
+        "{err}"
+    );
+    assert_eq!(
+        q_i64(
+            &db,
+            "SELECT count(*) FROM parameter_definition_current p JOIN entity_class_current c \
+             ON c.id = p.entity_class_id WHERE c.name = 'grp__node'"
+        ),
+        0
+    );
+}

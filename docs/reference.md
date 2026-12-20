@@ -44,7 +44,7 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_scenario_alternatives(scenario, alternatives, *, user)` | Replace a scenario's alternative ranking. |
 | `set_entity_activation(class_name, entity, alternative, active, *, user)` | Set (`True`/`False`) or clear (`None`) an entity's activation in an alternative. |
 | `set_class_active_by_default(class_name, active_by_default, *, user)` | Set a class's default activation. |
-| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; its entities are groups), `"requires"` or `"excludes"` (2-D link classes); leaving a link role with entities needs `allow_role_mismatch=True`. |
+| `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; its entities are groups), `"requires"` or `"excludes"` (2-D link classes), `"membership"` or `"membership_param"` (2 or more dimensions, a group class at dimension 1; `"membership"` has no parameter definitions); leaving a link role with entities needs `allow_role_mismatch=True`. |
 | `set_relevance_rule(class_name, positions, within, *, user)` | Set a class's relevance rule on `positions` to exactly `within` (`[{"class", "positions"}, …]`, OR'ed; empty drops it); a save that leaves an entity without support raises `RelevanceViolation` (`.violations`). |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
@@ -292,7 +292,7 @@ every database a command opens.
 | `purge DB --scope SCOPE [filters] [--preview] …` | Close out everything in one scope |
 | `erase-alternative DB NAME [--preview] [--note] [--expect-present NAME] [--user]` | Physically remove one alternative's data |
 | `extract SRC DEST [--as-of N] [--note] [--user]` | Write a history-free copy into a new file |
-| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires` or `excludes`); leaving a link role with entities needs `--allow-role-mismatch` |
+| `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires`, `excludes`, `membership` or `membership_param`); leaving a link role with entities needs `--allow-role-mismatch` |
 | `class set-relevance DB CLASS --positions P,… [--within CLASS:Q,…]… [--user]` | Set a class's relevance rule on the positions (no `--within` drops it) |
 | `maintain compact DB [--if-needed [--growth F] [--max-commits N]]` | Rewrite the file densely packed |
 | `maintain refresh-views DB [--check \| --allow-downgrade]` | Replace an older read surface; `--check` only reports; `--allow-downgrade` also replaces a newer one (development only) |

@@ -1722,6 +1722,20 @@ fn simulate_span(
                 from_class,
                 to_class,
             } => {
+                // A `membership` class has no definitions (the apply's
+                // `refuse_definition_on_membership` refuses the move).
+                if vocab
+                    .classes
+                    .get(&fold(to_class))
+                    .is_some_and(|tc| tc.role == ClassRole::Membership)
+                {
+                    blocked.push(format!(
+                        "migration {} -> {}: move_parameter {name:?} to {}",
+                        m.from,
+                        m.to,
+                        crate::structural::membership_definition_error(to_class)
+                    ));
+                }
                 let taken = vocab
                     .classes
                     .get_mut(&fold(from_class))
@@ -4690,6 +4704,7 @@ fn execute_step(
         } => {
             let from_cid = hint_class_id(conn, "move_parameter", from_class)?;
             let to_cid = hint_class_id(conn, "move_parameter", to_class)?;
+            crate::structural::refuse_definition_on_membership(conn, to_cid)?;
             let pd_id = lookup_parameter(conn, from_cid, name)?
                 .ok_or_else(|| DbError::Api(format!("move_parameter: {name:?} not found")))?;
             if lookup_parameter(conn, to_cid, name)?.is_some() {

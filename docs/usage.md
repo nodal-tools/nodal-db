@@ -654,8 +654,13 @@ given the role by an earlier `set_class_role` item) can get members in the
 same save. The role is a versioned column of the class row: it follows
 renames and goes with the class when it is deleted. A class's role is
 checked against its shape whenever it is set: `group` needs a 0-D class,
-`requires` and `excludes` a 2-D one. A template declares a class's
-role with `role:` (see below).
+`requires` and `excludes` a 2-D one, `membership` and `membership_param`
+2 or more dimensions with a class of role `group` at dimension 1 (not a
+class set). A `membership` class has no parameter definitions (entering
+the role with definitions is refused; `membership_param` has them), and a
+class leaves `group` only while no membership class has it at dimension 1
+(no override: change their role first, earlier in the same save). A
+template declares a class's role with `role:` (see below).
 
 #### Groups and group classes
 
@@ -704,11 +709,10 @@ Rules:
   `role: group`. Classes the template does not declare are never touched.
 
 **`allow_role_mismatch`** is the one override for data that does not
-match its class's role: a membership row whose group is not of a group
-class, a group class that leaves `group` while it has membership, and a
-link class that leaves its role (`requires` or `excludes`, also for the
-other one) while it has entities. It is a
-field of `SetMembership` and `SetClassRole` (Python dict key), a keyword of
+match its class's role, and it covers one case: a link class that leaves
+its role (`requires` or `excludes`, also for the other one) while it has
+entities. Leaving `group` under a membership class has no override. It is
+a field of `SetClassRole` (Python dict key), a keyword of
 `set_class_role`, and `--allow-role-mismatch` on `nodal-db class set-role`.
 Templates have no override.
 

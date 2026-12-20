@@ -632,8 +632,6 @@ Set the role when the class is created, or change it later:
     db.commit_structural([
         {"op": "create_class", "name": "region", "role": "group"},
         {"op": "create_entity", "class": "region", "name": "north"},
-        {"op": "set_membership", "group": ("region", "north"),
-         "member": ("node", "n1"), "included": True},
     ], user="alice")
     db.set_class_role("unit_needs_node", "requires", user="alice")
     ```
@@ -659,14 +657,11 @@ role with `role:` (see below).
 
 #### Groups and group classes
 
-A group is an entity with members: `membership` rows say that an entity
-is a member of a group, in the base or in one alternative
-(`SetMembership`, Python op `set_membership`). A group's explicit
-deactivation switches its members off too (see
-[Activation](dev/read_surface.md#activation)), except members that are
-[links](#links-requires-and-excludes): a link's activation is its own rows
-only, so switching off a group of links does nothing to them (give the
-links rows in one alternative instead).
+A group is an entity with members. Its members are entities of an N-D
+class whose dimension 1 is the group's class (a `group__node` entity
+(g, n) says n is a member of g). They resolve by the ordinary element
+rule: switching a group off switches its member links off, never the
+members themselves (see [Activation](dev/read_surface.md#activation)).
 
 Groups live in **group classes**: 0-D classes with role `group`, named for
 their purpose (`region`, `zone`, `portfolio`, or a generic `group`). A

@@ -94,8 +94,9 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   with `seed.memberships` fails to load: seed entities of the membership
   class instead), and the read-surface objects `membership_current`,
   `membership_asof`, `membership_resolved`, `membership_flat`,
-  `membership_base_flat` and `audit_membership_cycle` (a refresh drops
-  them from older files). A purge of `entities` now reaches the
+  `membership_base_flat` and `audit_membership_cycle` (the names stay
+  reserved; a file made before this change is of schema 9 and is refused
+  as of another schema version: re-create it). A purge of `entities` now reaches the
   membership links of a purged entity as N-D entities of another class
   (the reach-outside-scope refusal), where it used to close membership
   rows silently.

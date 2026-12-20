@@ -2,8 +2,9 @@
 -- membership_resolution_perf): the value, membership, activation and
 -- contents views and macros of 090, and the audits of 100 and 120 that read them,
 -- verbatim except that each is a TEMP object named *_old that reads the
--- other *_old objects (unchanged objects, such as membership_in_group_class
--- and entity_activation_own_in, are read from the file). The equality
+-- other *_old objects (unchanged objects, such as entity_activation_own_in,
+-- are read from the file; MEMBERSHIP REMOVED: the header's first example,
+-- membership_in_group_class, is retired). The equality
 -- oracle of tests/resolution_equality.rs (invariant 2: the rewritten
 -- resolution must return identical rows). Never edit it to make a test
 -- pass: a difference is drift in the new text.

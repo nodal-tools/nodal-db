@@ -195,11 +195,6 @@ def gen_entities(path):
     con.execute(
         "INSERT INTO entity_location (entity_id, lat, lon, valid_from_commit) "
         "SELECT id, 60, 25, 2 FROM entity WHERE entity_class_id = 1")
-    # memberships: unit i (group) has member node i, base rows
-    con.execute(
-        "INSERT INTO membership (group_entity_id, member_entity_id, alternative_id, "
-        "valid_from_commit) SELECT u.id, n.id, NULL, 2 FROM entity u JOIN entity n "
-        "ON n.name = 'e' || (substr(u.name, 2)::INT - ?) WHERE u.entity_class_id = 2", [half])
     con.execute("CHECKPOINT")
     con.close()
 
@@ -282,8 +277,6 @@ def timed(log, label, f):
 ENTITY_LEGS = [
     ("entity_location", "entity_id", ""),
     ("entity_alternative", "entity_id", ""),
-    ("membership", "group_entity_id", ""),
-    ("membership", "member_entity_id", ""),
     ("entity_parameter_unit", "entity_id", ""),
     ("object_metadata_link", "object_id", "AND object_type = 'entity' "),
     ("value_metadata_link", "entity_id", ""),

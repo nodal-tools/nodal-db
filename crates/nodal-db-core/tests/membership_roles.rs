@@ -773,12 +773,15 @@ fn deleting_a_group_closes_its_links() {
     );
 }
 
-/// Acceptance (c): the names retired with the membership table are dropped
-/// from a file whose read surface is older (here a 2.10 file faked by
-/// re-creating two of the names and the 2.10 marker) by the refresh of its
-/// next write.
+/// The names retired with the membership table. A real 2.10 file is schema
+/// 9: every path refuses it before any refresh (`SchemaMismatch`, "re-create
+/// the database"), so its old objects are never dropped; it is re-created.
+/// What the retired list does is reserve the names: on a file of this
+/// schema whose surface marker is older, the refresh drops them. Both are
+/// shown on one file: relabelled schema 9 (with a 2.10 marker and the old
+/// names), then back to schema 10.
 #[test]
-fn the_refresh_drops_the_retired_membership_names() {
+fn a_schema_9_file_is_refused_and_the_retired_names_stay_reserved() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     let retired = [
@@ -797,21 +800,39 @@ fn the_refresh_drops_the_retired_membership_names() {
          DROP MACRO TABLE IF EXISTS nodal_read_surface;
          CREATE MACRO nodal_read_surface() AS TABLE
          SELECT CAST(2 AS INTEGER) AS contract_major, CAST(10 AS INTEGER) AS revision,
-                CAST('9467b5048f3c845b' AS VARCHAR) AS ddl_hash;",
+                CAST('9467b5048f3c845b' AS VARCHAR) AS ddl_hash;
+         UPDATE database_property SET value = '9'
+          WHERE key = 'schema_version' AND valid_to_commit IS NULL;",
+    )
+    .unwrap();
+    conn.close().unwrap();
+    let left = |db: &Path| {
+        q_i64(
+            db,
+            "SELECT count(*) FROM duckdb_views() WHERE NOT internal AND view_name IN \
+             ('membership_current', 'membership_flat', 'audit_membership_cycle', \
+              'audit_membership_non_group_class')",
+        ) + q_i64(
+            db,
+            "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'membership_flat_in'",
+        )
+    };
+    // schema 9 (a real 2.10 file): refused, nothing dropped
+    let err = set_class_role(&db, "region", G, false, U).unwrap_err();
+    assert!(matches!(err, DbError::SchemaMismatch { .. }), "{err}");
+    let err = nodal_db_core::read_surface::refresh_read_surface(&db, false).unwrap_err();
+    assert!(matches!(err, DbError::SchemaMismatch { .. }), "{err}");
+    assert_eq!(left(&db), 5, "a refused file keeps its objects");
+    // schema 10 with an older marker: the refresh of the next write drops them
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE database_property SET value = '10' \
+          WHERE key = 'schema_version' AND valid_to_commit IS NULL;",
     )
     .unwrap();
     conn.close().unwrap();
     set_class_role(&db, "region", G, false, U).unwrap();
-    let left = q_i64(
-        &db,
-        "SELECT count(*) FROM duckdb_views() WHERE NOT internal AND view_name IN \
-         ('membership_current', 'membership_flat', 'audit_membership_cycle', \
-          'audit_membership_non_group_class')",
-    ) + q_i64(
-        &db,
-        "SELECT count(*) FROM duckdb_functions() WHERE function_name = 'membership_flat_in'",
-    );
-    assert_eq!(left, 0, "the refresh drops the retired names");
+    assert_eq!(left(&db), 0, "the refresh drops the retired names");
     assert_eq!(
         q_i64(
             &db,

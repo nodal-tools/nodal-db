@@ -736,7 +736,7 @@ fn apply_text(db: &Path, text: &str) -> Result<nodal_db_core::template::ApplyOut
 
 /// Templates declare both link roles, export writes them, and leaving
 /// `excludes` with links is a plan blocker (as leaving `requires` is,
-/// `tests/group_classes.rs`).
+/// `tests/membership_roles.rs`).
 #[test]
 fn templates_declare_export_and_guard_link_roles() {
     const V1: &str = r#"

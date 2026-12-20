@@ -694,11 +694,13 @@ pub(crate) fn purge_previews_to_py<'py>(
     Ok(out)
 }
 
-/// A class role tag: `"plain"`, `"group"`, `"requires"` or `"excludes"`.
+/// A class role tag: `"plain"`, `"group"`, `"requires"`, `"excludes"`,
+/// `"membership"` or `"membership_param"`.
 pub(crate) fn class_role_from_str(s: &str) -> PyResult<ClassRole> {
     ClassRole::parse(s).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!(
-            "role must be \"plain\", \"group\", \"requires\" or \"excludes\", got {s:?}"
+            "role must be \"plain\", \"group\", \"requires\", \"excludes\", \
+             \"membership\" or \"membership_param\", got {s:?}"
         ))
     })
 }

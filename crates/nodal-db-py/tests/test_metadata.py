@@ -165,6 +165,31 @@ def test_created_by_and_link_roles(db):
     assert db.database_property("refinement_classes") is None
 
 
+def test_membership_roles(db):
+    db.ensure_class("node", user="t")
+    db.commit_structural([
+        {"op": "create_class", "name": "region", "role": "group"},
+        {"op": "create_class", "name": "region__node", "dims": ["region", "node"],
+         "role": "membership"},
+        {"op": "create_entity", "class": "region", "name": "r1"},
+        {"op": "create_entity", "class": "node", "name": "n1"},
+        {"op": "create_entity", "class": "region__node", "elements": ["r1", "n1"]},
+    ], user="t")
+    assert role(db, "region__node") == "membership"
+    rows = db.query("SELECT member_names FROM group_member").read_all().to_pylist()
+    assert rows == [{"member_names": ["n1"]}]
+    with pytest.raises(nodal_db.ApiError, match="cannot have parameter definitions"):
+        db.ensure_parameter("region__node", "share", user="t")
+    with pytest.raises(nodal_db.ApiError, match="dimension 1 of membership class"):
+        db.set_class_role("region", "plain", user="t")
+    db.set_class_role("region__node", "membership_param", user="t")
+    db.ensure_parameter("region__node", "share", user="t")
+    with pytest.raises(nodal_db.ApiError, match="1 parameter definition"):
+        db.set_class_role("region__node", "membership", user="t")
+    with pytest.raises(ValueError, match="membership_param"):
+        db.set_class_role("region__node", "member", user="t")
+
+
 def test_requires_and_excludes_links(db):
     # g1 requires p1 (requires link); g1 excludes p2 (excludes link)
     db.ensure_class("plant", user="t")

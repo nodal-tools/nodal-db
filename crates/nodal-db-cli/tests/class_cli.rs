@@ -74,10 +74,34 @@ fn set_role_sets_group_and_link_roles_and_refuses_bad_shapes() {
     assert!(err.contains("role requires needs 2"), "{err}");
     let (ok, _, err) = set_role(&db, &["node", "refinement"]);
     assert!(!ok);
-    assert!(err.contains("plain, group, requires or excludes"), "{err}");
+    assert!(
+        err.contains("plain, group, requires, excludes, membership or membership_param"),
+        "{err}"
+    );
     let (ok, _, err) = set_role(&db, &["node", "grouping"]);
     assert!(!ok);
-    assert!(err.contains("plain, group, requires or excludes"), "{err}");
+    assert!(
+        err.contains("plain, group, requires, excludes, membership or membership_param"),
+        "{err}"
+    );
+
+    // The membership roles: dimension 1 a group class; the group class
+    // leaves `group` only after its membership classes (no override).
+    ensure_class(&db, "region__node", &["region".into(), "node".into()], "t").unwrap();
+    let (ok, _, err) = set_role(&db, &["pair", "membership"]);
+    assert!(!ok);
+    assert!(err.contains("dimension 1 (node) has role plain"), "{err}");
+    let (ok, out, err) = set_role(&db, &["region__node", "membership_param"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("has role membership_param"), "{out}");
+    let (ok, _, err) = set_role(&db, &["region", "plain", "--allow-role-mismatch"]);
+    assert!(!ok);
+    assert!(
+        err.contains("is dimension 1 of membership class(es) \"region__node\""),
+        "{err}"
+    );
+    let (ok, _, err) = set_role(&db, &["region__node", "plain"]);
+    assert!(ok, "{err}");
 
     // Leaving group needs no flag (a group's members are N-D entities).
     let (ok, out, err) = set_role(&db, &["region", "plain"]);

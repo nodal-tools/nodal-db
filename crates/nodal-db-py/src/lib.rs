@@ -627,7 +627,8 @@ impl Database {
     ///   `rename_parameter` (`class`, `current`, `new_name`, `description`?,
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
     ///   `allow_role_mismatch`?). `create_class` takes `role`? (`"plain"`,
-    ///   `"group"`, `"requires"`, `"excludes"`). A rename keeps the id;
+    ///   `"group"`, `"requires"`, `"excludes"`, `"membership"`,
+    ///   `"membership_param"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
     ///   description (effect `"updated"`), and `description: ""` clears it.
     ///   Within one call a rename may not take a name an earlier rename
@@ -1199,10 +1200,15 @@ impl Database {
     /// `"excludes"` (a 2-D link class: a link (a, b) reads "a requires b",
     /// an explicit deactivation of b making a inactive, or "a excludes b",
     /// reported by `audit_excludes_violation` when both are active; a link
-    /// applies per its own activation rows only) or `"plain"`. Moving a
+    /// applies per its own activation rows only), `"membership"` or
+    /// `"membership_param"` (2 or more dimensions with a group class at
+    /// dimension 1: an entity (g, m, …) says (m, …) is a member of g;
+    /// `"membership"` has no parameter definitions; read `group_member`)
+    /// or `"plain"`. Moving a
     /// class with entities away from its link role is refused unless
     /// `allow_role_mismatch=True` (the entities then stay and no longer
-    /// count as links). The role is the
+    /// count as links); a group class leaves `"group"` only when no
+    /// membership class has it at dimension 1 (no override). The role is the
     /// `role` column of `entity_class_current`. Idempotent.
     #[pyo3(signature = (class_name, role, *, user, allow_role_mismatch = false))]
     fn set_class_role(

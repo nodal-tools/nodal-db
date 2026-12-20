@@ -315,9 +315,15 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ClassCommand {
-    /// Set a class's role: plain, group, requires or excludes.
+    /// Set a class's role: plain, group, requires, excludes, membership or
+    /// membership_param.
     ///
-    /// group: a 0-D class whose entities are groups. requires, excludes: a
+    /// group: a 0-D class whose entities are groups. membership,
+    /// membership_param: a class of 2 or more dimensions whose dimension 1
+    /// is a group class; an entity (g, m, ...) says (m, ...) is a member of
+    /// g (read group_member); membership has no parameter definitions. A
+    /// group class leaves group only when no membership class has it at
+    /// dimension 1. requires, excludes: a
     /// 2-D link class; a link (a, b) reads "a requires b" (b deactivated
     /// makes a inactive) or "a excludes b" (they should not both be active;
     /// reported by audit_excludes_violation). A link applies per its own
@@ -330,7 +336,8 @@ enum ClassCommand {
         db: PathBuf,
         /// The class (name; case-insensitive).
         class: String,
-        /// The role: plain, group, requires or excludes.
+        /// The role: plain, group, requires, excludes, membership or
+        /// membership_param.
         role: String,
         /// Allow moving a class with entities away from requires or
         /// excludes.
@@ -974,7 +981,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
         } => {
             let role = nodal_db_core::types::ClassRole::parse(&role).ok_or_else(|| {
-                anyhow::anyhow!("role must be plain, group, requires or excludes, got {role:?}")
+                anyhow::anyhow!(
+                    "role must be plain, group, requires, excludes, membership or \
+                     membership_param, got {role:?}"
+                )
             })?;
             import::require_db(&db)?;
             let user = import::resolve_user_from(user.as_deref())?;

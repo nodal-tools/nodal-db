@@ -274,7 +274,7 @@ pub(crate) fn class_desc(conn: &Connection, cid: i64) -> Result<ClassDesc, DbErr
 /// The one applier of [`crate::types::StructuralChange::SetRelevanceRule`]
 /// (the structural item and the verb): resolve the classes, check the rule
 /// statically, write it. Returns the ruled class's id, the effect and the
-/// source class ids.
+/// source class ids. The rows it closes are added to `drops`.
 pub(crate) fn apply_set_relevance_rule(
     conn: &Connection,
     c: i64,
@@ -282,6 +282,7 @@ pub(crate) fn apply_set_relevance_rule(
     positions: &[u32],
     within: &[RelevanceSource],
     folds: &mut NameFolds,
+    drops: &mut RuleDrops,
 ) -> Result<(i64, StructuralEffect, Vec<i64>), DbError> {
     let resolve = |name: &str, folds: &mut NameFolds| -> Result<i64, DbError> {
         Ok(find_entity_class(conn, name)?
@@ -304,20 +305,30 @@ pub(crate) fn apply_set_relevance_rule(
         .collect();
     let canon = static_check(&k, positions, &pairs).map_err(DbError::Api)?;
     let sources: Vec<(i64, Vec<u32>)> = tids.iter().copied().zip(canon.sources).collect();
-    let effect = write_rule(conn, c, kid, &canon.positions, &sources)?;
+    let effect = write_rule(conn, c, kid, &canon.positions, &sources, drops)?;
     Ok((kid, effect, tids))
 }
+
+/// The rule rows a `SetRelevanceRule` of the save closed, as stored:
+/// (ruled class, positions, source class, source positions). The data
+/// check reads the rules as they stand at the end of the save: such a row
+/// is a rule change, never "support closed with its class", even when a
+/// later class delete or purge of the save also closes its source class
+/// (final review finding 1).
+pub(crate) type RuleDrops = HashSet<(i64, String, i64, String)>;
 
 /// Make the current rows of the rule (`kid`, `positions`) exactly
 /// `sources` (canonical, already checked): close the dropped rows (a row
 /// this commit inserted is deleted: the same-commit guard) and insert the
-/// new ones, a re-added key at its next version.
+/// new ones, a re-added key at its next version. The closed rows are added
+/// to `drops`.
 pub(crate) fn write_rule(
     conn: &Connection,
     c: i64,
     kid: i64,
     positions: &[u32],
     sources: &[(i64, Vec<u32>)],
+    drops: &mut RuleDrops,
 ) -> Result<StructuralEffect, DbError> {
     let p = positions_text(positions);
     let mut stmt = conn.prepare(
@@ -348,6 +359,7 @@ pub(crate) fn write_rule(
             conn.execute(sql, params![kid, p, t, q])?;
         } else {
             conn.execute(sql, params![kid, p, t, q, c])?;
+            drops.insert((kid, p.clone(), *t, q.clone()));
         }
     }
     // Insert in a stable order (the caller's), skipping kept rows.
@@ -432,9 +444,10 @@ struct RuleRows {
 }
 
 /// The data check of commit `c`: refuse the save when it leaves an entity
-/// without relevance support ([`DbError::RelevanceViolation`]).
-pub(crate) fn check(conn: &Connection, c: i64) -> Result<(), DbError> {
-    let v = unsupported(conn, c)?;
+/// without relevance support ([`DbError::RelevanceViolation`]). `drops`:
+/// the rule rows the save's `SetRelevanceRule`s closed.
+pub(crate) fn check(conn: &Connection, c: i64, drops: &RuleDrops) -> Result<(), DbError> {
+    let v = unsupported(conn, c, drops)?;
     if v.is_empty() {
         Ok(())
     } else {
@@ -456,11 +469,12 @@ pub(crate) fn widen(
     c: i64,
     report: &mut crate::types::WriteReport,
     guard: &crate::object_delete::DependentGuard<'_>,
+    drops: &RuleDrops,
 ) -> Result<(), DbError> {
     loop {
         // One entity can break several rules: closed once.
         let mut seen = HashSet::new();
-        let closable: Vec<Unsupported> = unsupported(conn, c)?
+        let closable: Vec<Unsupported> = unsupported(conn, c, drops)?
             .into_iter()
             .filter(|u| {
                 matches!(u.v.cause, ViolationCause::SupportClosed { .. })
@@ -504,8 +518,14 @@ pub(crate) fn widen(
 /// is responsible for: every entity of a rule changed at `c`, the entities
 /// of a ruled class created at `c`, and the entities whose support closed
 /// at `c` (an earlier violation, e.g. written by raw SQL, is not this
-/// commit's: `audit_relevance_violation` lists those).
-pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>, DbError> {
+/// commit's: `audit_relevance_violation` lists those). The rules are read as
+/// they stand at the end of the save: a row in `drops` (closed by a
+/// `SetRelevanceRule` of the save) is a rule change, never closed support.
+pub(crate) fn unsupported(
+    conn: &Connection,
+    c: i64,
+    drops: &RuleDrops,
+) -> Result<Vec<Unsupported>, DbError> {
     // 1. The rules: current rows and rows closed at this commit. On a file
     //    without rules this is the only statement.
     //    Per row: current, inserted at c, its source class current, its
@@ -545,9 +565,11 @@ pub(crate) fn unsupported(conn: &Connection, c: i64) -> Result<Vec<Unsupported>,
         r.positions = parse_positions(&p);
         if current {
             r.changed |= inserted;
-        } else if target_live {
-            // Dropped from the rule at c: a rule change, neither support
-            // nor closed support (review finding 5).
+        } else if target_live || drops.contains(&(k, p.clone(), t, q.clone())) {
+            // Dropped from the rule at c (by a `SetRelevanceRule`, whether
+            // or not a delete of the save then closed its class too): a
+            // rule change, neither support nor closed support (review
+            // finding 5, final review finding 1).
             r.changed = true;
             continue;
         }

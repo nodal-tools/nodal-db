@@ -638,7 +638,7 @@ pub fn ensure_entity(
         )
         .and_then(|(id, _)| {
             // The relevance rules hold at the end of the commit (§5.4).
-            crate::relevance::check(conn, c)?;
+            crate::relevance::check(conn, c, &Default::default())?;
             Ok(id)
         })
     })

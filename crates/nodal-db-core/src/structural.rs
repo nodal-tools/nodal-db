@@ -297,7 +297,13 @@ fn apply_one(
             within,
         } => {
             let (id, e, targets) = crate::relevance::apply_set_relevance_rule(
-                conn, c, class, positions, within, folds,
+                conn,
+                c,
+                class,
+                positions,
+                within,
+                folds,
+                &mut touches.rule_drops,
             )?;
             // The rule's rows reference the ruled class and its sources: a
             // purge spares them, and an object delete of this call may not
@@ -352,6 +358,10 @@ pub(crate) struct CallTouches {
     /// pointing at a closed object). The outcomes cannot say this: an
     /// activation outcome carries only the entity.
     pub(crate) row_refs: HashSet<(ObjectKind, i64)>,
+    /// The relevance-rule rows a `SetRelevanceRule` of this call closed.
+    /// Always filled: the save's data check reads the rules as they stand
+    /// at its end ([`crate::relevance::RuleDrops`]).
+    pub(crate) rule_drops: crate::relevance::RuleDrops,
 }
 
 impl CallTouches {

@@ -1056,8 +1056,8 @@ pub fn apply(
                         execute_step(conn, c, declarative, &mut fx)?;
                         // A step that closes entities (drop_class, …) is a
                         // save like any other: the relevance rules hold at
-                        // its end.
-                        crate::relevance::check(conn, c)?;
+                        // its end (a step sets no rule: no drops).
+                        crate::relevance::check(conn, c, &Default::default())?;
                         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
                         // Same-commit progress substamp: atomic with the
                         // step — but a SKIPPED step does NOT substamp (D14
@@ -1196,13 +1196,14 @@ pub fn apply(
                     })
                     .collect(),
             ),
+            rule_drops: Default::default(),
         };
         for a in &p.actions {
             execute_action(conn, c, a, &mut ctx)?;
         }
         // The relevance rules hold at the end of the apply (seeds, rule
         // changes; specs/membership_roles §5.4).
-        crate::relevance::check(conn, c)?;
+        crate::relevance::check(conn, c, &ctx.rule_drops)?;
         // Every template-apply commit is template-owned (purge plan §3.8,
         // V-S1): what it closes is never "removed locally".
         property::set_core(conn, c, "template_applied_commit", &c.to_string())?;
@@ -2928,6 +2929,8 @@ struct ExecCtx<'a> {
     /// The element tuples of the N-D seed classes, for the backstop of the
     /// element-tuple rule (scoped to the plan's seed creates).
     tuples: TupleIndex<'a>,
+    /// The relevance-rule rows the apply's rule actions closed.
+    rule_drops: crate::relevance::RuleDrops,
 }
 
 /// Name→id cache for one transaction (review item 21). Safe: the transaction
@@ -4090,6 +4093,7 @@ fn execute_action(
                 positions,
                 &within,
                 &mut crate::text::NameFolds::default(),
+                &mut ctx.rule_drops,
             )?;
         }
         Action::SetAuditRules { doc } => match doc {

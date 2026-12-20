@@ -601,3 +601,139 @@ fn widening_401_dependents_is_fast() {
     assert_eq!(r.deleted_dependents.len(), 401);
     eprintln!("widening 401 dependents: {el:?}");
 }
+
+/// The class delete of the final-review cases: `ARC`, cascading.
+fn del_arc_class() -> Vec<(ObjectDeleteKey, ObjectDeleteOpts)> {
+    vec![(
+        ObjectDeleteKey {
+            kind: ObjectKind::Class,
+            class: None,
+            target: ObjectRef::Name(ARC.into()),
+        },
+        ObjectDeleteOpts { cascade: true },
+    )]
+}
+
+/// One save: the rule of `K` set to `within`, and the class `ARC` deleted.
+fn rule_and_class_delete(
+    db: &Path,
+    within: &[(&str, &[u32])],
+    opts: WriteOptions,
+) -> Result<WriteReport, DbError> {
+    commit(
+        db,
+        ChangeSet {
+            structural: vec![rule(K, &[1, 2], within)],
+            object_deletes: del_arc_class(),
+            ..ChangeSet::default()
+        },
+        U,
+        "d",
+        opts,
+    )
+}
+
+/// The review fixture with a second source: `K` within ARC | outputNode,
+/// and a `K` entity u9__n1 over the current outputNode u9__n1.
+fn two_source_fixture(dir: &Path) -> PathBuf {
+    let db = review_fixture(dir);
+    save(
+        &db,
+        vec![
+            link("unit__outputNode", &["u9", "n1"]),
+            rule(K, &[1, 2], &[(ARC, &[1, 2]), ("unit__outputNode", &[1, 2])]),
+            link(K, &["u9", "n1"]),
+        ],
+    );
+    db
+}
+
+/// Final review finding 1 (one source): a rule dropped in the save that
+/// deletes its only source class enforces nothing, with or without
+/// delete_dependents (the rules as they stand at the end of the save).
+#[test]
+fn a_rule_dropped_with_its_only_source_class_enforces_nothing() {
+    for opts in [WriteOptions::default(), dd()] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = review_fixture(dir.path());
+        let r = rule_and_class_delete(&db, &[], opts).unwrap();
+        assert!(r.deleted_dependents.is_empty(), "{r:?}");
+        assert_eq!(current(&db, K), vec!["u1__n1"]);
+        assert!(current(&db, ARC).is_empty());
+        assert_eq!(q_i64(&db, "SELECT count(*) FROM relevance_rule_current"), 0);
+    }
+}
+
+/// Final review finding 1 (two sources): dropping the rule and deleting one
+/// source class passes; restating it on the other source keeps the
+/// dependent that source supports and refuses only the one it does not (a
+/// rule change, which delete_dependents does not excuse).
+#[test]
+fn a_rule_changed_with_a_source_class_is_judged_as_it_ends() {
+    for opts in [WriteOptions::default(), dd()] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = two_source_fixture(dir.path());
+        let r = rule_and_class_delete(&db, &[], opts).unwrap();
+        assert!(r.deleted_dependents.is_empty(), "{r:?}");
+        assert_eq!(current(&db, K), vec!["u1__n1", "u9__n1"]);
+        assert_eq!(q_i64(&db, "SELECT count(*) FROM relevance_rule_current"), 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = two_source_fixture(dir.path());
+        let err = rule_and_class_delete(&db, &[("unit__outputNode", &[1, 2])], opts).unwrap_err();
+        let DbError::RelevanceViolation { violations, .. } = &err else {
+            panic!("{err}")
+        };
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].entity, "u1__n1");
+        assert_eq!(violations[0].cause, ViolationCause::RuleChanged);
+        // Without u1__n1, the same save passes: u9__n1 keeps its support.
+        delete_objects(
+            &db,
+            vec![del_entity(K, "u1__n1")],
+            U,
+            "d",
+            WriteOptions::default(),
+        )
+        .unwrap();
+        let r = rule_and_class_delete(&db, &[("unit__outputNode", &[1, 2])], opts).unwrap();
+        assert!(r.deleted_dependents.is_empty(), "{r:?}");
+        assert_eq!(current(&db, K), vec!["u9__n1"]);
+        assert_eq!(q_i64(&db, "SELECT count(*) FROM relevance_rule_current"), 1);
+    }
+}
+
+/// Final review finding 1, the purge `classes` variant.
+#[test]
+fn a_rule_dropped_with_a_purged_source_class_enforces_nothing() {
+    for opts in [WriteOptions::default(), dd()] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = two_source_fixture(dir.path());
+        let mut req = PurgeRequest::new(PurgeScope::Classes {
+            except: vec![
+                "unit".into(),
+                "node".into(),
+                "unit__outputNode".into(),
+                K.into(),
+                "wrap".into(),
+            ],
+        });
+        req.allow_outside_scope = true;
+        let r = commit(
+            &db,
+            ChangeSet {
+                structural: vec![rule(K, &[1, 2], &[])],
+                purges: vec![req],
+                ..ChangeSet::default()
+            },
+            U,
+            "p",
+            opts,
+        )
+        .unwrap();
+        assert!(r.deleted_dependents.is_empty(), "{r:?}");
+        assert!(current(&db, ARC).is_empty());
+        assert_eq!(current(&db, K), vec!["u1__n1", "u9__n1"]);
+        assert_eq!(q_i64(&db, "SELECT count(*) FROM relevance_rule_current"), 0);
+    }
+}

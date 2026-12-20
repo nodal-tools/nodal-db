@@ -924,9 +924,10 @@ pub fn commit(
                         cascade: prepared_object_deletes.iter().all(|p| p.opts.cascade),
                         outside_scope: purges.iter().all(|r| r.allow_outside_scope),
                     },
+                    &touches.rule_drops,
                 )?;
             }
-            crate::relevance::check(conn, commit_id)?;
+            crate::relevance::check(conn, commit_id, &touches.rule_drops)?;
         }
         // Metadata runs last (metadata_write plan §5): pool, statements and
         // value links, object links, pool deletes. Its resolutions are

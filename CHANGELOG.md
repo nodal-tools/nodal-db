@@ -12,16 +12,23 @@ development build of 0.2.0 (schema 9), cannot be written, compacted or
 extracted by this release: re-create them (`nodal-db init`, then import
 the data again). There is no migration before 1.0.0. Read-surface
 contract 3.11 (`contract_major` 3, `revision` 11): the `entity_class`
-mirrors gain a column, and the `membership` mirrors go with their table,
-which goes with the schema version; `realizes_edge` is replaced by
-`requires_edge`, the membership views are removed and `scenario_contents`
-and `scenario_diff` change their columns (breaking, hence contract 3).
+mirrors gain a column (`role`), the new `relevance_rule` table has
+mirrors, and the `membership` mirrors go with their table (these go with
+the schema version); `realizes_edge` is replaced by `requires_edge`, the
+membership views are removed, and `scenario_contents` and
+`scenario_diff` change their columns (breaking, hence contract 3).
+Summary for 0.1.0 users: group membership is now stored as N-D entities
+of classes with the new `membership` roles, a group's deactivation no
+longer switches its members off, refinement links became `requires`
+links with the reverse orientation, and classes can declare relevance
+rules that every save must satisfy.
 
 ### Added
 
 - **Class roles.** `entity_class` has a `role` column: `plain` (the
   default), `group` (a 0-D class whose entities are groups), `requires`
-  or `excludes` (2-D link classes, below). It is
+  or `excludes` (2-D link classes, below), `membership` or
+  `membership_param` (the classes of a group's members, below). It is
   versioned with the class row, follows renames and is checked against the
   class's shape on every path that sets it. Set it with
   `CreateClass { role }` / `SetClassRole` structural changes (Python ops
@@ -29,7 +36,9 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   `verbs::set_class_role` / Python `db.set_class_role(class_name, role)`;
   with the CLI `nodal-db class set-role DB CLASS ROLE`; and in templates
   with a class's `role:` (templates own the roles of the classes they
-  declare; export writes them).
+  declare; export writes them). The one override,
+  `allow_role_mismatch` (CLI `--allow-role-mismatch`), lets a link class
+  with links leave its role.
 - **Links: `requires` and `excludes` (replacing `refinement`).** A link is
   an entity (a, b) of a 2-D class with role `requires` ("a requires b": in
   a scenario where the link applies, an explicit deactivation of b, own
@@ -139,8 +148,9 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
 ### Changed
 
 - **Group membership is stored as N-D entities, not as membership rows.**
-  A group's members are the entities of an N-D class whose dimension 1
-  is the group class (e.g. `region__node` over `[region, node]`): add a
+  A group's members are the entities of a membership class, an N-D class
+  of role `membership` or `membership_param` whose dimension 1 is the
+  group class (e.g. `region__node` over `[region, node]`): add a
   member with `CreateEntity`, exclude it in an alternative with its own
   activation row, remove it with an object delete. Such a link follows
   the element rule like any N-D entity: it is inactive where its group or
@@ -156,13 +166,14 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   returns `(entity_class, entity, active_a, active_b)`, one row per
   entity whose activation differs; membership changes show as activation
   changes of membership links.
-- **Leaving the `group` role needs no flag.** `allow_role_mismatch` now
-  covers only moving a class with links away from `requires` or
-  `excludes`.
-- **Rust API (breaking for struct literals):** `StructuralChange::CreateClass`
-  gains `role: Option<ClassRole>`, and the template IR's `Class` gains
-  `role: ClassRole` (all serde-defaulted, so JSON/YAML inputs are
-  unaffected). New `StructuralChange::SetClassRole` and `types::ClassRole`.
+- **Rust API (breaking for struct literals and exhaustive matches):**
+  `StructuralChange::CreateClass` gains `role: Option<ClassRole>`, and
+  the template IR's `Class` gains `role: ClassRole` and `relevance`
+  (all serde-defaulted, so JSON/YAML inputs are unaffected). New
+  `StructuralChange::SetClassRole`, `StructuralChange::SetRelevanceRule`,
+  `StructuralKind::RelevanceRule`, `DbError::RelevanceViolation`,
+  `types::ClassRole`, `types::RelevanceSource`,
+  `types::RelevanceViolation` and `types::ViolationCause`.
 - `CreateClass` on an existing class now refuses a stated `role` that
   differs from the class's role (before, a re-stated class was a NoOp);
   without `role` it stays a NoOp.
@@ -178,11 +189,11 @@ and `scenario_diff` change their columns (breaking, hence contract 3).
   class instead), and the read-surface objects `membership_current`,
   `membership_asof`, `membership_resolved`, `membership_flat`,
   `membership_base_flat` and `audit_membership_cycle` (the names stay
-  reserved; a file made before this change is of schema 9 and is refused
-  as of another schema version: re-create it). A purge of `entities` now reaches the
-  membership links of a purged entity as N-D entities of another class
-  (the reach-outside-scope refusal), where it used to close membership
-  rows silently.
+  reserved; a file made before this change is of schema 8 or 9 and is
+  refused as of another schema version: re-create it). A purge of
+  `entities` now reaches the membership links of a purged entity as N-D
+  entities of another class (the reach-outside-scope refusal), where it
+  used to close membership rows silently.
 - The `refinement_classes` core database property and the 0.1.0
   refinement links: `realizes_edge (coarse_id, fine_id)` and
   `audit_realizes_cycle` are replaced by the `requires` role with the

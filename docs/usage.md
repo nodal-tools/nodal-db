@@ -2130,6 +2130,11 @@ difference; the values it reads are the same.
 `group`, and a new class `X__X` (dimensions `[X, X]`, role `membership`,
 description "Spine entity_group of X") gets one entity (group, member)
 per row, under the derived name (`g__m`), in the structural commit. Spine
+names may contain `__`, so two links can derive one name: (a, b__c) and
+(a__b, c) both derive `a__b__c`. Links are named in (group, member)
+order; a link whose derived name another link takes gets the first free
+`<derived>_2`, `_3`, …, and the report lists it under "renamed links"
+(the link is imported, not residue). Spine
 has no group flag, so every entity of X counts as a group. The links have
 no activation rows: a link is on by its class default and off when its
 group or member is off, which is what a Spine reader sees once the

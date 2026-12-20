@@ -143,7 +143,9 @@ rules that every save must satisfy.
   a 0-D class X become membership links: X gets the role `group` and a new
   class `X__X` (`[X, X]`, role `membership`) one entity (group, member)
   per row, with no activation rows; the report counts them as
-  `membership_links`. Rows of an N-D class, or of a class whose `X__X`
+  `membership_links`. A link whose derived name `g__m` another link takes
+  (Spine names may contain `__`) gets `g__m_2`, `_3`, …, listed in the
+  report's `renamed_links`. Rows of an N-D class, or of a class whose `X__X`
   name the source already uses, stay in the residue (before, every
   `entity_group` row was residue).
 

@@ -519,6 +519,10 @@ class ImportReport:
     #: source names with leading or trailing whitespace, one
     #: :class:`TrimmedName` per name: the import used the trimmed name.
     trimmed_names: list = field(default_factory=list)
+    #: entity_group links not under their derived name ``group__member``
+    #: (another link takes it: Spine names may contain ``__``), one line per
+    #: link with the explicit name it was given. The data is kept.
+    renamed_links: list = field(default_factory=list)
 
     def summary(self) -> str:
         lines = [
@@ -530,6 +534,8 @@ class ImportReport:
             f"duplicate keys: {len(self.duplicate_keys)} (last entry kept)",
             f"trimmed names: {len(self.trimmed_names)} (imported without "
             "leading/trailing whitespace)",
+            f"renamed links: {len(self.renamed_links)} (entity_group links "
+            "whose derived name another link takes)",
         ]
         # Names and map keys the core stored in Unicode NFC (one warning
         # per write and kind; the core's `text_normalized`).
@@ -557,6 +563,8 @@ class ImportReport:
                 f"  case-folded {g['object_type']}: {len(g['names'])}, e.g. "
                 f"{first['written']!r} is stored as {first['stored']!r} "
                 f"(in {len(g['places'])} place(s): {places})")
+        for r in self.renamed_links[:50]:
+            lines.append(f"  renamed link: {r}")
         for t in self.trimmed_names[:50]:
             lines.append(f"  trimmed name: {t.describe()}")
         for w in normalized[:50]:
@@ -963,14 +971,17 @@ class SpineImporter:
             rep.counts["entities"] = len(entities)
 
             # -- entity groups: one X__X membership link per row, under the
-            # derived name. No activation rows: the link is on by its class
+            # derived name (an explicit one where derived names collide:
+            # `_link_names`). No activation rows: the link is on by its class
             # default and off with its group or member (the element rule) —
             # what a Spine reader sees once the scenario filter drops an
             # inactive entity.
+            link_names = self._link_names(group_rows, db, rep)
             link_changes = [
                 {
                     "op": "create_entity",
                     "class": f"{cls}__{cls}",
+                    "name": link_names[(cls, g["group_name"], g["member_name"])],
                     "elements": [g["group_name"], g["member_name"]],
                 }
                 for cls in sorted(group_rows)
@@ -1353,6 +1364,75 @@ class SpineImporter:
                     f"{link_cls} is taken")
             else:
                 out[cls] = sorted(rows, key=lambda g: (g["group_name"], g["member_name"]))
+        return out
+
+    @staticmethod
+    def _link_names(group_rows, db, rep) -> dict:
+        """The name of each entity_group link, by ``(class, group, member)``:
+        ``None`` (the core derives ``group__member``), or an explicit name
+        where the derived one is taken. Spine 0-D names may contain ``__``,
+        so (a ∋ b__c) and (a__b ∋ c) both derive ``a__b__c``. A link already
+        in the target keeps its name; derived names are then given in
+        (group, member) order, each free one first, so no link takes another
+        link's natural name; a colliding link gets the first free
+        ``<derived>_2``, ``_3``, … (the editor's convention, SPEC §13).
+        Every link not under its derived name is listed in
+        ``rep.renamed_links`` (a warning: the data is kept)."""
+        out: dict = {}
+        if not group_rows:
+            return out
+        link_classes = {f"{cls}__{cls}": cls for cls in group_rows}
+        taken: dict[str, dict] = {cls: {} for cls in group_rows}
+        have: dict[str, dict] = {cls: {} for cls in group_rows}
+        why: dict = {}
+        # The target's current X__X entities (empty on a new file; the
+        # write stream replayed on an existing one keeps its names).
+        in_list = ", ".join("'" + c.replace("'", "''") + "'" for c in sorted(link_classes))
+        for r in db.query(
+            "SELECT c.name AS class, e.name AS name, g.name AS grp, gm.member_names "
+            "FROM entity_current e "
+            "JOIN entity_class_current c ON c.id = e.entity_class_id "
+            "LEFT JOIN group_member gm ON gm.link_id = e.id "
+            "LEFT JOIN entity_current g ON g.id = gm.group_entity_id "
+            f"WHERE c.name IN ({in_list})"
+        ).read_all().to_pylist():
+            cls = link_classes.get(r["class"])
+            if cls is None:
+                continue
+            taken[cls][_name_key(r["name"])] = f"the existing link {r['name']}"
+            if r["grp"] is not None and len(r["member_names"] or ()) == 1:
+                have[cls][(_name_key(r["grp"]), _name_key(r["member_names"][0]))] = r["name"]
+        for cls in sorted(group_rows):
+            rows = group_rows[cls]
+            pending = []
+            for g in rows:
+                grp, mem = g["group_name"], g["member_name"]
+                derived = f"{grp}__{mem}"
+                name = have[cls].get((_name_key(grp), _name_key(mem)))
+                if name is not None:
+                    out[(cls, grp, mem)] = None if name == derived else name
+                    continue
+                key = _name_key(derived)
+                if key in taken[cls]:
+                    pending.append((grp, mem, derived, taken[cls][key]))
+                    continue
+                taken[cls][key] = f"the link {grp} -> {mem}"
+                out[(cls, grp, mem)] = None
+            for grp, mem, derived, by in pending:
+                n = 2
+                while _name_key(f"{derived}_{n}") in taken[cls]:
+                    n += 1
+                name = f"{derived}_{n}"
+                taken[cls][_name_key(name)] = f"the link {grp} -> {mem}"
+                out[(cls, grp, mem)] = name
+                why[(cls, grp, mem)] = f"its derived name {derived} is taken by {by}"
+        for cls in sorted(group_rows):
+            for g in group_rows[cls]:
+                k = (cls, g["group_name"], g["member_name"])
+                if out[k] is not None:
+                    rep.renamed_links.append(
+                        f"{cls}__{cls}: link {k[1]} -> {k[2]} named {out[k]}: "
+                        + why.get(k, "the name it has in the target"))
         return out
 
     def _bootstrap_template(self, name, version, classes, defs, value_lists,

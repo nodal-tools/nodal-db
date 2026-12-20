@@ -572,6 +572,51 @@ def test_entity_group_with_a_taken_class_name_is_residue(tmp_path):
     assert got == {"widget": "plain", "widget__widget": "plain"}, got
 
 
+def test_entity_group_links_with_one_derived_name_are_disambiguated(tmp_path, monkeypatch):
+    """Spine 0-D names may contain ``__``: the links (a ∋ b__c) and
+    (a__b ∋ c) both derive ``a__b__c``. The later one (in (group, member)
+    order) gets the explicit name ``a__b__c_2`` (an earlier link's natural
+    name is never taken), reported in ``renamed_links``; the data is kept,
+    nothing is residue, and a re-run of the write stream keeps the names."""
+    import nodal_db
+    from spinedb_api import DatabaseMapping
+
+    spine = make_basic_spine(tmp_path)
+    with DatabaseMapping(_url(spine), upgrade=False) as db:
+        for n in ("a", "a__b", "b__c", "c", "c_2"):
+            db.add_update_item("entity", entity_class_name="widget", entity_byname=(n,))
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a__b", member_name="c")
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a", member_name="b__c")
+        # Its natural name a__b__c_2 is reserved before the suffixing.
+        db.add_update_item("entity_group", entity_class_name="widget",
+                           group_name="a__b", member_name="c_2")
+        db.commit_session("colliding group links")
+
+    rep, out = run_import(tmp_path, spine)
+    assert not [r for r in rep.residue if "entity_group" in r], rep.residue
+    assert rep.counts["membership_links"] == 3
+    assert len(rep.renamed_links) == 1, rep.renamed_links
+    assert "a__b__c_3" in rep.renamed_links[0], rep.renamed_links
+    assert "renamed links: 1" in rep.summary()
+    q = ("SELECT e.name, g.name AS grp, gm.member_names FROM group_member gm "
+         "JOIN entity_current e ON e.id = gm.link_id "
+         "JOIN entity_current g ON g.id = gm.group_entity_id ORDER BY e.name")
+    want = [
+        {"name": "a__b__c", "grp": "a", "member_names": ["b__c"]},
+        {"name": "a__b__c_2", "grp": "a__b", "member_names": ["c_2"]},
+        {"name": "a__b__c_3", "grp": "a__b", "member_names": ["c"]},
+    ]
+    assert _rows(_nodal(out), q) == want
+    # The write stream re-run on the built file: same names, no commit.
+    monkeypatch.setattr(nodal_db, "init", nodal_db.open)
+    imp = SpineImporter(str(spine), str(out), SyntheticProfile(), user="t", version="7")
+    rep2 = imp._import_into(str(out))
+    assert all(cid == 0 for kind, cid in rep2.commits if kind != "vocabulary"), rep2.commits
+    assert _rows(_nodal(out), q) == want
+
+
 def test_import_stream_with_descriptions_is_idempotent(tmp_path, monkeypatch):
     """A write-stream test: the importer only ever writes NEW files, so this
     replays its write stream (``_import_into``) on the database it built. It

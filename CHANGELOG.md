@@ -172,7 +172,22 @@ rules that every save must satisfy.
   Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
   `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
   and `audit_health` cover both tables; compaction and the history-free
-  extract carry them. The write APIs follow in later changes.
+  extract carry them. The colour and direction write APIs follow in later
+  changes.
+- **Write entity locations and graph positions.** New structural changes
+  `SetEntityLocation { class, entity, lat, lon, alt, shape }` (each field
+  a new `Patch<T>`: `Keep`, `Clear` or `Set`; `lat` and `lon` together,
+  `alt` only with them, `lat` in [-90, 90], `lon` in [-180, 180], `shape`
+  stored byte for byte) and `SetEntityLayout { class, entity, position }`
+  (`Some((x, y))` or `None` to clear), outcome kinds `Location` and
+  `Layout` (the entity id; `created`, `updated`, `cleared`, `no_op`).
+  Strict names; numbers must be finite and -0.0 is stored as 0.0. Python
+  ops `set_entity_location` (a key left out keeps the field, `None` clears
+  it) and `set_entity_layout`, and own-commit verbs `set_entity_location`
+  / `set_entity_layout` (Rust `verbs::`, Python methods). A set and an
+  object delete that reaches the entity in one save are refused. A run of
+  `SetEntityLayout` items (a moved selection) is applied as one batch:
+  1000 moves on a file of 10^4 entities commit in well under a second.
 - **`entity_details`, a stable view:** one row per current entity with
   `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
   graph_y)`, its location and graph position joined (NULL where

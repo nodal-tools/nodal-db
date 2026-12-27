@@ -1071,6 +1071,49 @@ while the ruled class has entities it supported, and with
 changed in the same save is judged as it stands at the save's end, so
 dropping the rule and deleting its source class in one save passes.
 
+### Locations and graph positions
+
+An entity (0-D or N-D) can have a geographic **location**, `lat`, `lon`,
+`alt` and `shape` (decimal degrees WGS 84, metres, and a geometry
+document such as GeoJSON), and a **graph position**, `graph_x` and
+`graph_y` in abstract layout units (x right, y down), shared by every
+alternative. Read both from the `entity_details` view.
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "set_entity_location", "class": "node", "entity": "north",
+         "lat": 60.17, "lon": 24.94},
+        {"op": "set_entity_layout", "class": "node", "entity": "north",
+         "position": (120.0, 80.0)},
+    ], user="alice")
+    db.set_entity_location("node", "north", alt=None, user="alice")
+    db.set_entity_layout("node", "north", None, user="alice")  # clear
+    ```
+
+=== "Rust"
+
+    `StructuralChange::SetEntityLocation { class, entity, lat, lon, alt,
+    shape }`, each field a `Patch` (`Keep`, `Clear` or `Set(v)`), and
+    `StructuralChange::SetEntityLayout { class, entity, position }`
+    (`Some((x, y))` or `None`), or the own-commit verbs
+    `verbs::set_entity_location` and `verbs::set_entity_layout`.
+
+A location is a patch: a field left out (Python) or `Keep` (Rust) stays as
+stored, `None` / `Clear` empties it. The result must have `lat` and `lon`
+together and `alt` only with them; numbers must be finite, `lat` in
+[-90, 90], `lon` in [-180, 180]. `shape` may stand alone and is stored
+byte for byte. Clearing the last field removes the location. A graph
+position has no range limit. Both store -0.0 as 0.0, are versioned per
+entity, follow renames, and close with their entity without ever blocking
+its delete. The names must exist (nothing is created); the outcome kinds
+are `location` and `layout`, with the entity id. Setting a location or
+position and deleting its entity (directly, with its class, or through an
+element of an N-D entity) in one save is refused. A save of many
+`set_entity_layout` items, such as a moved selection, is written as one
+batch.
+
 ### Renaming objects and editing descriptions
 
 Five structural changes rename an object or revise its description:

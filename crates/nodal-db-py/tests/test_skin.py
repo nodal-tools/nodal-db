@@ -1321,6 +1321,57 @@ def test_class_direction_op_and_verb(db):
         db.commit_structural([{"op": "set_class_direction", "class": "link"}], user="t")
 
 
+def test_class_direction_reads_an_element_parameter(db):
+    """The "dimension" key: the rule reads a parameter of the class at that
+    dimension (FlexTool: connection__node__node reads connection's
+    transfer_method at 1); class_direction's 7th column carries it."""
+    db.commit_structural(
+        [
+            {"op": "create_class", "name": "connection", "dims": []},
+            {"op": "create_class", "name": "node", "dims": []},
+            {"op": "create_class", "name": "connection__node__node",
+             "dims": ["connection", "node", "node"]},
+            {"op": "create_parameter", "class": "connection", "name": "transfer_method",
+             "types": [{"kind": "string"}]},
+        ],
+        user="t",
+    )
+
+    def rule():
+        return db.query(
+            "SELECT parameter, value_kind, value_text, direction, parameter_dimension "
+            "FROM class_direction ORDER BY value_kind, value_text"
+        ).read_all().to_pylist()
+
+    flex = {"default": "both", "parameter": "transfer_method", "dimension": 1,
+            "values": [{"value": "unidirectional", "direction": "forward"}]}
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "connection__node__node",
+          "direction": flex}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "created"
+    assert rule() == [
+        {"parameter": "transfer_method", "value_kind": "default", "value_text": "",
+         "direction": "both", "parameter_dimension": 1},
+        {"parameter": "transfer_method", "value_kind": "string",
+         "value_text": "unidirectional", "direction": "forward", "parameter_dimension": 1},
+    ]
+    n = commit_count(db)
+    db.set_class_direction("connection__node__node", flex, user="t")
+    assert commit_count(db) == n
+    with pytest.raises(nodal_db.ApiError, match=r'not found in class "node" \(dimension 2\)'):
+        db.set_class_direction("connection__node__node", {**flex, "dimension": 2}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="without a parameter"):
+        db.set_class_direction("connection__node__node",
+                               {"default": "both", "dimension": 1}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="dimension must be a positive int"):
+        db.set_class_direction("connection__node__node", {**flex, "dimension": "1"}, user="t")
+    db.set_class_direction("connection__node__node", {"default": "reverse"}, user="t")
+    assert rule() == [{"parameter": None, "value_kind": "default", "value_text": "",
+                       "direction": "reverse", "parameter_dimension": None}]
+
+
 def test_template_colours_and_direction(db, tmp_path):
     """A template class's colors and direction keys reach the file through
     the skin's template apply; a changed template without the keys keeps

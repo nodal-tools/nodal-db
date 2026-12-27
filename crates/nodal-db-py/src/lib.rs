@@ -1426,12 +1426,15 @@ impl Database {
 
     /// Declare the arc direction rule of class `class_name` (two or more
     /// dimensions): `direction` is `None` (no rule: every arc is
-    /// `"none"`) or a dict `{"default": d, "parameter": p, "values":
-    /// [{"value": v, "direction": d}, ...]}` with directions `"none"`,
-    /// `"forward"`, `"reverse"` or `"both"`. Without `parameter` and
-    /// `values` the direction is fixed; with them, an entity whose value of
-    /// parameter `p` (a parameter of the class) is `v` gets that direction,
-    /// any other entity the default. Values are str (compared byte for
+    /// `"none"`) or a dict `{"default": d, "parameter": p, "dimension": k,
+    /// "values": [{"value": v, "direction": d}, ...]}` with directions
+    /// `"none"`, `"forward"`, `"reverse"` or `"both"`. Without `parameter`
+    /// and `values` the direction is fixed; with them, an entity whose value
+    /// of parameter `p` is `v` gets that direction, any other entity the
+    /// default. `p` is a parameter of the class; with `"dimension": k`
+    /// (1-based) it is a parameter of the class at dimension k, read from
+    /// the entity's element there (FlexTool: `connection__node__node` reads
+    /// `connection`'s `transfer_method` at dimension 1). Values are str (compared byte for
     /// byte), bool or int, of a kind `p` declares and in its value list.
     /// The rule replaces the class's rule as a whole; a rule of only
     /// `"none"` is no rule. Read it from `class_direction`. Idempotent (no

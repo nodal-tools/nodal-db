@@ -415,6 +415,58 @@ fn set_direction_declares_fixed_and_mapped_rules() {
     assert_eq!(read(), ["n default  none", "n int -4 both"]);
     let (ok, out, err) = set(&["flow", "--parameter", "n", "--map", "int:-4=both"]);
     assert!(ok && out.contains("direction unchanged"), "{out}{err}");
+    // --dimension: a parameter of the class at that dimension (node's
+    // `kind` at 2), carried in class_direction's parameter_dimension.
+    nodal_db_core::api::commit_structural(
+        &db,
+        vec![nodal_db_core::types::StructuralChange::CreateParameter {
+            class: "node".into(),
+            name: "kind".into(),
+            types: vec![TypeDecl {
+                kind: "string".into(),
+                dims: None,
+            }],
+            value_list: None,
+            description: None,
+        }],
+        "t",
+        "p",
+        nodal_db_core::types::WriteOptions::default(),
+    )
+    .unwrap();
+    let (ok, out, err) = set(&[
+        "flow",
+        "--default",
+        "both",
+        "--parameter",
+        "kind",
+        "--dimension",
+        "2",
+        "--map",
+        "string:hub=forward",
+    ]);
+    assert!(ok && out.contains("direction set"), "{out}{err}");
+    assert_eq!(read(), ["kind default  both", "kind string hub forward"]);
+    let conn = Connection::open(&db).unwrap();
+    let dims: Vec<i32> = conn
+        .prepare("SELECT parameter_dimension FROM class_direction")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    conn.close().unwrap();
+    assert_eq!(dims, [2, 2]);
+    let (ok, _, err) = set(&[
+        "flow",
+        "--parameter",
+        "kind",
+        "--dimension",
+        "3",
+        "--map",
+        "string:hub=forward",
+    ]);
+    assert!(!ok && err.contains("the class has 2 dimensions"), "{err}");
     // Refusals: the CLI's own parsing, then the core's.
     let (ok, _, err) = set(&["flow", "--default", "up"]);
     assert!(!ok && err.contains("--default"), "{err}");

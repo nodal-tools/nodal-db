@@ -20,13 +20,13 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
-    LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
-    ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
-    ObjectRef, PairRef, Patch, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref,
-    RelevanceSource, RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect,
-    StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr,
-    ValueLinkCounts, Warning, WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, DisplayStatus,
+    LicenseFields, LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome,
+    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview,
+    ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, Patch, PurgeOutcome, PurgePreview,
+    PurgeRequest, PurgeScope, Ref, RelevanceSource, RoleSel, Scope, SourceFields, StructuralChange,
+    StructuralEffect, StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier,
+    ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -672,6 +672,30 @@ pub(crate) fn patch_str(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<Str
     patch_of(obj, key, |v| v.extract())
 }
 
+pub(crate) fn patch_i64(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<i64>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+/// A display status tag: `"visible"`, `"hidden"` or `"greyed_out"`.
+pub(crate) fn display_status_from_str(s: &str) -> PyResult<DisplayStatus> {
+    DisplayStatus::parse(s).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "display_status must be \"visible\", \"hidden\" or \"greyed_out\", got {s:?}"
+        ))
+    })
+}
+
+/// The `display_status` key of a display change: absent or `None` keeps
+/// the stored status.
+pub(crate) fn opt_display_status(
+    obj: &Bound<'_, PyAny>,
+    key: &str,
+) -> PyResult<Option<DisplayStatus>> {
+    opt_str(obj, key)?
+        .map(|s| display_status_from_str(&s))
+        .transpose()
+}
+
 /// A graph position: `None` (clear) or two numbers `(x, y)` (any
 /// sequence).
 pub(crate) fn position_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<(f64, f64)>> {
@@ -928,6 +952,19 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             position: position_from_py(&obj.get_item("position").map_err(|_| {
                 ApiError::new_err(format!("structural {op:?} is missing key \"position\""))
             })?)?,
+        },
+        "create_display_mode" => StructuralChange::CreateDisplayMode {
+            name: req_str(obj, &op, "name")?,
+            description: opt_str(obj, "description")?,
+        },
+        "set_class_display" => StructuralChange::SetClassDisplay {
+            mode: req_str(obj, &op, "mode")?,
+            class: req_str(obj, &op, "class")?,
+            display_status: opt_display_status(obj, "display_status")?,
+            display_order: patch_i64(obj, "display_order")?,
+            font_color: patch_str(obj, "font_color")?,
+            background_color: patch_str(obj, "background_color")?,
+            outline_color: patch_str(obj, "outline_color")?,
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,

@@ -1182,6 +1182,69 @@ def test_entity_location_and_layout_ops_and_verbs(db):
         )
 
 
+def test_display_mode_and_class_display_ops_and_verbs(db):
+    """Class colours: the op dicts (a key left out keeps the field, None
+    clears it; display_status None keeps) and the own-commit verbs, read back
+    from entity_class_display('default')."""
+    db.ensure_class("node", user="t")
+
+    def display():
+        return db.query(
+            "SELECT display_status, display_order, font_color, background_color, "
+            "outline_color FROM entity_class_display('default') "
+            "WHERE entity_class = 'node'"
+        ).read_all().to_pylist()
+
+    assert display() == []
+    rep = db.commit_structural(
+        [
+            {"op": "create_display_mode", "name": "default", "description": "colours"},
+            {"op": "create_display_mode", "name": "DEFAULT"},
+            {"op": "set_class_display", "mode": "default", "class": "node",
+             "display_status": "greyed_out", "display_order": 3,
+             "font_color": "FFE0B0", "background_color": "#AbCdEf"},
+        ],
+        user="t",
+    )
+    got = [(o["kind"], o["effect"]) for o in rep["structural"]]
+    assert got == [("display_mode", "created"), ("display_mode", "no_op"),
+                   ("class_display", "created")]
+    assert display() == [{"display_status": "greyed_out", "display_order": 3,
+                          "font_color": "#ffe0b0", "background_color": "#abcdef",
+                          "outline_color": None}]
+    # Absent keys keep, None clears; display_status None keeps.
+    rep = db.commit_structural(
+        [{"op": "set_class_display", "mode": "default", "class": "node",
+          "display_status": None, "display_order": None, "outline_color": "123456"}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "updated"
+    assert display() == [{"display_status": "greyed_out", "display_order": None,
+                          "font_color": "#ffe0b0", "background_color": "#abcdef",
+                          "outline_color": "#123456"}]
+    # The verbs; equal values (another spelling) burn no commit.
+    mode_id = db.create_display_mode("result", description="r", user="t")
+    n = commit_count(db)
+    assert db.create_display_mode("Result", user="t") == mode_id
+    db.set_class_display("default", "node", font_color="#FFE0B0", user="t")
+    assert commit_count(db) == n
+    db.set_class_display("default", "node", display_status="visible",
+                         font_color=None, background_color=None,
+                         outline_color=None, user="t")
+    assert display() == [{"display_status": "visible", "display_order": None,
+                          "font_color": None, "background_color": None,
+                          "outline_color": None}]
+    # Refusals are ApiErrors; a misspelled keyword is a TypeError.
+    with pytest.raises(nodal_db.ApiError, match="outline_color"):
+        db.set_class_display("default", "node", outline_color="blue", user="t")
+    with pytest.raises(nodal_db.ApiError, match="not found"):
+        db.set_class_display("ghost", "node", font_color="000000", user="t")
+    with pytest.raises(ValueError, match="display_status"):
+        db.set_class_display("default", "node", display_status="shown", user="t")
+    with pytest.raises(TypeError, match="fill"):
+        db.set_class_display("default", "node", fill="000000", user="t")
+
+
 def test_create_entity_description_round_trip(db):
     rep = db.commit_structural(
         [

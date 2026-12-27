@@ -699,7 +699,9 @@ role), and a class it declares without `role:` is `plain`. A changed
 template's apply sets the role of every class it declares to the
 declared one, so a role you set by hand on a template class is undone
 unless the template declares it too. Classes the template does not
-declare are never touched. In a template, a membership class's
+declare are never touched (colours and direction are the exception: see
+[Colours and direction in templates](#colours-and-direction-in-templates)).
+In a template, a membership class's
 dimension 1 must be a class the template declares `role: group`. The
 apply orders its role changes (a class enters `group` before a class
 over it enters a membership role, and leaves a membership role before
@@ -1230,6 +1232,50 @@ parameter without `cascade` (with `cascade`, the class's whole rule
 closes). Setting a rule and deleting its class, or the parameter it
 names, in one save is refused; dropping the rule in the same save lets
 the parameter's delete through.
+
+#### Colours and direction in templates
+
+A template class can carry both, with two optional keys:
+
+```yaml
+classes:
+  - name: connection__node__node
+    dimensions: [connection, node, node]
+    colors: {text: "#000000", fill: FFE0B0, outline: "#804000"}
+    direction:
+      default: both
+      parameter: flow_mode
+      values:
+        - {value: one_way, direction: forward}
+        - {value: two_way, direction: both}
+    parameters:
+      - name: flow_mode
+        value_list: flow_modes
+```
+
+`colors` are the class's colours in the display mode `default` (the
+apply creates the mode when a colour needs it). The checks are those
+above: colours are `RRGGBB` or `#RRGGBB` (a template hashes the same
+whichever spelling it uses), and the direction's parameter must be one
+the template declares on the class, with values of its declared kinds
+and in its value list. The apply sets a rule after the class's
+parameters exist.
+
+**A template without a key has no opinion.** Unlike a class's role,
+description or relevance rules, colours and direction are not owned by
+the template just because it declares the class. Re-applying the same
+template changes nothing. Applying a changed template gives a declared
+class with a `colors` or `direction` key exactly the declared value (a
+colour left out of `colors` is cleared); a class without the key keeps
+the colours and direction its users set; classes the template does not
+declare are never touched. Removing is explicit: `colors: {}` clears the
+class's three colours, and `direction: {default: none}` (no parameter)
+drops its rule. A colour row's visibility and order are never the
+template's. `template export` writes both keys (a mapping whose value is
+no longer declared is left out, with a warning), and a migration step
+that drops or moves the direction parameter closes the rule. Setting
+colours or direction by hand on a file made from a template needs no
+`allow_on_template`.
 
 ### Renaming objects and editing descriptions
 

@@ -1321,6 +1321,45 @@ def test_class_direction_op_and_verb(db):
         db.commit_structural([{"op": "set_class_direction", "class": "link"}], user="t")
 
 
+def test_template_colours_and_direction(db, tmp_path):
+    """A template class's colors and direction keys reach the file through
+    the skin's template apply; a changed template without the keys keeps
+    the user's values (absent = no opinion)."""
+    text = """
+template: {name: looks, version: "1"}
+classes:
+  - name: node
+    colors: {text: "000000", fill: "#FFE0B0"}
+  - name: unit
+  - name: unit__node
+    dimensions: [unit, node]
+    direction: {default: reverse}
+"""
+    plan = db.template_plan(write_template(tmp_path, "v1.yaml", text))
+    assert "create display mode default" in plan["actions"]
+    db.template_apply(write_template(tmp_path, "v1.yaml", text), user="t")
+    colours = db.query(
+        "SELECT font_color, background_color, outline_color "
+        "FROM entity_class_display('default') WHERE entity_class = 'node'"
+    ).read_all().to_pylist()
+    assert colours == [
+        {"font_color": "#000000", "background_color": "#ffe0b0", "outline_color": None}
+    ]
+    rule = db.query(
+        "SELECT direction FROM class_direction WHERE class = 'unit__node'"
+    ).read_all().to_pylist()
+    assert rule == [{"direction": "reverse"}]
+    db.set_class_direction("unit__node", {"default": "both"}, user="t")
+    v2 = text.replace('version: "1"', 'version: "2"').replace(
+        "    direction: {default: reverse}\n", ""
+    )
+    db.template_apply(write_template(tmp_path, "v2.yaml", v2), user="t")
+    rule = db.query(
+        "SELECT direction FROM class_direction WHERE class = 'unit__node'"
+    ).read_all().to_pylist()
+    assert rule == [{"direction": "both"}]
+
+
 def test_create_entity_description_round_trip(db):
     rep = db.commit_structural(
         [

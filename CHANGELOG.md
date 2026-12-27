@@ -226,6 +226,17 @@ rules that every save must satisfy.
   `--map KIND:VALUE=DIRECTION`). Setting a rule and deleting its class,
   or the parameter it names, in one save is refused; dropping the rule
   lets a `cascade: false` delete of its parameter through.
+- **Templates carry class colours and arc direction.** Two optional keys
+  on a template class: `colors: {text, fill, outline}` (the display mode
+  `default`, created by the apply when needed) and `direction: {default,
+  parameter, values: [{value, direction}]}`, checked as the structural
+  changes are (the parameter one the template declares on the class).
+  An absent key is no opinion: a changed template sets the declared keys
+  exactly and leaves the colours and direction users set on its other
+  classes; `colors: {}` and `direction: {default: none}` remove them.
+  Templates without the keys keep their content hash; colour spellings
+  hash alike. `template export` writes both keys, and a migration step
+  that drops or moves the direction parameter closes the rule.
 - **`entity_details`, a stable view:** one row per current entity with
   `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
   graph_y)`, its location and graph position joined (NULL where

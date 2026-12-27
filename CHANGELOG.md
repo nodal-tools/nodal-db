@@ -236,7 +236,7 @@ editor's entity table and network graph), none of which blocks a delete.
     effects `created`, `updated`, `cleared`, `no_op`, and a save of only
     no-ops makes no commit; everything follows renames. Setting any of
     them and deleting the object it belongs to (or the parameter a rule
-    names) in one save is refused. Python structural ops and methods
+    reads, even with the rule re-sent unchanged) in one save is refused. Python structural ops and methods
     `set_entity_location`, `set_entity_layout`, `create_display_mode`,
     `set_class_display`, `set_class_direction` (a key left out keeps the
     field, `None` clears it; the direction as a dict `{"default",
@@ -255,10 +255,11 @@ editor's entity table and network graph), none of which blocks a delete.
     changed template sets the declared keys exactly and leaves alone the
     colours and direction users set on classes without the key;
     `colors: {}` and `direction: {default: none}` remove them, and `null`
-    is refused. Templates without the keys keep their content hash;
+    (a bare key included) is refused. Templates without the keys keep their content hash;
     colour spellings hash alike. `template export` writes both keys, and
     a migration step that drops or moves the direction parameter closes
-    every rule naming it.
+    every rule naming it; `rename_list_member` renames the member in the
+    rules that map it.
   - Presentation rows no longer block deletes: see "Changed".
 
 ### Changed

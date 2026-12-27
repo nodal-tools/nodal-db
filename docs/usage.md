@@ -1255,9 +1255,10 @@ the class without blocking its delete (deleting the element class of a
 dimension deletes the class over it, and so its rule); it does block a
 delete of its parameter without `cascade` (with `cascade`, the class's
 whole rule closes), whichever class the parameter belongs to. Setting a
-rule and deleting its class, or the parameter it names, in one save is
-refused; dropping the rule in the same save lets
-the parameter's delete through.
+rule and deleting its class, or the parameter it reads, in one save is
+refused, even when the rule is re-sent unchanged and whichever class the
+parameter belongs to; dropping the rule in the same save lets the
+parameter's delete through.
 
 #### Colours and direction in templates
 
@@ -1310,10 +1311,19 @@ declare are never touched. Removing is explicit: `colors: {}` clears the
 class's three colours, and `direction: {default: none}` (no parameter)
 drops its rule. A colour row's visibility and order are never the
 template's. `template export` writes both keys (a mapping whose value is
-no longer declared is left out, with a warning), and a migration step
-that drops or moves the direction parameter closes every rule naming
-it. `colors: null` and `direction: null` are refused (removal is only the
-explicit form above), and a `direction` needs its `default`. Setting
+no longer declared is left out, with a warning). A migration step that
+drops or moves the direction parameter (`drop_parameter`,
+`move_parameter`, the source of `merge_parameter`, or the source a
+`rename_parameter` with `on_collision: drop_source` closes) closes every
+rule naming it. A `rename_list_member` step (with its value rewrite, the
+default) also renames the member in every direction rule that maps it
+through a parameter using the list, the class's own or an element
+class's: the old mapping is closed and a new one written, so the rule
+keeps matching the rewritten values; the plan names those rules on the
+step's line. `colors: null` and `direction: null` are refused, and so is
+a bare `colors:` or `direction:` with nothing after it (YAML reads that
+as null too): removal is only the explicit form above. A `direction`
+needs its `default`. Setting
 colours or direction by hand on a file made from a template needs no
 `allow_on_template`.
 

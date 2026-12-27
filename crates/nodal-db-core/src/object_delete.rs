@@ -60,12 +60,18 @@ use crate::types::{
 ///   - **indirect** ([`LegKey::via`]): `parameter_type_dimension` keys on
 ///     `parameter_type_id`, rendered `parameter_type_id IN (SELECT id FROM
 ///     parameter_type WHERE parameter_definition_id = ?)`;
+///   - **peers** ([`LegKey::peers`]): a set of rows that goes as a whole,
+///     `entity_class_id IN (SELECT entity_class_id FROM direction_rule WHERE
+///     parameter_definition_id = ? AND valid_to_commit IS NULL)`;
 ///   - **filtered** ([`LegKey::filtered`]): a polymorphic table where only some
 ///     rows count, `object_id = ? AND object_type = 'parameter_definition'`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LegKey {
     column: &'static str,
     via: Option<(&'static str, &'static str)>,
+    /// Peers ([`LegKey::peers`]): `(table, key)`, every row whose `column`
+    /// equals that of a current row of `table` matching on `key`.
+    peers: Option<(&'static str, &'static str)>,
     filter: Option<&'static str>,
 }
 
@@ -102,6 +108,7 @@ impl LegKey {
         LegKey {
             column,
             via: None,
+            peers: None,
             filter: None,
         }
     }
@@ -109,6 +116,7 @@ impl LegKey {
         LegKey {
             column,
             via: Some((table, key)),
+            peers: None,
             filter: None,
         }
     }
@@ -116,21 +124,41 @@ impl LegKey {
         LegKey {
             column,
             via: None,
+            peers: None,
             filter: Some(filter),
+        }
+    }
+    /// The rows of `table` that share `column` with a current row whose
+    /// `key` matches: `direction_rule`'s parameter leg selects the WHOLE
+    /// rule of every class whose current rule names the parameter, rows
+    /// without the parameter id included.
+    const fn peers(column: &'static str, table: &'static str, key: &'static str) -> Self {
+        LegKey {
+            column,
+            via: None,
+            peers: Some((table, key)),
+            filter: None,
         }
     }
 
     /// The match predicate against `ids`.
     pub(crate) fn render(&self, ids: IdSet<'_>) -> String {
         let ids = ids.render();
-        let mut out = match self.via {
-            None => format!("{} {ids}", self.column),
-            Some((table, key)) => {
+        let mut out = match (self.via, self.peers) {
+            (Some((table, key)), _) => {
                 format!(
                     "{} IN (SELECT id FROM {table} WHERE {key} {ids})",
                     self.column
                 )
             }
+            (None, Some((table, key))) => {
+                format!(
+                    "{c} IN (SELECT {c} FROM {table} WHERE {key} {ids} \
+                     AND valid_to_commit IS NULL)",
+                    c = self.column
+                )
+            }
+            (None, None) => format!("{} {ids}", self.column),
         };
         if let Some(f) = self.filter {
             out.push_str(" AND ");
@@ -482,17 +510,21 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     grain: Grain::Attached,
                     blocks: true,
                 },
-                // The direction rule that maps this parameter's values: every
-                // row of a class's rule carries the parameter, so the key
-                // matches the class's WHOLE rule (its default row too), which
-                // closes with the parameter. A real reference: it blocks a
-                // cascade: false delete (owner, Q2 of
-                // specs/editor_core_requests, 2026-12-27; flip `blocks` here
-                // to change it).
+                // The direction rule that maps this parameter's values: the
+                // WHOLE rule (every current row, its default row too) of every
+                // class whose current rule names the parameter closes with
+                // it, whether or not each row carries the parameter id. A
+                // real reference: it blocks a cascade: false delete (owner,
+                // Q2 of specs/editor_core_requests, 2026-12-27; flip `blocks`
+                // here to change it).
                 DepLeg {
                     table: "direction_rule",
                     column: "parameter_definition_id",
-                    key: LegKey::col("parameter_definition_id"),
+                    key: LegKey::peers(
+                        "entity_class_id",
+                        "direction_rule",
+                        "parameter_definition_id",
+                    ),
                     array: false,
                     sample_expr:
                         "'class=' || entity_class_id || ',' || value_kind || '=' || value_text",

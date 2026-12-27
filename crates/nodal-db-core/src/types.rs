@@ -1135,6 +1135,9 @@ pub enum StructuralChange {
     SetEntityLayout {
         class: String,
         entity: String,
+        /// Required in the serialized form too: a missing key is an error,
+        /// never a silent clear (as the Python op).
+        #[serde(deserialize_with = "required_option")]
         position: Option<(f64, f64)>,
     },
     /// Idempotent create of a display mode (a named set of per-class
@@ -1210,6 +1213,17 @@ impl DisplayStatus {
             _ => None,
         }
     }
+}
+
+/// Deserialize an `Option` field that must be present (`null` = `None`):
+/// a `deserialize_with` field gets no implicit default, unlike a plain
+/// `Option`.
+fn required_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
 }
 
 /// One field of a patch: leave the stored value alone (`Keep`, the
@@ -2023,6 +2037,43 @@ mod tests {
         assert_eq!(K::Class.tag(), super::ObjectKind::Class.tag());
         assert_eq!(K::Parameter.tag(), super::ObjectKind::Parameter.tag());
         assert_eq!(json(serde_json::to_value(K::Class).unwrap()), "class");
+    }
+
+    #[test]
+    fn new_kind_tags_match_serde() {
+        use super::StructuralKind as K;
+        for k in [K::Location, K::Layout, K::DisplayMode, K::ClassDisplay] {
+            assert_eq!(serde_json::to_value(k).unwrap(), k.tag());
+        }
+    }
+
+    /// A serialized `SetEntityLayout` must carry `position`: a missing key
+    /// is an error, never a clear; `null` is the clear.
+    #[test]
+    fn set_entity_layout_position_is_required_in_serde() {
+        use super::StructuralChange as SC;
+        let missing = r#"{"SetEntityLayout": {"class": "node", "entity": "n1"}}"#;
+        let err = serde_json::from_str::<SC>(missing).unwrap_err();
+        assert!(err.to_string().contains("position"), "{err}");
+        let clear = r#"{"SetEntityLayout": {"class": "node", "entity": "n1", "position": null}}"#;
+        assert_eq!(
+            serde_json::from_str::<SC>(clear).unwrap(),
+            SC::SetEntityLayout {
+                class: "node".into(),
+                entity: "n1".into(),
+                position: None
+            }
+        );
+        let set =
+            r#"{"SetEntityLayout": {"class": "node", "entity": "n1", "position": [1.5, -2.0]}}"#;
+        let v = serde_json::from_str::<SC>(set).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SC>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        assert!(
+            matches!(v, SC::SetEntityLayout { position: Some((x, y)), .. } if x == 1.5 && y == -2.0)
+        );
     }
 
     #[test]

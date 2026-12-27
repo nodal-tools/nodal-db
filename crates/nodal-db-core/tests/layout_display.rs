@@ -712,6 +712,49 @@ fn deleting_the_direction_parameter_needs_cascade_and_closes_the_whole_rule() {
     );
 }
 
+/// The parameter leg closes the whole rule of every class whose rule names
+/// the parameter, rows without the parameter id included (a raw-SQL rule
+/// whose default row has a NULL parameter): restricted with every row of
+/// the rule counted, and with `cascade: true` the class has no rule left.
+/// Preview and commit agree; another class's fixed rule stays.
+#[test]
+fn the_parameter_leg_closes_a_rule_whose_default_row_has_no_parameter() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    raw(
+        &db,
+        &format!(
+            "INSERT INTO direction_rule (entity_class_id, value_kind, value_text, direction, \
+             parameter_definition_id, valid_from_commit) VALUES \
+             ({c}, 'default', '', 'both', NULL, currval('seq_commit')), \
+             ({c}, 'string', 'a', 'forward', {p}, currval('seq_commit'));",
+            c = cid("link"),
+            p = pid("flow_mode")
+        ),
+    );
+    put_rule(&db, "arc", "reverse", None, &[]);
+    let k = par("link", "flow_mode");
+    let b = restricted(&db, &k);
+    assert_eq!(blocker_tables(&b), ["direction_rule"]);
+    assert_eq!(b[0].count, 2, "the whole rule: {b:?}");
+    let p = preview(&db, &k);
+    assert_eq!(per_table(&p.cascade), [("direction_rule".to_string(), 2)]);
+    let ObjectDeleteResult::Deleted { closed_out } = delete(&db, &k, true) else {
+        panic!("expected Deleted")
+    };
+    assert_eq!(sorted(closed_out.clone()), sorted(p.cascade));
+    assert_eq!(per_table(&closed_out), [("direction_rule".to_string(), 2)]);
+    assert_eq!(
+        rows(
+            &db,
+            "SELECT c.name, r.direction FROM direction_rule_current r \
+             JOIN entity_class c ON c.id = r.entity_class_id AND c.valid_to_commit IS NULL"
+        ),
+        [["arc", "reverse"]],
+        "link has no rule left; arc's fixed rule stays"
+    );
+}
+
 /// R7.9: `delete_dependents` follows the same rule: a restricted
 /// (`cascade: false`) delete widens to a dependent whose only dependent rows
 /// are a location and a layout, and they close with it, counted.

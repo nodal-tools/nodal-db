@@ -25,11 +25,86 @@ use crate::conn::with_read_plain;
 use crate::error::DbError;
 use crate::types::{fold, ScalarValue};
 
-use super::dbvocab::{read_vocab, DbVocab};
+use super::dbvocab::{read_vocab, DbClass, DbVocab};
 use super::ir::{
-    AuditRules, Class, ClassSet, DefaultSpec, DefaultValue, DimRef, DimSpec, Identity, ListMember,
-    Lit, Parameter, ParameterGroup, Seed, SeedEntity, Template, TypeDecl, Unit, ValueList,
+    AuditRules, Class, ClassColors, ClassSet, DefaultSpec, DefaultValue, DimRef, DimSpec,
+    DirectionDecl, DirectionValue, Identity, ListMember, Lit, Parameter, ParameterGroup, Seed,
+    SeedEntity, Template, TypeDecl, Unit, ValueList,
 };
+
+/// The direction rule of a database class as a template declares it. A
+/// mapping the template could not declare (a kind the parameter no longer
+/// declares, a value no longer in its list) is left out with a warning, so
+/// the export loads; a rule naming no parameter of the class is left out
+/// whole.
+fn export_direction(
+    c: &DbClass,
+    value_lists: &[ValueList],
+    warnings: &mut Vec<String>,
+) -> Option<DirectionDecl> {
+    let d = c.direction.as_ref()?;
+    let param = match d.parameter_id {
+        None => None,
+        Some(pid) => match c.params.values().find(|p| p.id == pid) {
+            Some(p) => Some(p),
+            None => {
+                warnings.push(format!(
+                    "class {}: its direction rule names parameter id {pid}, not a parameter \
+                     of the class — omitted from the export",
+                    c.name
+                ));
+                return None;
+            }
+        },
+    };
+    let mut values = Vec::new();
+    if let Some(p) = param {
+        let list = p
+            .value_list
+            .as_deref()
+            .and_then(|l| value_lists.iter().find(|x| fold(&x.name) == fold(l)));
+        for ((kind, text), dir) in &d.values {
+            let lit = match kind.as_str() {
+                "string" => Some(Lit::Str(text.clone())),
+                "bool" => Some(Lit::Bool(text == "true")),
+                "int" => text.parse().ok().map(Lit::Int),
+                _ => None,
+            };
+            let declared = p
+                .types
+                .iter()
+                .any(|t| t.dims.is_empty() && &t.value_kind == kind);
+            let listed = |lit: &Lit| {
+                list.is_none_or(|l| {
+                    l.members.iter().any(|m| {
+                        super::ir::effective_member_kind(m).is_ok_and(|k| &k == kind)
+                            && m.value == *lit
+                    })
+                })
+            };
+            match lit {
+                Some(lit) if declared && listed(&lit) => values.push(DirectionValue {
+                    value: lit,
+                    direction: *dir,
+                }),
+                _ => warnings.push(format!(
+                    "class {}: direction mapping of {} {text:?} is not a declared value of \
+                     parameter {} — omitted from the export",
+                    c.name, kind, p.name
+                )),
+            }
+        }
+    }
+    // A rule whose every mapping was left out keeps its default only.
+    let parameter = (!values.is_empty())
+        .then(|| param.map(|p| p.name.clone()))
+        .flatten();
+    Some(DirectionDecl {
+        default: d.default,
+        parameter,
+        values,
+    })
+}
 
 fn lit_of(v: &ScalarValue) -> Option<(Lit, &'static str)> {
     match v {
@@ -374,6 +449,12 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
                         .collect(),
                 })
                 .collect(),
+            colors: c.colors.iter().any(Option::is_some).then(|| ClassColors {
+                text: c.colors[0].clone(),
+                fill: c.colors[1].clone(),
+                outline: c.colors[2].clone(),
+            }),
+            direction: export_direction(c, &value_lists, warnings),
         });
     }
     classes.sort_by_key(|c| fold(&c.name));

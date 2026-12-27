@@ -14,7 +14,7 @@ use duckdb::Connection;
 use crate::api::{index_kind_tag, read_all_declared_types};
 use crate::error::DbError;
 use crate::property;
-use crate::types::{fold, ClassRole, ScalarValue};
+use crate::types::{fold, ClassRole, Direction, ScalarValue};
 
 /// One declared type member as stored (`parameter_type` +
 /// `parameter_type_dimension` current rows).
@@ -110,6 +110,22 @@ pub struct DbClass {
     /// (target class id, canonical positions), sorted. Class ids, so a
     /// simulated rename keeps them.
     pub relevance: crate::relevance::ClassRules,
+    /// The class's colours in the display mode `default`: text
+    /// (`font_color`), fill (`background_color`), outline
+    /// (`outline_color`); all `None` without a row (or without the mode).
+    pub colors: [Option<String>; 3],
+    /// The class's current arc direction rule, if any.
+    pub direction: Option<DbDirection>,
+}
+
+/// A class's current direction rule (`direction_rule` rows): the default,
+/// the parameter id (`None` = fixed; an id, so a simulated rename keeps
+/// it) and the mapped (value_kind, value_text) -> direction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DbDirection {
+    pub default: Direction,
+    pub parameter_id: Option<i64>,
+    pub values: BTreeMap<(String, String), Direction>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +227,8 @@ pub struct DbVocab {
     pub removed_parameters: BTreeMap<(i64, String), RemovedLocally>,
     /// The same for value lists, keyed by folded name.
     pub removed_value_lists: BTreeMap<String, RemovedLocally>,
+    /// The display mode `default` exists (template colours live there).
+    pub has_default_mode: bool,
 }
 
 /// A vocabulary object whose last row a local (not template-owned) commit
@@ -372,6 +390,8 @@ pub(crate) fn read_vocab(
                     dims: Vec::new(),
                     params: BTreeMap::new(),
                     relevance: BTreeMap::new(),
+                    colors: [None, None, None],
+                    direction: None,
                 },
                 r.get::<_, String>(6)?,
             ))
@@ -390,6 +410,67 @@ pub(crate) fn read_vocab(
     for (k, rules) in crate::relevance::current_rules(conn)? {
         if let Some(kf) = class_by_id.get(&k) {
             v.classes.get_mut(kf).unwrap().relevance = rules;
+        }
+    }
+
+    // --- colours (display mode `default`) ---
+    v.has_default_mode = conn.query_row(
+        "SELECT count(*) FROM display_mode WHERE cur_name = 'default'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? > 0;
+    {
+        let mut stmt = conn.prepare(
+            "SELECT d.entity_class_id, d.font_color, d.background_color, d.outline_color \
+             FROM entity_class_display_mode d \
+             JOIN display_mode m ON m.id = d.display_mode_id AND m.cur_name = 'default' \
+             WHERE d.valid_to_commit IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, [r.get(1)?, r.get(2)?, r.get(3)?]))
+        })?;
+        for row in rows {
+            let (cid, colors) = row?;
+            if let Some(kf) = class_by_id.get(&cid) {
+                v.classes.get_mut(kf).unwrap().colors = colors;
+            }
+        }
+    }
+
+    // --- direction rules ---
+    {
+        let mut stmt = conn.prepare(
+            "SELECT entity_class_id, value_kind, value_text, direction, \
+                    parameter_definition_id \
+             FROM direction_rule WHERE valid_to_commit IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (cid, kind, text, dir, pid) = row?;
+            let Some(kf) = class_by_id.get(&cid) else {
+                continue;
+            };
+            // The DDL CHECK admits exactly the four tags.
+            let dir = Direction::parse(&dir).unwrap_or_default();
+            let c = v.classes.get_mut(kf).unwrap();
+            let rule = c.direction.get_or_insert_with(|| DbDirection {
+                default: Direction::None,
+                parameter_id: pid,
+                values: BTreeMap::new(),
+            });
+            if kind == "default" {
+                rule.default = dir;
+            } else {
+                rule.values.insert((kind, text), dir);
+            }
         }
     }
 

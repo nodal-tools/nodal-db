@@ -27,7 +27,7 @@ const OP: &str = "set_class_direction";
 
 /// The stored (value_kind, value_text) of a mapped value, or the kind tag
 /// of a value kind a rule cannot map.
-fn value_key(v: &ScalarValue) -> Result<(&'static str, String), &'static str> {
+pub(crate) fn value_key(v: &ScalarValue) -> Result<(&'static str, String), &'static str> {
     match v {
         ScalarValue::Str(s) => Ok(("string", s.clone())),
         ScalarValue::Bool(b) => Ok(("bool", b.to_string())),
@@ -39,7 +39,7 @@ fn value_key(v: &ScalarValue) -> Result<(&'static str, String), &'static str> {
 }
 
 /// A mapped value for messages: a string quoted, a bool or int as is.
-fn value_label(kind: &str, text: &str) -> String {
+pub(crate) fn value_label(kind: &str, text: &str) -> String {
     if kind == "string" {
         format!("{text:?}")
     } else {
@@ -52,16 +52,24 @@ fn value_label(kind: &str, text: &str) -> String {
 /// parameter name is not empty, values are strings, bools or ints, and no
 /// value is mapped twice (strings compare byte for byte).
 pub(crate) fn validate_direction(class: &str, d: &ClassDirection) -> Result<(), DbError> {
-    let err = |m: String| Err(DbError::Api(format!("{OP}: class {class:?}: {m}")));
+    match direction_shape_error(d) {
+        Some(m) => Err(DbError::Api(format!("{OP}: class {class:?}: {m}"))),
+        None => Ok(()),
+    }
+}
+
+/// The first failed check of [`validate_direction`], as a message without
+/// the operation and class (the template loader reuses it).
+pub(crate) fn direction_shape_error(d: &ClassDirection) -> Option<String> {
     match (&d.parameter, d.values.is_empty()) {
-        (None, false) => return err("values are mapped without a parameter".into()),
+        (None, false) => return Some("values are mapped without a parameter".into()),
         (Some(p), true) => {
-            return err(format!(
+            return Some(format!(
                 "parameter {p:?} has no values (a fixed direction names no parameter)"
             ))
         }
         (Some(p), false) if p.trim().is_empty() => {
-            return err("the parameter name must be non-empty".into())
+            return Some("the parameter name must be non-empty".into())
         }
         _ => {}
     }
@@ -70,17 +78,23 @@ pub(crate) fn validate_direction(class: &str, d: &ClassDirection) -> Result<(), 
         let (kind, text) = match value_key(v) {
             Ok(k) => k,
             Err(kind) => {
-                return err(format!(
+                return Some(format!(
                     "a {kind} value cannot be mapped (values are string, bool or int)"
                 ))
             }
         };
         let label = value_label(kind, &text);
         if !seen.insert((kind, text)) {
-            return err(format!("the {kind} value {label} is mapped twice"));
+            return Some(format!("the {kind} value {label} is mapped twice"));
         }
     }
-    Ok(())
+    None
+}
+
+/// A class's rule with only `none` (default `none`, no parameter, no
+/// values): stored as no rule.
+pub(crate) fn is_none_only(d: &ClassDirection) -> bool {
+    d.default == Direction::None && d.parameter.is_none() && d.values.is_empty()
 }
 
 /// One wanted or current rule row: the direction and the parameter.
@@ -101,9 +115,7 @@ pub(crate) fn apply_set_class_direction(
         .noted(folds, "entity_class", class);
     let err = |m: String| DbError::Api(format!("{OP}: class {class:?}: {m}"));
     // A rule of only `none` is no rule.
-    let direction = direction.filter(|d| {
-        !(d.default == Direction::None && d.parameter.is_none() && d.values.is_empty())
-    });
+    let direction = direction.filter(|d| !is_none_only(d));
     let mut want: HashMap<(String, String), RowContent> = HashMap::new();
     let mut pid = None;
     if let Some(d) = direction {

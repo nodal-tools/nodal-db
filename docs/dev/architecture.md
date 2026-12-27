@@ -203,6 +203,10 @@ Cargo workspace, three crates: `nodal-db-core`, `nodal-db-cli`,
 | `api` | The public write/read surface: `commit`, `write_parameter`, `write_segments`, `delete_values`, `commit_structural`, `delete_objects`, `preview_object_deletes`, `read_parameter`, `read_values`, `db_identity`. |
 | `object_delete` | Close-out of objects and their dependents, driven by one leg registry (cascade, RESTRICT report and preview cannot drift apart). |
 | `relevance` | Relevance rules: the static check of a rule against class shapes (one function for the structural applier and the template validator), the one writer of `relevance_rule` rows, and the end-of-save data check every saving path calls. |
+| `entity_position` | The one writer of `entity_location` and `entity_layout` (`SetEntityLocation`, `SetEntityLayout`): strict lookup, the patch rules, close + successor, the db-free checks `prepare_structural` runs. |
+| `entity_layout_set` | The set path of a run of 20 or more consecutive `SetEntityLayout` items: one snapshot, a Rust simulation with the item rules, at most four writes (identical rows and outcomes, tested). |
+| `class_display` | The one writer of `display_mode` and `entity_class_display_mode` (`CreateDisplayMode`, `SetClassDisplay`), and `canonical_color` (the `#rrggbb` form, shared with the template loader). |
+| `class_direction` | The one writer of `direction_rule` (`SetClassDirection`): the db-free shape checks (shared with the template validator), the class / parameter / value-list checks, the declarative row diff. |
 | `structural` | The structural (non-value) write path: create/rename alternatives and scenarios, scenario ranking, activation, entity / class / parameter creation, and class / parameter renames and description revisions (with the per-call rename checks and the rewrite of the name-keyed template documents). |
 | `verbs` | Idempotent single-purpose write verbs (`ensure_entity`, `set_scenario_alternatives`, …) used by template migration programs and importers; thin wrappers over the `structural` and `api` paths. |
 | `erasure` | Hard erasure of one alternative's data, with an `erasure_marker` trace, in one transaction. |
@@ -335,7 +339,14 @@ up, the items are checked in Rust against that snapshot and the run's own
 changes with the per-item rules and messages, and one set close, one
 insert and one in-place update write the rows (10^4 renames: about 3 s
 instead of 90 to 140 s). Per-item and set paths write identical rows
-(tested). N-D entity creates enforce one live entity per element tuple
+(tested). A run of 20 or more consecutive `SetEntityLayout` items (a
+moved selection) takes the same kind of set path (`entity_layout_set`):
+one entity snapshot, one read of the current layout rows and their
+highest closed versions, a Rust simulation with the per-item rules, then
+at most four writes (close, delete, in-place update, insert). 1000 moves
+on 10^4 entities: 0.08 to 0.16 s instead of 2.4 to 3.8 s item by item
+(release). Any name the snapshot cannot resolve sends the whole run
+through the per-item path, so errors are the per-item ones. N-D entity creates enforce one live entity per element tuple
 per class through a per-call tuple index (`entity_tuple`): the first N-D
 create of a class loads only the tuples whose first element is among the
 call's creates of that class (one statement, after resolving those

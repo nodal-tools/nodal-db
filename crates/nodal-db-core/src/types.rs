@@ -1187,8 +1187,11 @@ pub enum StructuralChange {
     /// (the parameter's own default value is not used). The core computes
     /// no direction itself.
     ///
-    /// Refused: a class with fewer than two dimensions; an unknown
-    /// parameter (of `class`); `values` without `parameter`; a `parameter`
+    /// Refused: a rule that stores rows on a class with fewer than two
+    /// dimensions (a drop, or a rule of only `none`, on such a class is a
+    /// `NoOp`); an unknown parameter (of `class`, or with
+    /// `parameter_dimension` of the class at that dimension); `values`
+    /// without `parameter`; a `parameter`
     /// without `values`; a value whose kind the parameter does not declare
     /// as a scalar (rank-0) type; a value outside the parameter's value
     /// list; the same value twice; a float, date-time or duration value.

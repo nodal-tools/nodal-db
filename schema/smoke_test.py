@@ -1395,6 +1395,13 @@ def main():
     check("direction_rule: CHECK refuses parameter_dimension 0 (dimensions count from 1)", refused)
     check("direction_rule_current mirrors the current rows",
           one("SELECT count(*) FROM direction_rule_current") == (2,))
+    cd = allrows("SELECT class_id, class, parameter, value_kind, value_text, direction,"
+                 " parameter_dimension FROM class_direction ORDER BY value_kind")
+    check("class_direction: one row per current rule row, class named, fixed rule's"
+          " parameter and dimension NULL",
+          cd == [(west_member, "node_group__node", None, "default", "", "both", None),
+                 (west_member, "node_group__node", None, "string", "one_way", "forward", None)],
+          str(cd))
     insert("direction_rule", "entity_class_id, value_kind, value_text, direction,"
            " parameter_definition_id, valid_from_commit", [99999, "default", "", "both", 99998, c2])
     dr = allrows("SELECT ref_table, ref_id FROM audit_dangling_ref"

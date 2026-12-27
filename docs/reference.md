@@ -47,6 +47,11 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_class_active_by_default(class_name, active_by_default, *, user)` | Set a class's default activation. |
 | `set_class_role(class_name, role, *, user, allow_role_mismatch=False)` | Set a class's role: `"plain"`, `"group"` (0-D; its entities are groups), `"requires"` or `"excludes"` (2-D link classes), `"membership"` or `"membership_param"` (2 or more dimensions, a group class at dimension 1; `"membership"` has no parameter definitions); leaving a link role with entities needs `allow_role_mismatch=True`. |
 | `set_relevance_rule(class_name, positions, within, *, user)` | Set a class's relevance rule on `positions` to exactly `within` (`[{"class", "positions"}, …]`, OR'ed; empty drops it); a save that leaves an entity without support raises `RelevanceViolation` (`.violations`). |
+| `set_entity_location(class_name, entity, *, user, **fields)` | Patch an entity's geographic location: keywords `lat`, `lon`, `alt`, `shape` (left out keeps, `None` clears). |
+| `set_entity_layout(class_name, entity, position, *, user)` | Set an entity's graph position `(x, y)`, or clear it with `None`. |
+| `create_display_mode(name, *, description=None, user)` | Create a display mode if absent; returns its id. |
+| `set_class_display(mode, class_name, *, user, **fields)` | Patch a class's presentation in an existing display mode: keywords `display_status` (`"visible"`, `"hidden"`, `"greyed_out"`; `None` keeps), `display_order`, `font_color`, `background_color`, `outline_color` (left out keeps, `None` clears). |
+| `set_class_direction(class_name, direction, *, user)` | Set a class's arc-direction rule to exactly `direction` (`{"default", "parameter"?, "dimension"?, "values"?: [{"value", "direction"}]}`), or drop it with `None`. |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
 | `erase_alternative(alternative, *, user, note, expect_present)` | Physically remove one alternative's data, with an erasure marker. |
@@ -54,7 +59,8 @@ exactly that id, else they raise `Stale` with nothing written.
 | `compact(*, if_needed, growth, max_commits)` | Rewrite the file densely packed. |
 | `refresh_read_surface(*, allow_downgrade=False)` | Replace an older read surface with this build's; `allow_downgrade=True` also replaces a newer one (development only). |
 
-The `ensure_*` and `set_*` methods make no commit when nothing changes.
+The `ensure_*`, `set_*` and `create_display_mode` methods make no commit
+when nothing changes.
 
 `retain_content` decides what the versions a call replaces or closes
 keep: `None` (the default) follows each parameter's own
@@ -162,6 +168,11 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 | `create_class` | `name`, `dims` (class names), `description`?, `role`? |
 | `set_class_role` | `class`, `role`, `allow_role_mismatch`? |
 | `set_relevance_rule` | `class`, `positions` (1-based), `within` (`[{"class", "positions"}, …]`; empty or absent drops the rule) |
+| `set_entity_location` | `class`, `entity`, `lat`?, `lon`?, `alt`?, `shape`? (left out keeps the field, `None` clears it) |
+| `set_entity_layout` | `class`, `entity`, `position` (`(x, y)`; `None` clears; the key is required) |
+| `create_display_mode` | `name`, `description`? |
+| `set_class_display` | `mode`, `class`, `display_status`? (`"visible"`, `"hidden"`, `"greyed_out"`; left out or `None` keeps), `display_order`?, `font_color`?, `background_color`?, `outline_color`? (left out keeps, `None` clears) |
+| `set_class_direction` | `class`, `direction` (required: `{"default", "parameter"?, "dimension"?, "values"?: [{"value", "direction"}]}`, or `None` to drop the rule) |
 | `rename_class` | `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_parameter` | `class`, `name`, `types`? (list of type dicts, as `ensure_parameter`), `value_list`?, `description`? |
 | `rename_parameter` | `class`, `current`, `new_name`, `description`?, `allow_on_template`? |
@@ -212,7 +223,7 @@ are cleared).
 The rule for omitted fields: in the rename and `set_*` items a field
 that is `None` or left out means "leave as is"; it means "clear" only
 where the tables above say so (`active`, `included`, a property's
-`value`). A `put_*` item is a full replace: the fields it leaves out are
+`value`, the location, layout and display fields, a direction). A `put_*` item is a full replace: the fields it leaves out are
 cleared.
 
 ## Reports
@@ -257,7 +268,9 @@ the call's list for that channel:
 | metadata | `item_index`, `kind`, `id`, `effect`, `links_closed`, `blockers` |
 
 Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
-`activation`, `entity`, `class`, `parameter`, `relevance_rule`. Metadata
+`activation`, `entity`, `class`, `parameter`, `relevance_rule`,
+`location` and `layout` (the entity id), `display_mode` (the mode id),
+`class_display` and `class_direction` (the class id). Metadata
 `kind`: `source`, `license`, `source_licenses`, `pair`, `role`,
 `property`, `link`, `value_link`, `value_metadata`.
 
@@ -267,7 +280,7 @@ Structural `kind`: `alternative`, `scenario`, `scenario_ranking`,
 | `renamed` | an object got a new name (same id) |
 | `updated` | an existing object changed (a description, a ranking, a flag, fields) |
 | `no_op` | it was already so; nothing was written |
-| `cleared` | a setting was removed (an activation, a property) |
+| `cleared` | a setting was removed (an activation, a property, a location, a graph position, a class's display row or direction rule) |
 | `deleted` | a metadata record or link was deleted |
 | `restricted` | a delete without `cascade` was blocked by links (`blockers`) |
 | `dropped_by_delete` | the item's subject was deleted by the same call (`covered_writes="delete_wins"`) |

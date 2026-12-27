@@ -1079,7 +1079,12 @@ An entity (0-D or N-D) can have a geographic **location**, `lat`, `lon`,
 `alt` and `shape` (decimal degrees WGS 84, metres, and a geometry
 document such as GeoJSON), and a **graph position**, `graph_x` and
 `graph_y` in abstract layout units (x right, y down), shared by every
-alternative. Read both from the `entity_details` view.
+alternative. Read both from the `entity_details` view. A class's
+[colours](#class-colours) and [arc direction](#arc-direction) are the
+other presentation nodal-db stores; a template can carry those two
+([Colours and direction in templates](#colours-and-direction-in-templates)),
+not locations or positions, which are data of the entities. None of the
+four blocks a delete ([Presentation and deletes](#presentation-and-deletes)).
 
 === "Python"
 
@@ -1160,7 +1165,9 @@ class must exist (setting a display never creates the mode); the outcome
 kinds are `display_mode`, with the mode id, and `class_display`, with the
 class id. The colours follow a class rename and close with the class
 without blocking its delete. Setting a class's display and deleting the
-class in one save is refused.
+class in one save is refused. A template can declare a class's colours
+(the mode `default`): see
+[Colours and direction in templates](#colours-and-direction-in-templates).
 
 ### Arc direction
 
@@ -1231,8 +1238,10 @@ same rule again is a no-op). Rows are a `default` row and one row per
 mapped value (`value_kind` `string`, `bool` or `int`; `value_text` the
 string as given, `true`/`false`, or a decimal integer); a value mapped to
 `none` is stored. A rule that says only `none` (default `none`, no
-parameter) is no rule. Refused: a class with fewer than two dimensions,
-a parameter that is not one of the class's (or, with a dimension, of the
+parameter) is no rule. Refused: a rule that stores rows on a class with
+fewer than two dimensions (a drop, or a rule of only `none`, on such a
+class stores nothing and is a no-op, not a refusal, so a template can say
+`direction: {default: none}` on any class), a parameter that is not one of the class's (or, with a dimension, of the
 class at that dimension), a dimension past the class's last, a dimension
 typed by a class set, a dimension without a parameter, values without a parameter
 or a parameter without values, a value of a kind the parameter does not
@@ -1286,8 +1295,9 @@ class set); FlexTool's rule reads `connection`'s `transfer_method`:
       dimension: 1
       values:
         - {value: unidirectional, direction: forward}
-``` The apply sets a rule after the class's
-parameters exist.
+```
+
+The apply sets a rule after the class's parameters exist.
 
 **A template without a key has no opinion.** Unlike a class's role,
 description or relevance rules, colours and direction are not owned by
@@ -1302,9 +1312,34 @@ drops its rule. A colour row's visibility and order are never the
 template's. `template export` writes both keys (a mapping whose value is
 no longer declared is left out, with a warning), and a migration step
 that drops or moves the direction parameter closes every rule naming
-it. Setting
+it. `colors: null` and `direction: null` are refused (removal is only the
+explicit form above), and a `direction` needs its `default`. Setting
 colours or direction by hand on a file made from a template needs no
 `allow_on_template`.
+
+#### Presentation and deletes
+
+Locations, graph positions, colours and direction rules are presentation:
+they close with the object they belong to and never block its delete.
+
+| Rows | Close with | Block a delete without `cascade` |
+|---|---|---|
+| a location, a graph position | the entity | no |
+| a class's display rows (colours, visibility, order) | the class | no |
+| a class's direction rule | the class | no |
+| a direction rule | the parameter it maps | **yes**; with `cascade` the class's whole rule closes |
+
+Rows that do not block are not in a delete's `blockers` (or the
+preview's); they are counted in the outcome's `closed_out.per_table` and
+the preview's `cascade.per_table`, like metadata links. The same rule
+holds for `delete_dependents`, and a purge closes the rows with a closed
+object and keeps them with a spared one. A direction rule blocks the
+delete of its parameter, whichever class the parameter belongs to (the
+class's own, or an element class read through a dimension): dropping the
+rule, or moving it to another parameter, in the same save lets the
+delete through. Setting any of these on an object and deleting that
+object (directly, through its class, or through an element of an N-D
+entity) in one save is refused, whatever `cascade` says.
 
 ### Renaming objects and editing descriptions
 
@@ -1414,10 +1449,11 @@ db.commit_structural([
 ], user="alice")
 ```
 
-The entity keeps its id, so its values, activations, location,
-metadata links and the N-D entities that use it as an element (its
-member links, for a group) all follow the rename; `entity_asof(commit)` shows the old name at
-earlier commits. In addition:
+The entity keeps its id, so its values, activations, location, graph
+position, metadata links and the N-D entities that use it as an element
+(its member links, for a group) all follow the rename;
+`entity_asof(commit)` shows the old name at earlier commits. In
+addition:
 
 - **Uniqueness.** Entity names are unique within their class, compared
   case-insensitively. When the class is a member of a class set, the new

@@ -23,8 +23,10 @@ membership views are removed, and `scenario_contents` and
 Summary for 0.1.0 users: group membership is now stored as N-D entities
 of classes with the new `membership` roles, a group's deactivation no
 longer switches its members off, refinement links became `requires`
-links with the reverse orientation, and classes can declare relevance
-rules that every save must satisfy.
+links with the reverse orientation, classes can declare relevance
+rules that every save must satisfy, and the core writes and serves entity
+locations, graph positions, class colours and arc direction (for an
+editor's entity table and network graph), none of which blocks a delete.
 
 ### Added
 
@@ -161,97 +163,103 @@ rules that every save must satisfy.
   name the source already uses, stay in the residue (before, every
   `entity_group` row was residue).
 
-- **Graph layout, class outline colours and arc direction in the schema.**
-  New table `entity_layout` (one shared graph position per entity, 0-D or
-  N-D: `graph_x`, `graph_y` in abstract layout units, x right, y down;
-  versioned, not per alternative), new column
-  `entity_class_display_mode.outline_color` (beside `font_color`, the
-  text, and `background_color`, the fill), and new table `direction_rule`
-  (a class's arc direction: a `default` row and optional rows mapping the
-  values of one parameter to `none`, `forward`, `reverse` or `both`;
-  `parameter_dimension` NULL for the class's own parameter, k for a
-  parameter of the class at dimension k).
-  Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
-  `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
-  and `audit_health` cover both tables; compaction and the history-free
-  extract carry them.
-- **Write entity locations and graph positions.** New structural changes
-  `SetEntityLocation { class, entity, lat, lon, alt, shape }` (each field
-  a new `Patch<T>`: `Keep`, `Clear` or `Set`; `lat` and `lon` together,
-  `alt` only with them, `lat` in [-90, 90], `lon` in [-180, 180], `shape`
-  stored byte for byte) and `SetEntityLayout { class, entity, position }`
-  (`Some((x, y))` or `None` to clear), outcome kinds `Location` and
-  `Layout` (the entity id; `created`, `updated`, `cleared`, `no_op`).
-  Strict names; numbers must be finite and -0.0 is stored as 0.0. Python
-  ops `set_entity_location` (a key left out keeps the field, `None` clears
-  it) and `set_entity_layout`, and own-commit verbs `set_entity_location`
-  / `set_entity_layout` (Rust `verbs::`, Python methods). A set and an
-  object delete that reaches the entity in one save are refused. A run of
-  `SetEntityLayout` items (a moved selection) is applied as one batch:
-  1000 moves on a file of 10^4 entities commit in well under a second.
-- **Write class colours.** New structural changes
-  `CreateDisplayMode { name, description }` (idempotent, unique by name
-  fold, like `CreateAlternative`) and `SetClassDisplay { mode, class,
-  display_status, display_order, font_color, background_color,
-  outline_color }` (`display_status` a new `DisplayStatus`: `Visible`,
-  `Hidden` or `GreyedOut`, `None` keeps; the other fields `Patch`es),
-  outcome kinds `DisplayMode` (the mode id) and `ClassDisplay` (the class
-  id). Colours are `RRGGBB` or `#RRGGBB` in any case, stored as
-  `#rrggbb`; anything else is refused, naming the class and the column. A
-  class left visible with no order and no colour has no row. Strict
-  names: the mode is never created by `SetClassDisplay`. The editor's
-  colours live in the mode `default`; read them with
-  `entity_class_display('default')`. Python ops and methods
-  `create_display_mode` / `set_class_display` (a key left out keeps the
-  field, `None` clears it), Rust verbs of the same names, and the CLI
-  command `nodal-db class set-display` (`--create-mode` creates the mode in
-  the same commit). Setting a class's display and deleting the class in
-  one save is refused.
-- **Declare arc direction.** New structural change
-  `SetClassDirection { class, direction }` (`direction` a new
-  `ClassDirection { default, parameter, parameter_dimension, values }` or
-  `None` to drop the rule; directions a new `Direction`: `None`, `Forward`, `Reverse`,
-  `Both`), outcome kind `ClassDirection` (the class id). Declarative: the
-  class's rule becomes exactly the declaration, a fixed direction (no
-  parameter) or a default plus the directions mapped to string, bool or
-  int values of one parameter: the class's own, or with
-  `parameter_dimension: Some(k)` (1-based) a parameter of the class at
-  dimension k, read from the entity's element there (FlexTool:
-  `connection__node__node` reads `connection`'s `transfer_method` at 1).
-  Refused: a class with fewer than two dimensions, an unknown parameter, a
-  dimension past the last, typed by a class set, or without a parameter,
-  values without a parameter or
-  a parameter without values, a value of a kind the parameter does not
-  declare as a scalar type or outside its value list, a value mapped
-  twice, a float, date-time or duration value. String values are stored
-  and compared byte for byte. A rule of only `none` is no rule. New stable
-  view `class_direction (class_id, class, parameter, value_kind,
-  value_text, direction, parameter_dimension)`. Python op and method
-  `set_class_direction` (the rule as a dict `{"default", "parameter",
-  "dimension", "values": [{"value", "direction"}]}`, `None` drops it),
-  Rust verb `verbs::set_class_direction`, CLI command `nodal-db class
-  set-direction` (`--default`, `--parameter`, `--dimension`, `--map
-  KIND:VALUE=DIRECTION`). Setting a rule and deleting its class,
-  or the parameter it names, in one save is refused; dropping the rule
-  lets a `cascade: false` delete of its parameter through.
-- **Templates carry class colours and arc direction.** Two optional keys
-  on a template class: `colors: {text, fill, outline}` (the display mode
-  `default`, created by the apply when needed) and `direction: {default,
-  parameter, dimension, values: [{value, direction}]}`, checked as the
-  structural changes are (the parameter one the template declares on the
-  class, or with `dimension` on the class at that dimension).
-  An absent key is no opinion: a changed template sets the declared keys
-  exactly and leaves the colours and direction users set on its other
-  classes; `colors: {}` and `direction: {default: none}` remove them.
-  Templates without the keys keep their content hash; colour spellings
-  hash alike. `template export` writes both keys, and a migration step
-  that drops or moves the direction parameter closes every rule naming
-  it.
-- **`entity_details`, a stable view:** one row per current entity with
-  `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
-  graph_y)`, its location and graph position joined (NULL where
-  missing). `entity_class_display(mode_name)` returns `outline_color` as
-  column 8; columns 1–7 are unchanged.
+- **Editor support: entity locations, graph layout, class colours and
+  arc direction** (schema 11; for a GUI that shows entities in a table
+  and draws them as a network graph). See
+  [Using nodal-db](https://nodal-tools.github.io/nodal-db/usage/),
+  "Locations and graph positions", "Class colours", "Arc direction".
+  - **Schema.** New table `entity_layout` (one shared graph position per
+    entity, 0-D or N-D: `graph_x`, `graph_y` in abstract layout units, x
+    right, y down; versioned, not per alternative, separate from the
+    geographic `entity_location`); new column
+    `entity_class_display_mode.outline_color` (beside `font_color`, the
+    text, and `background_color`, the fill); new table `direction_rule` (a
+    class's arc direction: a `default` row and optional rows mapping the
+    string, bool or int values of one parameter to `none`, `forward`,
+    `reverse` or `both`; `parameter_dimension` NULL for the class's own
+    parameter, k for a parameter of the class at dimension k). Mirrors
+    `entity_layout_current` / `_asof(c)` and `direction_rule_current` /
+    `_asof(c)`; `audit_dangling_ref` and `audit_health` cover both tables;
+    compaction and the history-free extract carry them.
+  - **Reads.** New stable view `entity_details`: one row per current
+    entity, `(class, entity, entity_id, description, lat, lon, alt, shape,
+    graph_x, graph_y)`, NULL where missing. New stable view
+    `class_direction (class_id, class, parameter, value_kind, value_text,
+    direction, parameter_dimension)`, one row per current rule row.
+    `entity_class_display(mode_name)` returns `outline_color` as column 8
+    (columns 1–7 unchanged).
+  - **Locations and graph positions.** Structural changes
+    `SetEntityLocation { class, entity, lat, lon, alt, shape }` (each field
+    a new `Patch<T>`: `Keep`, `Clear` or `Set`; `lat` and `lon` together,
+    `alt` only with them, `lat` in [-90, 90], `lon` in [-180, 180], `shape`
+    stored byte for byte) and `SetEntityLayout { class, entity, position }`
+    (`Some((x, y))`, or `None` to clear; no range limit), outcome kinds
+    `location` and `layout` (the entity id). Numbers must be finite; -0.0
+    is stored as 0.0. A run of `SetEntityLayout` items (a moved selection)
+    is applied as one batch: 1000 moves on a file of 10^4 entities commit
+    in 0.08 to 0.16 s (release; 2.4 to 3.8 s item by item).
+  - **Class colours.** Structural changes `CreateDisplayMode { name,
+    description }` (idempotent, unique by name fold, the name rule of
+    `CreateAlternative`) and `SetClassDisplay { mode, class,
+    display_status, display_order, font_color, background_color,
+    outline_color }` (`display_status` a new `DisplayStatus`: `Visible`,
+    `Hidden` or `GreyedOut`, `None` keeps; the other fields `Patch`es),
+    outcome kinds `display_mode` (the mode id) and `class_display` (the
+    class id). Colours are `RRGGBB` or `#RRGGBB` in any case, stored as
+    `#rrggbb`; anything else is refused, naming the class and the column.
+    A class left visible with no order and no colour has no row. The
+    editor's colours live in the mode `default`; `SetClassDisplay` never
+    creates the mode.
+  - **Arc direction.** Structural change `SetClassDirection { class,
+    direction }` (`direction` a new `ClassDirection { default, parameter,
+    parameter_dimension, values }`, or `None` to drop the rule; directions
+    a new `Direction`: `None`, `Forward`, `Reverse`, `Both`), outcome kind
+    `class_direction` (the class id). Declarative: the class's rule
+    becomes exactly the declaration, fixed (no parameter) or a default plus
+    the directions mapped to values of one parameter: the class's own, or
+    with `parameter_dimension: Some(k)` (1-based) a parameter of the class
+    at dimension k, read from the entity's element there (FlexTool:
+    `connection__node__node` reads `connection`'s `transfer_method` at 1).
+    An entity's direction is the one mapped to its value; with no value, a
+    cleared or an unmapped value, the rule's default (never the
+    parameter's default); a class without a rule is `none`. Refused: a
+    rule that stores rows on a class with fewer than two dimensions (a
+    drop or a `none`-only rule there is a no-op), an unknown parameter, a
+    dimension past the last, typed by a class set, or without a parameter,
+    values without a parameter or a parameter without values, a value of
+    a kind the parameter does not declare as a scalar type or outside its
+    value list, a value mapped twice, a float, date-time or duration value.
+    String values are stored and compared byte for byte. A rule of only
+    `none` is no rule.
+  - **Common to the four.** Strict names: nothing is auto-created (a class,
+    entity, mode or parameter created earlier in the same save counts);
+    effects `created`, `updated`, `cleared`, `no_op`, and a save of only
+    no-ops makes no commit; everything follows renames. Setting any of
+    them and deleting the object it belongs to (or the parameter a rule
+    names) in one save is refused. Python structural ops and methods
+    `set_entity_location`, `set_entity_layout`, `create_display_mode`,
+    `set_class_display`, `set_class_direction` (a key left out keeps the
+    field, `None` clears it; the direction as a dict `{"default",
+    "parameter", "dimension", "values": [{"value", "direction"}]}`), Rust
+    verbs of the same names, and the CLI commands `nodal-db class
+    set-display` (`--create-mode` creates the mode in the same commit) and
+    `nodal-db class set-direction` (`--default`, `--parameter`,
+    `--dimension`, `--map KIND:VALUE=DIRECTION`).
+  - **Templates carry class colours and arc direction.** Two optional keys
+    on a template class: `colors: {text, fill, outline}` (the display mode
+    `default`, created by the apply when needed) and `direction: {default,
+    parameter, dimension, values: [{value, direction}]}`, checked as the
+    structural changes are (the parameter one the template declares on
+    the class, or with `dimension` on the class at that dimension). **An
+    absent key is no opinion** (unlike a class's role or description): a
+    changed template sets the declared keys exactly and leaves alone the
+    colours and direction users set on classes without the key;
+    `colors: {}` and `direction: {default: none}` remove them, and `null`
+    is refused. Templates without the keys keep their content hash;
+    colour spellings hash alike. `template export` writes both keys, and
+    a migration step that drops or moves the direction parameter closes
+    every rule naming it.
+  - Presentation rows no longer block deletes: see "Changed".
 
 ### Changed
 
@@ -293,7 +301,13 @@ rules that every save must satisfy.
   `StructuralChange::SetClassRole`, `StructuralChange::SetRelevanceRule`,
   `StructuralKind::RelevanceRule`, `DbError::RelevanceViolation`,
   `types::ClassRole`, `types::RelevanceSource`,
-  `types::RelevanceViolation` and `types::ViolationCause`.
+  `types::RelevanceViolation` and `types::ViolationCause`; for the editor
+  support above, `StructuralChange::{SetEntityLocation, SetEntityLayout,
+  CreateDisplayMode, SetClassDisplay, SetClassDirection}`,
+  `StructuralKind::{Location, Layout, DisplayMode, ClassDisplay,
+  ClassDirection}`, `types::{Patch, DisplayStatus, ClassDirection,
+  Direction}`, and the template IR's `Class` gains `colors` and
+  `direction`.
 - `CreateClass` on an existing class now refuses a stated `role` that
   differs from the class's role (before, a re-stated class was a NoOp);
   without `role` it stays a NoOp.

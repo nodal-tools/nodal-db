@@ -446,11 +446,12 @@ _ASOF_MIRRORS = (
     "database_property", "metadata_pair", "source", "license", "source_license",
     "metadata_role", "object_metadata_link", "value_metadata_link", "entity_class",
     "class_set", "class_set_member", "entity_class_dimension", "relevance_rule", "entity",
-    "entity_location", "entity_element", "alternative", "scenario",
+    "entity_location", "entity_layout", "entity_element", "alternative", "scenario",
     "scenario_alternative", "entity_alternative",
     "units_of_measure", "parameter_value_list", "list_value",
     "parameter_definition", "entity_parameter_unit", "parameter_type",
     "parameter_type_dimension", "display_mode", "entity_class_display_mode",
+    "direction_rule",
     "semantic_annotation", "value_scalar", "value_long", "value_array",
     "definition_value_scalar", "definition_value_long", "definition_value_array",
 )

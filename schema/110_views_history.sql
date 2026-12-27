@@ -166,6 +166,13 @@ WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
   AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);
 
 -- @surface: mirror
+CREATE MACRO entity_layout_asof(c) AS TABLE
+SELECT * EXCLUDE (cur_e) FROM entity_layout
+WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
+       OR error('as-of ' || c || ' is unreliable: content erased at a later commit — see erasure_marker / audit_erasure'))
+  AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);
+
+-- @surface: mirror
 CREATE MACRO entity_element_asof(c) AS TABLE
 SELECT * EXCLUDE (cur_e, cur_p) FROM entity_element
 WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
@@ -259,6 +266,13 @@ WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
 -- @surface: mirror
 CREATE MACRO entity_class_display_mode_asof(c) AS TABLE
 SELECT * EXCLUDE (cur_dm, cur_ec) FROM entity_class_display_mode
+WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
+       OR error('as-of ' || c || ' is unreliable: content erased at a later commit — see erasure_marker / audit_erasure'))
+  AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);
+
+-- @surface: mirror
+CREATE MACRO direction_rule_asof(c) AS TABLE
+SELECT * EXCLUDE (cur_c, cur_k, cur_v) FROM direction_rule
 WHERE (NOT EXISTS (SELECT 1 FROM erasure_marker em WHERE em.at_commit > c)
        OR error('as-of ' || c || ' is unreliable: content erased at a later commit — see erasure_marker / audit_erasure'))
   AND valid_from_commit <= c AND (valid_to_commit IS NULL OR valid_to_commit > c);

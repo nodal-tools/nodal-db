@@ -1073,8 +1073,8 @@ def main():
     insert("display_mode", "id, name, valid_from_commit", [creator, "creator", c2])
     insert("entity_class_display_mode",
            "display_mode_id, entity_class_id, display_status, display_order,"
-           " font_color, background_color, valid_from_commit",
-           [creator, unit, "greyed_out", 7, "FF0000", "00FF00", c2])
+           " font_color, background_color, outline_color, valid_from_commit",
+           [creator, unit, "greyed_out", 7, "FF0000", "00FF00", "#0000ff", c2])
 
     # --- fitness round 2 additions -------------------------------------------
     # semantic seams (T1.2): a QUDT quantity-kind on MW, a codelist member IRI
@@ -1323,6 +1323,78 @@ def main():
     # Off again: the audit sweeps below expect a clean file.
     con.execute("DELETE FROM relevance_rule")
 
+    # ---- graph layout (entity_layout) and entity_details --------------------
+    order = unique_index_order(con, "one_current_entity_layout")
+    check("index key order: one_current_entity_layout is (cur_e)", order == "[cur_e]", str(order))
+    insert("entity_layout", "entity_id, graph_x, graph_y, valid_from_commit", [node_a, 1.5, -2.0, c2])
+    try:
+        con.execute("INSERT INTO entity_layout (entity_id, graph_x, graph_y, valid_from_commit)"
+                    " VALUES (?, 0, 0, ?)", [node_a, c2])
+        dup_refused = False
+    except duckdb.ConstraintException:
+        dup_refused = True
+    check("entity_layout: one current row per entity", dup_refused)
+    try:
+        con.execute("INSERT INTO entity_layout (entity_id, graph_x, graph_y, valid_from_commit)"
+                    " VALUES (?, NULL, 0, ?)", [node_b, c2])
+        null_refused = False
+    except duckdb.ConstraintException:
+        null_refused = True
+    check("entity_layout: a position has both coordinates (NOT NULL)", null_refused)
+    det = allrows("SELECT class, entity, lat, lon, alt, shape, graph_x, graph_y"
+                  " FROM entity_details WHERE entity IN ('node_a', 'node_b') ORDER BY entity")
+    check("entity_details: one row per current entity, layout joined, missing data NULL",
+          det == [("node", "node_a", None, None, None, None, 1.5, -2.0),
+                  ("node", "node_b", None, None, None, None, None, None)], str(det))
+    n_det = one("SELECT count(*) FROM entity_details")[0]
+    n_ent = one("SELECT count(*) FROM entity WHERE valid_to_commit IS NULL")[0]
+    check("entity_details: every current entity exactly once", n_det == n_ent,
+          f"{n_det} vs {n_ent}")
+    check("entity_layout_current mirrors the current row",
+          one("SELECT graph_x, graph_y FROM entity_layout_current WHERE entity_id = ?",
+              node_a) == (1.5, -2.0))
+    insert("entity_layout", "entity_id, graph_x, graph_y, valid_from_commit", [99999, 0.0, 0.0, c2])
+    check("entity_layout pointing at a missing entity fires audit_dangling_ref",
+          one("SELECT count(*) FROM audit_dangling_ref WHERE src_table = 'entity_layout'"
+              " AND ref_table = 'entity' AND ref_id = 99999") == (1,))
+    con.execute("DELETE FROM entity_layout")
+
+    # ---- arc direction (direction_rule) ------------------------------------
+    order = unique_index_order(con, "one_current_direction_rule")
+    check("index key order: one_current_direction_rule is (cur_c, cur_k, cur_v)",
+          order == "[cur_c, cur_k, cur_v]", str(order))
+    insert("direction_rule", "entity_class_id, value_kind, value_text, direction,"
+           " parameter_definition_id, valid_from_commit", [west_member, "default", "", "both", None, c2])
+    insert("direction_rule", "entity_class_id, value_kind, value_text, direction,"
+           " parameter_definition_id, valid_from_commit", [west_member, "string", "one_way", "forward", None, c2])
+    try:
+        con.execute("INSERT INTO direction_rule (entity_class_id, value_kind, value_text, direction,"
+                    " valid_from_commit) VALUES (?, 'default', '', 'none', ?)", [west_member, c2])
+        dup_refused = False
+    except duckdb.ConstraintException:
+        dup_refused = True
+    check("direction_rule: one current row per (class, kind, value)", dup_refused)
+    for col, bad in [("value_kind", "float"), ("direction", "sideways")]:
+        vals = {"value_kind": "int", "direction": "none"}
+        vals[col] = bad
+        try:
+            con.execute("INSERT INTO direction_rule (entity_class_id, value_kind, value_text,"
+                        " direction, valid_from_commit) VALUES (?, ?, '7', ?, ?)",
+                        [west_member, vals["value_kind"], vals["direction"], c2])
+            refused = False
+        except duckdb.ConstraintException:
+            refused = True
+        check(f"direction_rule: CHECK refuses {col} {bad!r}", refused)
+    check("direction_rule_current mirrors the current rows",
+          one("SELECT count(*) FROM direction_rule_current") == (2,))
+    insert("direction_rule", "entity_class_id, value_kind, value_text, direction,"
+           " parameter_definition_id, valid_from_commit", [99999, "default", "", "both", 99998, c2])
+    dr = allrows("SELECT ref_table, ref_id FROM audit_dangling_ref"
+                 " WHERE src_table = 'direction_rule' ORDER BY 1")
+    check("direction_rule pointing at a missing class and parameter fires audit_dangling_ref",
+          dr == [("entity_class", 99999), ("parameter_definition", 99998)], str(dr))
+    con.execute("DELETE FROM direction_rule")
+
     # ---- update commit: history on both mechanisms ------------------------
     con.execute("BEGIN")
     c3 = new_commit(con, "revise demand and coal ladder")
@@ -1457,13 +1529,18 @@ def main():
     check("dataset_version cookie = last commit id", ver == c3, f"{ver} vs {c3}")
 
     # ---- display mode (Decision 12): round-trip, uniqueness, FK intent
-    disp = {ec: (st, order, fc, bc) for ec, st, order, fc, bc in allrows(
-        "SELECT entity_class_id, display_status, display_order, font_color, background_color"
-        " FROM entity_class_display('creator')")}
-    check("display mode: greyed class returns status/order/color under creator",
-          disp.get(unit) == ("greyed_out", 7, "FF0000", "00FF00"), str(disp.get(unit)))
+    disp = {ec: (st, order, fc, bc, oc) for ec, st, order, fc, bc, oc in allrows(
+        "SELECT entity_class_id, display_status, display_order, font_color, background_color,"
+        " outline_color FROM entity_class_display('creator')")}
+    check("display mode: greyed class returns status/order/colours under creator",
+          disp.get(unit) == ("greyed_out", 7, "FF0000", "00FF00", "#0000ff"),
+          str(disp.get(unit)))
     check("display mode: class with no ecdm row defaults to visible + own display_order",
-          disp.get(node) == ("visible", None, None, None), str(disp.get(node)))
+          disp.get(node) == ("visible", None, None, None, None), str(disp.get(node)))
+    cols = [r[0] for r in allrows("DESCRIBE SELECT * FROM entity_class_display('creator')")]
+    check("entity_class_display: outline_color is column 8, columns 1-7 unchanged",
+          cols == ["display_mode", "entity_class_id", "entity_class", "display_status",
+                   "display_order", "font_color", "background_color", "outline_color"], str(cols))
     try:
         con.execute("BEGIN")
         con.execute(
@@ -2525,13 +2602,13 @@ def main():
         "database_property_asof", "metadata_pair_asof", "source_asof", "license_asof",
         "source_license_asof", "metadata_role_asof", "object_metadata_link_asof",
         "value_metadata_link_asof", "entity_class_asof", "class_set_asof", "class_set_member_asof",
-        "entity_class_dimension_asof", "relevance_rule_asof", "entity_asof", "entity_location_asof",
+        "entity_class_dimension_asof", "relevance_rule_asof", "entity_asof", "entity_location_asof", "entity_layout_asof",
         "entity_element_asof", "alternative_asof", "scenario_asof",
         "scenario_alternative_asof", "entity_alternative_asof",
         "units_of_measure_asof", "parameter_value_list_asof", "list_value_asof",
         "parameter_definition_asof", "entity_parameter_unit_asof",
         "parameter_type_asof", "parameter_type_dimension_asof", "display_mode_asof",
-        "entity_class_display_mode_asof", "semantic_annotation_asof",
+        "entity_class_display_mode_asof", "direction_rule_asof", "semantic_annotation_asof",
         "value_scalar_asof", "value_long_asof", "value_array_asof",
         "definition_value_scalar_asof", "definition_value_long_asof",
         "definition_value_array_asof"]

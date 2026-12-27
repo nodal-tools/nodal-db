@@ -173,7 +173,7 @@ erDiagram
 
 ### Entity classes, class-sets, dimensions, entities, elements, locations
 
-From `schema/010_entities.sql`: `class_set`, `class_set_member`, `entity`, `entity_class`, `entity_class_dimension`, `entity_element`, `entity_location`, `relevance_rule`.
+From `schema/010_entities.sql`: `class_set`, `class_set_member`, `entity`, `entity_class`, `entity_class_dimension`, `entity_element`, `entity_layout`, `entity_location`, `relevance_rule`.
 
 ```mermaid
 erDiagram
@@ -212,6 +212,11 @@ erDiagram
         TINYINT position
         BIGINT element_entity_id FK
     }
+    entity_layout {
+        BIGINT entity_id FK
+        DOUBLE graph_x
+        DOUBLE graph_y
+    }
     entity_location {
         BIGINT entity_id FK
         DOUBLE lat
@@ -231,11 +236,12 @@ erDiagram
     entity_class_dimension }o..o| class_set : "dimension_class_set_id"
     entity_class_dimension }o..|| entity_class : "dimension_class_id, entity_class_id"
     entity_element }o..|| entity : "element_entity_id, entity_id"
+    entity_layout }o..|| entity : "entity_id"
     entity_location }o..|| entity : "entity_id"
     relevance_rule }o..|| entity_class : "entity_class_id, target_class_id"
 ```
 
-??? info "Columns: class_set, class_set_member, entity, entity_class, entity_class_dimension, entity_element, entity_location, relevance_rule"
+??? info "Columns: class_set, class_set_member, entity, entity_class, entity_class_dimension, entity_element, entity_layout, entity_location, relevance_rule"
 
     | Table | Column | Type | Null | Key |
     | --- | --- | --- | --- | --- |
@@ -280,6 +286,12 @@ erDiagram
     | `entity_element` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_element` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_element` | `version` | `INTEGER` |  |  |
+    | `entity_layout` | `entity_id` | `BIGINT` |  | FK |
+    | `entity_layout` | `graph_x` | `DOUBLE` |  |  |
+    | `entity_layout` | `graph_y` | `DOUBLE` |  |  |
+    | `entity_layout` | `valid_from_commit` | `BIGINT` |  | FK |
+    | `entity_layout` | `valid_to_commit` | `BIGINT` | yes | FK |
+    | `entity_layout` | `version` | `INTEGER` |  |  |
     | `entity_location` | `entity_id` | `BIGINT` |  | FK |
     | `entity_location` | `lat` | `DOUBLE` | yes |  |
     | `entity_location` | `lon` | `DOUBLE` | yes |  |
@@ -986,10 +998,17 @@ erDiagram
 
 ### Authored display modes
 
-From `schema/060_display.sql`: `display_mode`, `entity_class_display_mode`.
+From `schema/060_display.sql`: `direction_rule`, `display_mode`, `entity_class_display_mode`.
 
 ```mermaid
 erDiagram
+    direction_rule {
+        BIGINT entity_class_id FK
+        VARCHAR value_kind
+        VARCHAR value_text
+        VARCHAR direction
+        BIGINT parameter_definition_id FK
+    }
     display_mode {
         BIGINT id
         VARCHAR name
@@ -1002,15 +1021,26 @@ erDiagram
         INTEGER display_order
         VARCHAR font_color
         VARCHAR background_color
+        VARCHAR outline_color
     }
+    direction_rule }o..|| entity_class : "entity_class_id"
+    direction_rule }o..o| parameter_definition : "parameter_definition_id"
     entity_class_display_mode }o..|| display_mode : "display_mode_id"
     entity_class_display_mode }o..|| entity_class : "entity_class_id"
 ```
 
-??? info "Columns: display_mode, entity_class_display_mode"
+??? info "Columns: direction_rule, display_mode, entity_class_display_mode"
 
     | Table | Column | Type | Null | Key |
     | --- | --- | --- | --- | --- |
+    | `direction_rule` | `entity_class_id` | `BIGINT` |  | FK |
+    | `direction_rule` | `value_kind` | `VARCHAR` |  |  |
+    | `direction_rule` | `value_text` | `VARCHAR` |  |  |
+    | `direction_rule` | `direction` | `VARCHAR` |  |  |
+    | `direction_rule` | `parameter_definition_id` | `BIGINT` | yes | FK |
+    | `direction_rule` | `valid_from_commit` | `BIGINT` |  | FK |
+    | `direction_rule` | `valid_to_commit` | `BIGINT` | yes | FK |
+    | `direction_rule` | `version` | `INTEGER` |  |  |
     | `display_mode` | `id` | `BIGINT` |  |  |
     | `display_mode` | `name` | `VARCHAR` |  |  |
     | `display_mode` | `description` | `VARCHAR` | yes |  |
@@ -1023,6 +1053,7 @@ erDiagram
     | `entity_class_display_mode` | `display_order` | `INTEGER` | yes |  |
     | `entity_class_display_mode` | `font_color` | `VARCHAR` | yes |  |
     | `entity_class_display_mode` | `background_color` | `VARCHAR` | yes |  |
+    | `entity_class_display_mode` | `outline_color` | `VARCHAR` | yes |  |
     | `entity_class_display_mode` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_class_display_mode` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_class_display_mode` | `version` | `INTEGER` |  |  |

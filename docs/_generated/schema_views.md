@@ -15,6 +15,7 @@ From `schema/070_views_current.sql`.
 | `definition_value_array_current` | view | Current rows of `definition_value_array` |
 | `definition_value_long_current` | view | Current rows of `definition_value_long` |
 | `definition_value_scalar_current` | view | Current rows of `definition_value_scalar` |
+| `direction_rule_current` | view | Current rows of `direction_rule` |
 | `display_mode_current` | view | Current rows of `display_mode` |
 | `entity_alternative_current` | view | Current rows of `entity_alternative` |
 | `entity_class_current` | view | Current rows of `entity_class` |
@@ -22,6 +23,7 @@ From `schema/070_views_current.sql`.
 | `entity_class_display_mode_current` | view | Current rows of `entity_class_display_mode` |
 | `entity_current` | view | Current rows of `entity` |
 | `entity_element_current` | view | Current rows of `entity_element` |
+| `entity_layout_current` | view | Current rows of `entity_layout` |
 | `entity_location_current` | view | Current rows of `entity_location` |
 | `entity_parameter_unit_current` | view | Current rows of `entity_parameter_unit` |
 | `license_current` | view | Current rows of `license` |
@@ -60,6 +62,7 @@ From `schema/080_views_read.sql`.
 | `dataset_metadata` | view | Dataset-level metadata |
 | `entity_byname` | view | Every current entity with its direct elements by name |
 | `entity_class_display(mode_name)` | macro | Resolved per-mode class presentation (Spine-Toolbox #2492) |
+| `entity_details` | view | Every current entity once, with its own columns |
 | `object_metadata_named` | view | The live links of the dataset, the entities and the schema objects, by names |
 | `parameter_default_rows` | view | The declared scalar defaults by name |
 | `parameter_effective_unit` | view | Effective unit = override if present, else definition default |
@@ -130,6 +133,7 @@ From `schema/110_views_history.sql`.
 | `definition_value_array_asof(c)` | macro | Rows of `definition_value_array` as of commit `c` |
 | `definition_value_long_asof(c)` | macro | Rows of `definition_value_long` as of commit `c` |
 | `definition_value_scalar_asof(c)` | macro | Rows of `definition_value_scalar` as of commit `c` |
+| `direction_rule_asof(c)` | macro | Rows of `direction_rule` as of commit `c` |
 | `display_mode_asof(c)` | macro | Rows of `display_mode` as of commit `c` |
 | `entity_alternative_asof(c)` | macro | Rows of `entity_alternative` as of commit `c` |
 | `entity_asof(c)` | macro | Rows of `entity` as of commit `c` |
@@ -137,6 +141,7 @@ From `schema/110_views_history.sql`.
 | `entity_class_dimension_asof(c)` | macro | Rows of `entity_class_dimension` as of commit `c` |
 | `entity_class_display_mode_asof(c)` | macro | Rows of `entity_class_display_mode` as of commit `c` |
 | `entity_element_asof(c)` | macro | Rows of `entity_element` as of commit `c` |
+| `entity_layout_asof(c)` | macro | Rows of `entity_layout` as of commit `c` |
 | `entity_location_asof(c)` | macro | Rows of `entity_location` as of commit `c` |
 | `entity_parameter_unit_asof(c)` | macro | Rows of `entity_parameter_unit` as of commit `c` |
 | `history_untrusted_span` | view | Untrusted/stubbed history spans (left by the recovery protocol or the retention policy) |

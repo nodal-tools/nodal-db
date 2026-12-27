@@ -55,6 +55,10 @@ SELECT 'entity_location', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_location WHERE valid_to_commit IS NULL
   AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
 UNION ALL
+SELECT 'entity_layout', 'entity=' || entity_id, 'entity', entity_id
+FROM entity_layout WHERE valid_to_commit IS NULL
+  AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
+UNION ALL
 SELECT 'entity_alternative', 'entity=' || entity_id, 'entity', entity_id
 FROM entity_alternative WHERE valid_to_commit IS NULL
   AND entity_id NOT IN (SELECT id FROM entity WHERE valid_to_commit IS NULL)
@@ -268,6 +272,18 @@ SELECT 'entity_class_display_mode', 'mode=' || display_mode_id || ',class=' || e
        'entity_class', entity_class_id
 FROM entity_class_display_mode WHERE valid_to_commit IS NULL
   AND entity_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
+-- direction_rule FK intent to versioned entity_class / parameter_definition
+-- (deviation D1): writer-owned, closing with the class or the parameter.
+SELECT 'direction_rule', 'class=' || entity_class_id || ',kind=' || value_kind || ',value=' || value_text,
+       'entity_class', entity_class_id
+FROM direction_rule WHERE valid_to_commit IS NULL
+  AND entity_class_id NOT IN (SELECT id FROM entity_class WHERE valid_to_commit IS NULL)
+UNION ALL
+SELECT 'direction_rule', 'class=' || entity_class_id || ',kind=' || value_kind || ',value=' || value_text,
+       'parameter_definition', parameter_definition_id
+FROM direction_rule WHERE valid_to_commit IS NULL AND parameter_definition_id IS NOT NULL
+  AND parameter_definition_id NOT IN (SELECT id FROM parameter_definition WHERE valid_to_commit IS NULL)
 UNION ALL
 -- run FK intent to versioned entity / alternative (deviation D1; Decision 13).
 -- run is append-only so all its rows are "current"; the commit columns are
@@ -1176,7 +1192,8 @@ FROM (
     UNION ALL SELECT valid_to_commit FROM class_set_member UNION ALL SELECT valid_to_commit FROM entity_class_dimension
     UNION ALL SELECT valid_to_commit FROM relevance_rule
     UNION ALL SELECT valid_to_commit FROM entity UNION ALL SELECT valid_to_commit FROM entity_element
-    UNION ALL SELECT valid_to_commit FROM entity_location UNION ALL SELECT valid_to_commit FROM alternative
+    UNION ALL SELECT valid_to_commit FROM entity_location UNION ALL SELECT valid_to_commit FROM entity_layout
+    UNION ALL SELECT valid_to_commit FROM alternative
     UNION ALL SELECT valid_to_commit FROM scenario UNION ALL SELECT valid_to_commit FROM scenario_alternative
     UNION ALL SELECT valid_to_commit FROM entity_alternative
     UNION ALL SELECT valid_to_commit FROM units_of_measure UNION ALL SELECT valid_to_commit FROM parameter_value_list
@@ -1188,6 +1205,7 @@ FROM (
     UNION ALL SELECT valid_to_commit FROM definition_value_array
     UNION ALL SELECT valid_to_commit FROM display_mode
     UNION ALL SELECT valid_to_commit FROM entity_class_display_mode
+    UNION ALL SELECT valid_to_commit FROM direction_rule
     UNION ALL SELECT valid_to_commit FROM semantic_annotation
   )
 )

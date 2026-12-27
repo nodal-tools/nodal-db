@@ -665,7 +665,7 @@ fn erase_transaction_is_atomic_under_mid_txn_failure() {
 
 // --- (3) the consumer-shape guard sweep (acceptance 3) ------------------------
 
-/// All 36 as-of macros in 110_views_history.sql — keep in sync with the file
+/// All 38 as-of macros in 110_views_history.sql — keep in sync with the file
 /// (the sweep hard-fails if a macro vanishes, which is the point).
 const ASOF_MACROS: &[&str] = &[
     "database_property_asof",
@@ -683,6 +683,7 @@ const ASOF_MACROS: &[&str] = &[
     "relevance_rule_asof",
     "entity_asof",
     "entity_location_asof",
+    "entity_layout_asof",
     "entity_element_asof",
     "alternative_asof",
     "scenario_asof",
@@ -697,6 +698,7 @@ const ASOF_MACROS: &[&str] = &[
     "parameter_type_dimension_asof",
     "display_mode_asof",
     "entity_class_display_mode_asof",
+    "direction_rule_asof",
     "semantic_annotation_asof",
     "value_scalar_asof",
     "value_long_asof",
@@ -1238,7 +1240,7 @@ fn erase_refuses_schema_version_mismatch_cleanly() {
 
 // --- review 7: sweep list == catalog census ----------------------------------
 
-/// The hardcoded sweep lists (the 36 one-argument macros and the point
+/// The hardcoded sweep lists (the 38 one-argument macros and the point
 /// macros) must equal the live catalog's census of table macros with `_asof`
 /// anywhere in the name — a new as-of macro that never enters the guard
 /// sweep fails HERE, not never. (`value_timeline` / `history_untrusted_span`

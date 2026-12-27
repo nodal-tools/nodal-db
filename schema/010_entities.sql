@@ -166,8 +166,8 @@ CREATE TABLE entity_element (
 CREATE UNIQUE INDEX one_current_entity_element ON entity_element (cur_e, cur_p);
 
 -- Geographic position is model data, not presentation (SDP Part 1
--- `entity_location`); graph-layout pseudo-coordinates do NOT live here
--- (Decision 7).
+-- `entity_location`); graph-layout positions do NOT live here (Decision 7,
+-- amended 2026-12-27: they are `entity_layout`, below).
 CREATE TABLE entity_location (
   entity_id         BIGINT NOT NULL,
   lat               DOUBLE,    -- latitude, decimal degrees, WGS 84 (EPSG:4326), north positive
@@ -181,3 +181,20 @@ CREATE TABLE entity_location (
   cur_e BIGINT GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN entity_id END) VIRTUAL
 );
 CREATE UNIQUE INDEX one_current_entity_location ON entity_location (cur_e);
+
+-- Shared graph-layout position in abstract layout units: x right, y down.
+-- Presentation, not geography (entity_location); one position per entity
+-- (0-D or N-D), not per alternative (Decision 7, amended 2026-12-27). Its
+-- own table, so a drag never writes a new version of the entity or its
+-- location. Closes with its entity and never blocks a delete.
+CREATE TABLE entity_layout (
+  entity_id         BIGINT NOT NULL,
+  graph_x           DOUBLE NOT NULL,
+  graph_y           DOUBLE NOT NULL,
+  valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
+  valid_to_commit   BIGINT REFERENCES commit(id),
+  version           INTEGER NOT NULL DEFAULT 1,
+  CHECK (valid_to_commit IS NULL OR valid_to_commit > valid_from_commit),  -- span coherence (critique F2)
+  cur_e BIGINT GENERATED ALWAYS AS (CASE WHEN valid_to_commit IS NULL THEN entity_id END) VIRTUAL
+);
+CREATE UNIQUE INDEX one_current_entity_layout ON entity_layout (cur_e);

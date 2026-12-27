@@ -50,7 +50,7 @@ use crate::template::reconcile::{
 };
 use crate::text::nfc;
 use crate::text::NameFolds;
-use crate::types::{charset_ok, fold, ClassRole};
+use crate::types::{charset_ok, fold, ClassRole, Patch};
 
 /// Every name of `names` in NFC (the text rule, `text.rs`).
 fn nfc_all(names: &[String]) -> Vec<String> {
@@ -351,6 +351,74 @@ pub fn set_relevance_rule(
             class: class.to_string(),
             positions: positions.to_vec(),
             within: within.to_vec(),
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Patch the geographic location of entity `class`:`entity` in its own
+/// commit: the own-commit form of
+/// [`StructuralChange::SetEntityLocation`] (one applier), with its checks
+/// (lat and lon together, alt only with them, finite numbers, lat in
+/// [-90, 90], lon in [-180, 180]; `shape` stored byte for byte). Each field
+/// is a [`Patch`]: `Keep`, `Clear` or `Set`. Clearing the last field closes
+/// the row. Idempotent: an equal location burns no commit.
+///
+/// [`StructuralChange::SetEntityLocation`]: crate::types::StructuralChange::SetEntityLocation
+#[allow(clippy::too_many_arguments)]
+pub fn set_entity_location(
+    db: &Path,
+    class: &str,
+    entity: &str,
+    lat: Patch<f64>,
+    lon: Patch<f64>,
+    alt: Patch<f64>,
+    shape: Patch<String>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_entity_location {class}:{entity}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetEntityLocation {
+            class: class.to_string(),
+            entity: entity.to_string(),
+            lat,
+            lon,
+            alt,
+            shape,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Set (`Some((graph_x, graph_y))`) or clear (`None`) the graph-layout
+/// position of entity `class`:`entity` in its own commit: the own-commit
+/// form of [`StructuralChange::SetEntityLayout`] (one applier). Numbers
+/// must be finite. Idempotent: an equal position burns no commit.
+///
+/// [`StructuralChange::SetEntityLayout`]: crate::types::StructuralChange::SetEntityLayout
+pub fn set_entity_layout(
+    db: &Path,
+    class: &str,
+    entity: &str,
+    position: Option<(f64, f64)>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_entity_layout {class}:{entity}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetEntityLayout {
+            class: class.to_string(),
+            entity: entity.to_string(),
+            position,
         }],
         user,
         &msg,

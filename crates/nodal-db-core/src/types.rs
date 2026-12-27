@@ -1099,6 +1099,75 @@ pub enum StructuralChange {
         positions: Vec<u32>,
         within: Vec<RelevanceSource>,
     },
+    /// Patch the geographic location of one entity (0-D or N-D) of
+    /// `class`: the `entity_location` row. Each field is a [`Patch`]:
+    /// `Keep` leaves the stored field, `Clear` empties it, `Set` writes it.
+    /// The resulting row must have `lat` and `lon` both set or both empty,
+    /// and `alt` only with them; numbers must be finite, `lat` in
+    /// [-90, 90] and `lon` in [-180, 180] (decimal degrees, WGS 84), and
+    /// -0.0 is stored as 0.0. `shape` (a geometry document, e.g. GeoJSON)
+    /// is stored byte for byte, never parsed; it may stand alone. A row
+    /// left with all four fields empty is closed. Strict names: the class
+    /// and the entity must exist (an entity created earlier in the call
+    /// counts; after a rename of this call, address it by its new name).
+    /// Outcome [`StructuralKind::Location`] with the entity id: `Created`,
+    /// `Updated`, `Cleared` or `NoOp`.
+    SetEntityLocation {
+        class: String,
+        entity: String,
+        #[serde(default)]
+        lat: Patch<f64>,
+        #[serde(default)]
+        lon: Patch<f64>,
+        #[serde(default)]
+        alt: Patch<f64>,
+        #[serde(default)]
+        shape: Patch<String>,
+    },
+    /// Set (`Some((graph_x, graph_y))`) or clear (`None`) the shared
+    /// graph-layout position of one entity (0-D or N-D) of `class`: the
+    /// `entity_layout` row, in abstract layout units (x right, y down; no
+    /// range limit), not per alternative. Numbers must be finite; -0.0 is
+    /// stored as 0.0. Never touches the entity or its location. Strict
+    /// names, as [`StructuralChange::SetEntityLocation`]. Outcome
+    /// [`StructuralKind::Layout`] with the entity id: `Created`, `Updated`,
+    /// `Cleared` or `NoOp`.
+    SetEntityLayout {
+        class: String,
+        entity: String,
+        position: Option<(f64, f64)>,
+    },
+}
+
+/// One field of a patch: leave the stored value alone (`Keep`, the
+/// default), remove it (`Clear`), or write this value (`Set`). In the
+/// Python skin a key that is absent is `Keep` and `None` is `Clear`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Patch<T> {
+    #[default]
+    Keep,
+    Clear,
+    Set(T),
+}
+
+impl<T> Patch<T> {
+    /// The field after the patch, given the stored one.
+    pub fn apply(self, current: Option<T>) -> Option<T> {
+        match self {
+            Patch::Keep => current,
+            Patch::Clear => None,
+            Patch::Set(v) => Some(v),
+        }
+    }
+
+    /// The value a `Set` writes.
+    pub fn set_value(&self) -> Option<&T> {
+        match self {
+            Patch::Set(v) => Some(v),
+            _ => None,
+        }
+    }
 }
 
 /// One source of a relevance rule ([`StructuralChange::SetRelevanceRule`]):
@@ -1262,6 +1331,12 @@ pub enum StructuralKind {
     Parameter,
     /// A relevance rule; the outcome id is the ruled class's id.
     RelevanceRule,
+    /// An entity's geographic location (`entity_location`); the outcome id
+    /// is the entity's id.
+    Location,
+    /// An entity's graph-layout position (`entity_layout`); the outcome id
+    /// is the entity's id.
+    Layout,
 }
 
 impl StructuralKind {
@@ -1277,6 +1352,8 @@ impl StructuralKind {
             StructuralKind::Class => "class",
             StructuralKind::Parameter => "parameter",
             StructuralKind::RelevanceRule => "relevance_rule",
+            StructuralKind::Location => "location",
+            StructuralKind::Layout => "layout",
         }
     }
 }

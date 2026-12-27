@@ -85,8 +85,14 @@ pub mod object_delete;
 #[doc(hidden)]
 pub mod entity_tuple;
 
+// The writers of entity locations and graph-layout positions.
+mod entity_position;
+
 #[doc(hidden)]
 pub mod entity_rename_set;
+
+#[doc(hidden)]
+pub mod entity_layout_set;
 
 pub mod purge;
 

@@ -585,6 +585,23 @@ pub fn commit(
                 i += n;
                 continue;
             }
+            // A run of SetEntityLayout items (a moved selection) likewise.
+            if crate::entity_layout_set::takes_set_path(&structural[i..]) {
+                let n = crate::entity_layout_set::layout_run_len(&structural[i..]);
+                crate::entity_layout_set::apply_layout_run(
+                    conn,
+                    commit_id,
+                    i,
+                    &structural[i..i + n],
+                    &mut report,
+                    &mut structural_folds,
+                    &mut calls,
+                    &mut touches,
+                    &mut tuples,
+                )?;
+                i += n;
+                continue;
+            }
             apply_structural(
                 conn,
                 commit_id,
@@ -1029,6 +1046,12 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             dims.iter_mut().for_each(|d| n.nfc_in_place(d));
         }
         StructuralChange::SetClassRole { class, .. } => n.nfc_in_place(class),
+        // `shape` is a document, not a name: stored byte for byte.
+        StructuralChange::SetEntityLocation { class, entity, .. }
+        | StructuralChange::SetEntityLayout { class, entity, .. } => {
+            n.nfc_in_place(class);
+            n.nfc_in_place(entity);
+        }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             n.nfc_in_place(class);
             within.iter_mut().for_each(|w| n.nfc_in_place(&mut w.class));

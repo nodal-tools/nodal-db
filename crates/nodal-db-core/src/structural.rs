@@ -319,6 +319,29 @@ fn apply_one(
             }
             (StructuralKind::RelevanceRule, id, e)
         }
+        StructuralChange::SetEntityLocation {
+            class,
+            entity,
+            lat,
+            lon,
+            alt,
+            shape,
+        } => {
+            let (id, e) = crate::entity_position::apply_set_entity_location(
+                conn, c, class, entity, lat, lon, alt, shape, folds,
+            )?;
+            (StructuralKind::Location, id, e)
+        }
+        StructuralChange::SetEntityLayout {
+            class,
+            entity,
+            position,
+        } => {
+            let (id, e) = crate::entity_position::apply_set_entity_layout(
+                conn, c, class, entity, *position, folds,
+            )?;
+            (StructuralKind::Layout, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -400,6 +423,11 @@ impl CallTouches {
                     self.row_refs.insert((ObjectKind::Alternative, a));
                 }
             }
+            // The location or layout row points at its entity.
+            StructuralChange::SetEntityLocation { .. }
+            | StructuralChange::SetEntityLayout { .. } => {
+                self.row_refs.insert((ObjectKind::Entity, object_id));
+            }
             _ => {}
         }
         Ok(())
@@ -441,7 +469,10 @@ impl CallTouches {
                     self.activations.insert((object_id, a));
                 }
             }
-            StructuralChange::CreateEntity { .. } | StructuralChange::RenameEntity { .. } => {
+            StructuralChange::CreateEntity { .. }
+            | StructuralChange::RenameEntity { .. }
+            | StructuralChange::SetEntityLocation { .. }
+            | StructuralChange::SetEntityLayout { .. } => {
                 self.entities.insert(object_id);
             }
             StructuralChange::CreateClass { .. }
@@ -624,7 +655,9 @@ impl CallRenames {
             Ok(())
         };
         match change {
-            StructuralChange::SetEntityActivation { class, entity, .. } => by_class(class, entity)?,
+            StructuralChange::SetEntityActivation { class, entity, .. }
+            | StructuralChange::SetEntityLocation { class, entity, .. }
+            | StructuralChange::SetEntityLayout { class, entity, .. } => by_class(class, entity)?,
             StructuralChange::RenameEntity { class, current, .. } => by_class(class, current)?,
             StructuralChange::CreateEntity {
                 class, elements, ..
@@ -2759,6 +2792,18 @@ pub(crate) fn prepare_structural(
             StructuralChange::SetClassRole { class, .. } if clash_class(class) => {
                 return Err(orphan("class", class));
             }
+            // A location or layout row of an entity deleted in the same
+            // call (by name, or with its class), a clear included, as for
+            // activations.
+            StructuralChange::SetEntityLocation { class, entity, .. }
+            | StructuralChange::SetEntityLayout { class, entity, .. } => {
+                if clash_class(class) {
+                    return Err(orphan("class", class));
+                }
+                if clash_entity(class, entity) {
+                    return Err(orphan("entity", entity));
+                }
+            }
             StructuralChange::CreateClass { name, dims, .. } => {
                 if clash_class(name) {
                     return Err(orphan("class", name));
@@ -2867,6 +2912,27 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             Ok(())
         }
         StructuralChange::SetClassRole { class, .. } => require_nonempty("class", class),
+        StructuralChange::SetEntityLocation {
+            class,
+            entity,
+            lat,
+            lon,
+            alt,
+            ..
+        } => {
+            require_nonempty("class", class)?;
+            require_nonempty("entity", entity)?;
+            crate::entity_position::validate_location(class, entity, lat, lon, alt)
+        }
+        StructuralChange::SetEntityLayout {
+            class,
+            entity,
+            position,
+        } => {
+            require_nonempty("class", class)?;
+            require_nonempty("entity", entity)?;
+            crate::entity_position::validate_layout(class, entity, *position)
+        }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             require_nonempty("class", class)?;
             within

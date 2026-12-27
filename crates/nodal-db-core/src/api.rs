@@ -1002,7 +1002,13 @@ pub fn commit(
 fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
     match ch {
         StructuralChange::CreateAlternative { name, .. }
-        | StructuralChange::CreateScenario { name, .. } => n.nfc_in_place(name),
+        | StructuralChange::CreateScenario { name, .. }
+        | StructuralChange::CreateDisplayMode { name, .. } => n.nfc_in_place(name),
+        // Colours are checked against an ASCII form, not normalized.
+        StructuralChange::SetClassDisplay { mode, class, .. } => {
+            n.nfc_in_place(mode);
+            n.nfc_in_place(class);
+        }
         StructuralChange::RenameAlternative {
             current, new_name, ..
         }

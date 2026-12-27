@@ -50,7 +50,7 @@ use crate::template::reconcile::{
 };
 use crate::text::nfc;
 use crate::text::NameFolds;
-use crate::types::{charset_ok, fold, ClassRole, Patch};
+use crate::types::{charset_ok, fold, ClassRole, DisplayStatus, Patch};
 
 /// Every name of `names` in NFC (the text rule, `text.rs`).
 fn nfc_all(names: &[String]) -> Vec<String> {
@@ -419,6 +419,75 @@ pub fn set_entity_layout(
             class: class.to_string(),
             entity: entity.to_string(),
             position,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Idempotent display-mode creation: create the mode `name` when absent
+/// (with `description`), return the existing mode's id otherwise (the
+/// description applies on creation only; names compare by the fold). The
+/// own-commit form of [`StructuralChange::CreateDisplayMode`] (one
+/// applier). An existing mode burns no commit.
+///
+/// [`StructuralChange::CreateDisplayMode`]: crate::types::StructuralChange::CreateDisplayMode
+pub fn create_display_mode(
+    db: &Path,
+    name: &str,
+    description: Option<&str>,
+    user: &str,
+) -> Result<i64, DbError> {
+    require_user(user)?;
+    let msg = format!("create_display_mode {name}");
+    let r = crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::CreateDisplayMode {
+            name: name.to_string(),
+            description: description.map(str::to_string),
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )?;
+    Ok(r.structural[0].id)
+}
+
+/// Patch the presentation of `class` in display mode `mode` in its own
+/// commit: the own-commit form of [`StructuralChange::SetClassDisplay`]
+/// (one applier), with its checks (colours `RRGGBB` or `#RRGGBB`, stored
+/// as `#rrggbb`; `display_order` fits an INTEGER; the mode and the class
+/// must exist). `display_status` `None` keeps the stored status; the other
+/// fields are [`Patch`]es. A row left visible with no order and no colour
+/// is closed. Idempotent: an equal row burns no commit.
+///
+/// [`StructuralChange::SetClassDisplay`]: crate::types::StructuralChange::SetClassDisplay
+#[allow(clippy::too_many_arguments)]
+pub fn set_class_display(
+    db: &Path,
+    mode: &str,
+    class: &str,
+    display_status: Option<DisplayStatus>,
+    display_order: Patch<i64>,
+    font_color: Patch<String>,
+    background_color: Patch<String>,
+    outline_color: Patch<String>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_class_display {mode}/{class}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetClassDisplay {
+            mode: mode.to_string(),
+            class: class.to_string(),
+            display_status,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
         }],
         user,
         &msg,

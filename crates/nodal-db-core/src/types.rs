@@ -1137,6 +1137,79 @@ pub enum StructuralChange {
         entity: String,
         position: Option<(f64, f64)>,
     },
+    /// Idempotent create of a display mode (a named set of per-class
+    /// presentation, read by `entity_class_display(mode_name)`; the
+    /// editor's colours live in the mode `default`). As
+    /// [`StructuralChange::CreateAlternative`]: an existing (folded) name
+    /// is a `NoOp` with its id; `description` applies on create only.
+    /// Outcome [`StructuralKind::DisplayMode`] with the mode id.
+    CreateDisplayMode {
+        name: String,
+        description: Option<String>,
+    },
+    /// Patch the presentation of `class` in display mode `mode`: the
+    /// `entity_class_display_mode` row. `display_status` `None` keeps the
+    /// stored status (`Visible` when there is no row); the other fields are
+    /// [`Patch`]es. Colours are `RRGGBB` or `#RRGGBB` in any case, stored
+    /// as `#rrggbb` (the same colour in another spelling is a `NoOp`);
+    /// `font_color` is the text colour, `background_color` the fill,
+    /// `outline_color` the outline. `display_order` must fit an INTEGER. A
+    /// row left visible, with no order and no colour, is closed. Strict
+    /// names: the mode and the class must exist (created earlier in the
+    /// call counts; after a rename of this call, address the class by its
+    /// new name); the mode is never created here. Outcome
+    /// [`StructuralKind::ClassDisplay`] with the class id: `Created`,
+    /// `Updated`, `Cleared` or `NoOp`.
+    SetClassDisplay {
+        mode: String,
+        class: String,
+        #[serde(default)]
+        display_status: Option<DisplayStatus>,
+        #[serde(default)]
+        display_order: Patch<i64>,
+        #[serde(default)]
+        font_color: Patch<String>,
+        #[serde(default)]
+        background_color: Patch<String>,
+        #[serde(default)]
+        outline_color: Patch<String>,
+    },
+}
+
+/// The visibility of a class in a display mode
+/// (`entity_class_display_mode.display_status`): shown, hidden, or shown
+/// greyed out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayStatus {
+    /// Shown (the default of a class without a row).
+    #[default]
+    Visible,
+    /// Not shown.
+    Hidden,
+    /// Shown greyed out.
+    GreyedOut,
+}
+
+impl DisplayStatus {
+    /// The stored tag (`'visible'`, `'hidden'`, `'greyed_out'`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            DisplayStatus::Visible => "visible",
+            DisplayStatus::Hidden => "hidden",
+            DisplayStatus::GreyedOut => "greyed_out",
+        }
+    }
+
+    /// Parse a stored or user-given tag (case-insensitive).
+    pub fn parse(s: &str) -> Option<DisplayStatus> {
+        match fold(s.trim()).as_str() {
+            "visible" => Some(DisplayStatus::Visible),
+            "hidden" => Some(DisplayStatus::Hidden),
+            "greyed_out" => Some(DisplayStatus::GreyedOut),
+            _ => None,
+        }
+    }
 }
 
 /// One field of a patch: leave the stored value alone (`Keep`, the
@@ -1337,6 +1410,11 @@ pub enum StructuralKind {
     /// An entity's graph-layout position (`entity_layout`); the outcome id
     /// is the entity's id.
     Layout,
+    /// A display mode (`display_mode`); the outcome id is the mode's id.
+    DisplayMode,
+    /// A class's presentation in a display mode
+    /// (`entity_class_display_mode`); the outcome id is the class's id.
+    ClassDisplay,
 }
 
 impl StructuralKind {
@@ -1354,6 +1432,8 @@ impl StructuralKind {
             StructuralKind::RelevanceRule => "relevance_rule",
             StructuralKind::Location => "location",
             StructuralKind::Layout => "layout",
+            StructuralKind::DisplayMode => "display_mode",
+            StructuralKind::ClassDisplay => "class_display",
         }
     }
 }

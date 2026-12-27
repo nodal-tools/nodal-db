@@ -342,6 +342,36 @@ fn apply_one(
             )?;
             (StructuralKind::Layout, id, e)
         }
+        StructuralChange::CreateDisplayMode { name, description } => {
+            let (id, e) = crate::class_display::apply_create_display_mode(
+                conn,
+                c,
+                name,
+                description.as_deref(),
+                folds,
+            )?;
+            (StructuralKind::DisplayMode, id, e)
+        }
+        StructuralChange::SetClassDisplay {
+            mode,
+            class,
+            display_status,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
+        } => {
+            let patch = crate::class_display::DisplayPatch {
+                display_status: *display_status,
+                display_order,
+                font_color,
+                background_color,
+                outline_color,
+            };
+            let (id, e) =
+                crate::class_display::apply_set_class_display(conn, c, mode, class, &patch, folds)?;
+            (StructuralKind::ClassDisplay, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -428,6 +458,11 @@ impl CallTouches {
             | StructuralChange::SetEntityLayout { .. } => {
                 self.row_refs.insert((ObjectKind::Entity, object_id));
             }
+            // The display row points at its class (and at its mode, which
+            // no delete reaches).
+            StructuralChange::SetClassDisplay { .. } => {
+                self.row_refs.insert((ObjectKind::Class, object_id));
+            }
             _ => {}
         }
         Ok(())
@@ -478,9 +513,12 @@ impl CallTouches {
             StructuralChange::CreateClass { .. }
             | StructuralChange::RenameClass { .. }
             | StructuralChange::SetClassRole { .. }
-            | StructuralChange::SetRelevanceRule { .. } => {
+            | StructuralChange::SetRelevanceRule { .. }
+            | StructuralChange::SetClassDisplay { .. } => {
                 self.classes.insert(object_id);
             }
+            // No purge scope reaches a display mode.
+            StructuralChange::CreateDisplayMode { .. } => {}
             StructuralChange::CreateParameter { .. } | StructuralChange::RenameParameter { .. } => {
                 self.parameters.insert(object_id);
             }
@@ -2792,6 +2830,11 @@ pub(crate) fn prepare_structural(
             StructuralChange::SetClassRole { class, .. } if clash_class(class) => {
                 return Err(orphan("class", class));
             }
+            // A display row of a class deleted in the same call by name, a
+            // clear included, as for activations.
+            StructuralChange::SetClassDisplay { class, .. } if clash_class(class) => {
+                return Err(orphan("class", class));
+            }
             // A location or layout row of an entity deleted in the same
             // call (by name, or with its class), a clear included, as for
             // activations.
@@ -2932,6 +2975,28 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             require_nonempty("class", class)?;
             require_nonempty("entity", entity)?;
             crate::entity_position::validate_layout(class, entity, *position)
+        }
+        StructuralChange::CreateDisplayMode { name, .. } => require_nonempty("display mode", name),
+        StructuralChange::SetClassDisplay {
+            mode,
+            class,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
+            ..
+        } => {
+            require_nonempty("display mode", mode)?;
+            require_nonempty("class", class)?;
+            crate::class_display::validate_display(
+                class,
+                display_order,
+                [
+                    ("font_color", font_color),
+                    ("background_color", background_color),
+                    ("outline_color", outline_color),
+                ],
+            )
         }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             require_nonempty("class", class)?;

@@ -88,6 +88,9 @@ pub mod entity_tuple;
 // The writers of entity locations and graph-layout positions.
 mod entity_position;
 
+// The writers of display modes and class presentation (colours).
+mod class_display;
+
 #[doc(hidden)]
 pub mod entity_rename_set;
 

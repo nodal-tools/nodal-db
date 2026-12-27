@@ -1,4 +1,5 @@
-//! End-to-end CLI test for `nodal-db class set-role` (the core behaviour is
+//! End-to-end CLI tests for `nodal-db class set-role`, `set-relevance` and
+//! `set-display` (the core behaviour is
 //! covered by the core's `tests/membership_roles.rs` and
 //! `tests/link_roles.rs`; this pins the CLI surface: arguments, the
 //! refusals and the report).
@@ -259,4 +260,77 @@ fn set_relevance_sets_and_drops_a_rule_and_reports_violations() {
         out.contains("no relevance rule on positions [2, 3]"),
         "{out}"
     );
+}
+
+#[test]
+fn set_display_sets_and_clears_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("d.duckdb");
+    let (ok, _, err) = run(bin().arg("init").arg(&db));
+    assert!(ok, "{err}");
+    ensure_class(&db, "node", &[], "t").unwrap();
+    let disp = |args: &[&str]| run(bin().args(["class", "set-display"]).arg(&db).args(args));
+    let read = || -> Vec<Option<String>> {
+        let conn = Connection::open(&db).unwrap();
+        let r = conn
+            .query_row(
+                "SELECT display_status, display_order::VARCHAR, font_color, \
+                        background_color, outline_color \
+                 FROM entity_class_display('default') WHERE entity_class = 'node'",
+                [],
+                |r| Ok((0..5).map(|i| r.get(i).unwrap()).collect()),
+            )
+            .unwrap();
+        conn.close().unwrap();
+        r
+    };
+    // No mode yet: refused, naming it.
+    let (ok, _, err) = disp(&["node", "--font-color", "000000"]);
+    assert!(
+        !ok && err.contains("display mode") && err.contains("not found"),
+        "{err}"
+    );
+    let (ok, out, err) = disp(&[
+        "node",
+        "--create-mode",
+        "--font-color",
+        "FFE0B0",
+        "--outline-color",
+        "#804000",
+        "--display-order",
+        "2",
+    ]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("class 'node' in display mode 'default': set"),
+        "{out}"
+    );
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        read(),
+        [
+            some("visible"),
+            some("2"),
+            some("#ffe0b0"),
+            None,
+            some("#804000")
+        ]
+    );
+    let (ok, out, err) = disp(&["node", "--create-mode", "--font-color", "#ffe0b0"]);
+    assert!(ok && out.contains(": unchanged"), "{out}{err}");
+    let (ok, _, err) = disp(&["node", "--outline-color", "blue"]);
+    assert!(!ok && err.contains("outline_color"), "{err}");
+    let (ok, _, err) = disp(&["node", "--display-status", "shown"]);
+    assert!(!ok && err.contains("--display-status"), "{err}");
+    let (ok, out, err) = disp(&[
+        "node",
+        "--font-color",
+        "none",
+        "--outline-color",
+        "none",
+        "--display-order",
+        "none",
+    ]);
+    assert!(ok && out.contains(": cleared"), "{out}{err}");
+    assert_eq!(read(), [some("visible"), None, None, None, None]);
 }

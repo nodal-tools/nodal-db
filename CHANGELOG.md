@@ -172,8 +172,7 @@ rules that every save must satisfy.
   Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
   `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
   and `audit_health` cover both tables; compaction and the history-free
-  extract carry them. The colour and direction write APIs follow in later
-  changes.
+  extract carry them. The direction write API follows in a later change.
 - **Write entity locations and graph positions.** New structural changes
   `SetEntityLocation { class, entity, lat, lon, alt, shape }` (each field
   a new `Patch<T>`: `Keep`, `Clear` or `Set`; `lat` and `lon` together,
@@ -188,6 +187,24 @@ rules that every save must satisfy.
   object delete that reaches the entity in one save are refused. A run of
   `SetEntityLayout` items (a moved selection) is applied as one batch:
   1000 moves on a file of 10^4 entities commit in well under a second.
+- **Write class colours.** New structural changes
+  `CreateDisplayMode { name, description }` (idempotent, unique by name
+  fold, like `CreateAlternative`) and `SetClassDisplay { mode, class,
+  display_status, display_order, font_color, background_color,
+  outline_color }` (`display_status` a new `DisplayStatus`: `Visible`,
+  `Hidden` or `GreyedOut`, `None` keeps; the other fields `Patch`es),
+  outcome kinds `DisplayMode` (the mode id) and `ClassDisplay` (the class
+  id). Colours are `RRGGBB` or `#RRGGBB` in any case, stored as
+  `#rrggbb`; anything else is refused, naming the class and the column. A
+  class left visible with no order and no colour has no row. Strict
+  names: the mode is never created by `SetClassDisplay`. The editor's
+  colours live in the mode `default`; read them with
+  `entity_class_display('default')`. Python ops and methods
+  `create_display_mode` / `set_class_display` (a key left out keeps the
+  field, `None` clears it), Rust verbs of the same names, and the CLI
+  command `nodal-db class set-display` (`--create-mode` creates the mode in
+  the same commit). Setting a class's display and deleting the class in
+  one save is refused.
 - **`entity_details`, a stable view:** one row per current entity with
   `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
   graph_y)`, its location and graph position joined (NULL where

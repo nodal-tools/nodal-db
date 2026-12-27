@@ -1114,6 +1114,52 @@ element of an N-D entity) in one save is refused. A save of many
 `set_entity_layout` items, such as a moved selection, is written as one
 batch.
 
+### Class colours
+
+A class has a text colour, a fill and an outline, plus a visibility and an
+order, per **display mode**. The editor's colours live in the mode
+`default`. Read them with `entity_class_display('default')`: one row per
+current class, its colours or NULL (no rows when the file has no mode
+`default`).
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "create_display_mode", "name": "default"},
+        {"op": "set_class_display", "mode": "default", "class": "node",
+         "font_color": "#000000", "background_color": "FFE0B0",
+         "outline_color": "#804000"},
+    ], user="alice")
+    db.set_class_display("default", "node", display_status="greyed_out",
+                         outline_color=None, user="alice")
+    ```
+
+=== "Rust"
+
+    `StructuralChange::CreateDisplayMode { name, description }` and
+    `StructuralChange::SetClassDisplay { mode, class, display_status,
+    display_order, font_color, background_color, outline_color }`
+    (`display_status` an `Option<DisplayStatus>`, `None` keeps; the other
+    fields `Patch`es), or the own-commit verbs `verbs::create_display_mode`
+    and `verbs::set_class_display`.
+
+=== "CLI"
+
+    `nodal-db class set-display model.duckdb node --create-mode
+    --font-color 000000 --background-color FFE0B0 --outline-color none`
+
+Creating a mode is idempotent: an existing name (in any case) is a no-op.
+A display change is a patch: a field left out stays as stored, `None` (or
+`none` on the command line) clears it. Colours are `RRGGBB` or `#RRGGBB`
+in any case and are stored as `#rrggbb`; anything else is refused. A class
+left visible, with no order and no colour, has no row. The mode and the
+class must exist (setting a display never creates the mode); the outcome
+kinds are `display_mode`, with the mode id, and `class_display`, with the
+class id. The colours follow a class rename and close with the class
+without blocking its delete. Setting a class's display and deleting the
+class in one save is refused.
+
 ### Renaming objects and editing descriptions
 
 Five structural changes rename an object or revise its description:

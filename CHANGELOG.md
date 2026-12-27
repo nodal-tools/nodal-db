@@ -172,7 +172,7 @@ rules that every save must satisfy.
   Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
   `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
   and `audit_health` cover both tables; compaction and the history-free
-  extract carry them. The direction write API follows in a later change.
+  extract carry them.
 - **Write entity locations and graph positions.** New structural changes
   `SetEntityLocation { class, entity, lat, lon, alt, shape }` (each field
   a new `Patch<T>`: `Keep`, `Clear` or `Set`; `lat` and `lon` together,
@@ -205,6 +205,27 @@ rules that every save must satisfy.
   command `nodal-db class set-display` (`--create-mode` creates the mode in
   the same commit). Setting a class's display and deleting the class in
   one save is refused.
+- **Declare arc direction.** New structural change
+  `SetClassDirection { class, direction }` (`direction` a new
+  `ClassDirection { default, parameter, values }` or `None` to drop the
+  rule; directions a new `Direction`: `None`, `Forward`, `Reverse`,
+  `Both`), outcome kind `ClassDirection` (the class id). Declarative: the
+  class's rule becomes exactly the declaration, a fixed direction (no
+  parameter) or a default plus the directions mapped to string, bool or
+  int values of one parameter of the class. Refused: a class with fewer
+  than two dimensions, an unknown parameter, values without a parameter or
+  a parameter without values, a value of a kind the parameter does not
+  declare as a scalar type or outside its value list, a value mapped
+  twice, a float, date-time or duration value. String values are stored
+  and compared byte for byte. A rule of only `none` is no rule. New stable
+  view `class_direction (class_id, class, parameter, value_kind,
+  value_text, direction)`. Python op and method `set_class_direction` (the
+  rule as a dict `{"default", "parameter", "values": [{"value",
+  "direction"}]}`, `None` drops it), Rust verb `verbs::set_class_direction`,
+  CLI command `nodal-db class set-direction` (`--default`, `--parameter`,
+  `--map KIND:VALUE=DIRECTION`). Setting a rule and deleting its class,
+  or the parameter it names, in one save is refused; dropping the rule
+  lets a `cascade: false` delete of its parameter through.
 - **`entity_details`, a stable view:** one row per current entity with
   `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
   graph_y)`, its location and graph position joined (NULL where

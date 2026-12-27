@@ -27,6 +27,7 @@ fn cli_help_has_no_private_spec_refs() {
         &["class", "--help"],
         &["class", "set-role", "--help"],
         &["class", "set-display", "--help"],
+        &["class", "set-direction", "--help"],
         &["maintain", "--help"],
         &["maintain", "compact", "--help"],
         &["maintain", "refresh-views", "--help"],

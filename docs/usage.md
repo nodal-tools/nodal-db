@@ -1160,6 +1160,77 @@ class id. The colours follow a class rename and close with the class
 without blocking its delete. Setting a class's display and deleting the
 class in one save is refused.
 
+### Arc direction
+
+A class of two or more dimensions can declare the **direction** of its
+arcs (its entities, drawn as arcs between their elements): `none`,
+`forward`, `reverse` or `both`. Read the rules from the `class_direction`
+view: one row per rule row, `(class_id, class, parameter, value_kind,
+value_text, direction)`.
+
+- `forward` = from the lower to the higher element position; `reverse` =
+  the opposite; `both` = two-way; `none` = an arc with no direction mark.
+- If a client shows only some elements of an entity, the order among the
+  shown ones counts.
+- An entity's direction is the one mapped to its value of the parameter.
+  With no value, a cleared value or an unmapped value, it is the rule's
+  default. The parameter's own default value is not used.
+- A class without a rule is `none`.
+- The rule is per class. The value may differ per alternative: the client
+  resolves it like any other value. The core computes no direction
+  itself.
+
+A rule is fixed (a default only: in `unit__inputNode (unit, node)` the
+flow runs from node to unit, so its rule is a fixed `reverse`) or maps
+values of one parameter of the class, with the default for the rest.
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "set_class_direction", "class": "unit__inputNode",
+         "direction": {"default": "reverse"}},
+        {"op": "set_class_direction", "class": "connection",
+         "direction": {"default": "both", "parameter": "transfer_method",
+                       "values": [{"value": "one_way", "direction": "forward"}]}},
+    ], user="alice")
+    db.set_class_direction("connection", None, user="alice")  # drop
+    ```
+
+=== "Rust"
+
+    `StructuralChange::SetClassDirection { class, direction }`, with
+    `direction` an `Option<ClassDirection>` (`None` drops the rule) and
+    `ClassDirection { default, parameter, values }` (`values` a list of
+    `(ScalarValue, Direction)`), or the own-commit verb
+    `verbs::set_class_direction`.
+
+=== "CLI"
+
+    `nodal-db class set-direction model.duckdb connection --default both
+    --parameter transfer_method --map string:one_way=forward`
+
+The change is declarative: after it, the class's rule is exactly the
+declaration (the order of `values` does not matter, and declaring the
+same rule again is a no-op). Rows are a `default` row and one row per
+mapped value (`value_kind` `string`, `bool` or `int`; `value_text` the
+string as given, `true`/`false`, or a decimal integer); a value mapped to
+`none` is stored. A rule that says only `none` (default `none`, no
+parameter) is no rule. Refused: a class with fewer than two dimensions,
+a parameter that is not one of the class's, values without a parameter
+or a parameter without values, a value of a kind the parameter does not
+declare as a scalar type or outside its value list, a value mapped
+twice, and float, date-time or duration values. String values are data:
+they are compared and stored byte for byte (no case folding, no Unicode
+normalization). The class and the parameter must exist (created earlier
+in the same save counts); the outcome kind is `class_direction`, with the
+class id. The rule follows class and parameter renames and closes with
+the class without blocking its delete; it does block a delete of its
+parameter without `cascade` (with `cascade`, the class's whole rule
+closes). Setting a rule and deleting its class, or the parameter it
+names, in one save is refused; dropping the rule in the same save lets
+the parameter's delete through.
+
 ### Renaming objects and editing descriptions
 
 Five structural changes rename an object or revise its description:

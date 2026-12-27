@@ -1,5 +1,5 @@
-//! End-to-end CLI tests for `nodal-db class set-role`, `set-relevance` and
-//! `set-display` (the core behaviour is
+//! End-to-end CLI tests for `nodal-db class set-role`, `set-relevance`,
+//! `set-display` and `set-direction` (the core behaviour is
 //! covered by the core's `tests/membership_roles.rs` and
 //! `tests/link_roles.rs`; this pins the CLI surface: arguments, the
 //! refusals and the report).
@@ -333,4 +333,99 @@ fn set_display_sets_and_clears_colours() {
     ]);
     assert!(ok && out.contains(": cleared"), "{out}{err}");
     assert_eq!(read(), [some("visible"), None, None, None, None]);
+}
+
+#[test]
+fn set_direction_declares_fixed_and_mapped_rules() {
+    use nodal_db_core::template::ir::TypeDecl;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("d.duckdb");
+    let (ok, _, err) = run(bin().arg("init").arg(&db));
+    assert!(ok, "{err}");
+    ensure_class(&db, "node", &[], "t").unwrap();
+    ensure_class(&db, "unit", &[], "t").unwrap();
+    ensure_class(&db, "flow", &["unit".into(), "node".into()], "t").unwrap();
+    for (name, kind) in [("mode", "string"), ("on", "bool"), ("n", "int")] {
+        nodal_db_core::api::commit_structural(
+            &db,
+            vec![nodal_db_core::types::StructuralChange::CreateParameter {
+                class: "flow".into(),
+                name: name.into(),
+                types: vec![TypeDecl {
+                    kind: kind.into(),
+                    dims: None,
+                }],
+                value_list: None,
+                description: None,
+            }],
+            "t",
+            "p",
+            nodal_db_core::types::WriteOptions::default(),
+        )
+        .unwrap();
+    }
+    let set = |args: &[&str]| run(bin().args(["class", "set-direction"]).arg(&db).args(args));
+    let read = || -> Vec<String> {
+        let conn = Connection::open(&db).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT coalesce(parameter, '-') || ' ' || value_kind || ' ' || value_text \
+                        || ' ' || direction \
+                 FROM class_direction ORDER BY value_kind, value_text",
+            )
+            .unwrap();
+        let v = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap();
+        drop(stmt);
+        conn.close().unwrap();
+        v
+    };
+    let (ok, out, err) = set(&["flow", "--default", "reverse"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("class 'flow': direction set"), "{out}");
+    assert_eq!(read(), ["- default  reverse"]);
+    let (ok, out, err) = set(&[
+        "flow",
+        "--default",
+        "both",
+        "--parameter",
+        "mode",
+        "--map",
+        "string:a=b:c=forward",
+        "--map",
+        "string:off=none",
+    ]);
+    assert!(ok && out.contains("direction set"), "{out}{err}");
+    assert_eq!(
+        read(),
+        [
+            "mode default  both",
+            "mode string a=b:c forward",
+            "mode string off none"
+        ]
+    );
+    let (ok, out, err) = set(&["flow", "--parameter", "on", "--map", "bool:true=reverse"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(read(), ["on bool true reverse", "on default  none"]);
+    let (ok, _, err) = set(&["flow", "--parameter", "n", "--map", "int:-4=both"]);
+    assert!(ok, "{err}");
+    assert_eq!(read(), ["n default  none", "n int -4 both"]);
+    let (ok, out, err) = set(&["flow", "--parameter", "n", "--map", "int:-4=both"]);
+    assert!(ok && out.contains("direction unchanged"), "{out}{err}");
+    // Refusals: the CLI's own parsing, then the core's.
+    let (ok, _, err) = set(&["flow", "--default", "up"]);
+    assert!(!ok && err.contains("--default"), "{err}");
+    let (ok, _, err) = set(&["flow", "--parameter", "n", "--map", "float:1=both"]);
+    assert!(!ok && err.contains("--map"), "{err}");
+    let (ok, _, err) = set(&["flow", "--parameter", "n", "--map", "int:x=both"]);
+    assert!(!ok && err.contains("--map"), "{err}");
+    let (ok, _, err) = set(&["node", "--default", "forward"]);
+    assert!(!ok && err.contains("two dimensions"), "{err}");
+    // A rule of only none drops it.
+    let (ok, out, err) = set(&["flow"]);
+    assert!(ok && out.contains("direction cleared"), "{out}{err}");
+    assert!(read().is_empty());
 }

@@ -423,6 +423,40 @@ enum ClassCommand {
         #[arg(long)]
         user: Option<String>,
     },
+    /// Declare a class's arc direction: fixed, or mapped from a parameter.
+    ///
+    /// The rule replaces the class's rule as a whole. A fixed direction:
+    /// --default only (e.g. --default reverse for unit__inputNode, whose
+    /// flow runs from node to unit). Mapped: --parameter P (a parameter of
+    /// the class) and one --map KIND:VALUE=DIRECTION per value, KIND string,
+    /// bool or int (e.g. --map string:one_way=forward --map bool:true=both);
+    /// an entity whose value of P is not mapped (or has none) gets
+    /// --default. Directions: none, forward (from the lower to the higher
+    /// element position), reverse, both. The class needs two or more
+    /// dimensions; each value must be of a kind the parameter declares and
+    /// in its value list. With --default none (the default) and no
+    /// --parameter the class has no rule. Read the rule from
+    /// class_direction. Makes no commit when nothing changes.
+    SetDirection {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// The direction of an unmapped value, or the fixed direction: none,
+        /// forward, reverse or both.
+        #[arg(long, default_value = "none")]
+        default: String,
+        /// The parameter whose values map to directions.
+        #[arg(long)]
+        parameter: Option<String>,
+        /// A mapped value: KIND:VALUE=DIRECTION (KIND string, bool or int);
+        /// repeatable.
+        #[arg(long = "map")]
+        map: Vec<String>,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1203,6 +1237,73 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 _ => "unchanged",
             };
             say!("class '{class}' in display mode '{mode}': {what}");
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetDirection {
+                    db,
+                    class,
+                    default,
+                    parameter,
+                    map,
+                    user,
+                },
+        } => {
+            use nodal_db_core::types::{
+                ClassDirection, Direction, ScalarValue, StructuralChange, StructuralEffect,
+                WriteOptions,
+            };
+            let dir = |s: &str, what: &str| {
+                Direction::parse(s).ok_or_else(|| {
+                    anyhow::anyhow!("{what} must be none, forward, reverse or both, got {s:?}")
+                })
+            };
+            let default = dir(&default, "--default")?;
+            let values = map
+                .iter()
+                .map(|m| {
+                    // KIND before the FIRST colon, DIRECTION after the LAST
+                    // '=': a string value may contain both.
+                    let bad = || {
+                        anyhow::anyhow!(
+                            "--map {m:?}: expected KIND:VALUE=DIRECTION with KIND string, \
+                             bool or int, e.g. string:one_way=forward"
+                        )
+                    };
+                    let (kind, rest) = m.split_once(':').ok_or_else(bad)?;
+                    let (value, d) = rest.rsplit_once('=').ok_or_else(bad)?;
+                    let value = match kind {
+                        "string" => ScalarValue::Str(value.to_string()),
+                        "bool" => ScalarValue::Bool(value.parse().map_err(|_| bad())?),
+                        "int" => ScalarValue::Int(value.parse().map_err(|_| bad())?),
+                        _ => return Err(bad()),
+                    };
+                    Ok((value, dir(d, &format!("--map {m:?}: the direction"))?))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            let r = nodal_db_core::api::commit_structural(
+                &db,
+                vec![StructuralChange::SetClassDirection {
+                    class: class.clone(),
+                    direction: Some(ClassDirection {
+                        default,
+                        parameter,
+                        values,
+                    }),
+                }],
+                &user,
+                &format!("set_class_direction {class}"),
+                WriteOptions::default(),
+            )?;
+            let what = match r.structural.last().map(|o| o.effect) {
+                Some(StructuralEffect::Created | StructuralEffect::Updated) => "set",
+                Some(StructuralEffect::Cleared) => "cleared",
+                _ => "unchanged",
+            };
+            say!("class '{class}': direction {what}");
             Ok(())
         }
         Command::Template { command } => template::run(command),

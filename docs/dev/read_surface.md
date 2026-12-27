@@ -104,6 +104,7 @@ other names, for example a prefix of your tool's.
 | One scenario's entities with their activation, membership links included | `scenario_contents(scenario)` (by name) | It computes that one scenario. A group's members are entities of a membership class (dimension 1 the group class): see [Groups and membership classes](../usage.md#groups-and-membership-classes). |
 | A group's members | `group_member` (`link_id`, `group_entity_id`, `member_ids`, `member_names`) | It reads every membership class; join `link_id` to `entity_activation_in(scenario)` for whether a membership holds in a scenario. |
 | A class's relevance rules | `class_relevance` (one row per source) | Group by `class_id`, `positions`; see [Relevance rules](../usage.md#relevance-rules). |
+| A class's arc direction rule | `class_direction` (one row per rule row) | Group by `class_id`; the `default` row is the direction of an unmapped value; see [Arc direction](../usage.md#arc-direction). |
 | The declared defaults | `parameter_default_rows` | nodal-db never applies a default; see [Cleared values and defaults](#cleared-values-and-defaults). |
 | Competing values, candidates | `scenario_value_conflict`, `scenario_value_candidate`, `scenario_value_resolved` | |
 | An N-D entity's elements, by name | `entity_byname` | Its name is not a reliable spelling of its elements. |

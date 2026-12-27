@@ -646,7 +646,11 @@ impl Database {
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
     ///   `allow_role_mismatch`?), `set_relevance_rule` (`class`,
     ///   `positions`, `within`: list of `{"class", "positions"}`; an empty
-    ///   `within` drops the rule). `create_class` takes `role`? (`"plain"`,
+    ///   `within` drops the rule), `set_entity_location` (`class`,
+    ///   `entity`, `lat`?, `lon`?, `alt`?, `shape`?: a key left out keeps
+    ///   the stored field, `None` clears it), `set_entity_layout` (`class`,
+    ///   `entity`, `position`: `(x, y)` or `None` to clear; outcome kinds
+    ///   `"location"` and `"layout"`). `create_class` takes `role`? (`"plain"`,
     ///   `"group"`, `"requires"`, `"excludes"`, `"membership"`,
     ///   `"membership_param"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
@@ -1270,6 +1274,71 @@ impl Database {
         })
         .map_err(db_err)
         .and_then(|v| with_notices(py, v))
+    }
+
+    /// Patch the geographic location of entity `entity` of `class_name`
+    /// (0-D or N-D): keyword arguments `lat`, `lon`, `alt` (numbers;
+    /// decimal degrees WGS 84, metres) and `shape` (a geometry document,
+    /// e.g. GeoJSON, stored byte for byte). A keyword left out keeps the
+    /// stored field; `None` clears it. The result must have `lat` and
+    /// `lon` together, `alt` only with them, finite numbers, `lat` in
+    /// [-90, 90] and `lon` in [-180, 180]; -0.0 is stored as 0.0. Clearing
+    /// the last field removes the location. Read it from `entity_details`.
+    /// Idempotent (no commit when nothing changes). The structural op is
+    /// `set_entity_location`.
+    #[pyo3(signature = (class_name, entity, *, user, **fields))]
+    fn set_entity_location(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        entity: String,
+        user: String,
+        fields: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let empty = PyDict::new(py);
+        let fields = fields.unwrap_or(&empty);
+        for k in fields.keys() {
+            let k: String = k.extract()?;
+            if !["lat", "lon", "alt", "shape"].contains(&k.as_str()) {
+                return Err(PyTypeError::new_err(format!(
+                    "set_entity_location() got an unexpected keyword argument {k:?} \
+                     (lat, lon, alt, shape)"
+                )));
+            }
+        }
+        let lat = convert::patch_f64(fields.as_any(), "lat")?;
+        let lon = convert::patch_f64(fields.as_any(), "lon")?;
+        let alt = convert::patch_f64(fields.as_any(), "alt")?;
+        let shape = convert::patch_str(fields.as_any(), "shape")?;
+        let path = self.path.clone();
+        py.detach(move || {
+            verbs::set_entity_location(&path, &class_name, &entity, lat, lon, alt, shape, &user)
+        })
+        .map_err(db_err)
+        .and_then(|v| with_notices(py, v))
+    }
+
+    /// Set the graph-layout position of entity `entity` of `class_name`
+    /// (0-D or N-D) to `position`, an `(x, y)` pair in abstract layout
+    /// units (x right, y down; finite, no range limit), or clear it with
+    /// `None`. Shared by every alternative; never touches the entity or its
+    /// location. Read it from `entity_details` (`graph_x`, `graph_y`).
+    /// Idempotent (no commit when nothing changes). The structural op is
+    /// `set_entity_layout`.
+    #[pyo3(signature = (class_name, entity, position, *, user))]
+    fn set_entity_layout(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        entity: String,
+        position: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let position = convert::position_from_py(position)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_entity_layout(&path, &class_name, &entity, position, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
     }
 
     /// Set the relevance rule of `class_name` on `positions` (1-based

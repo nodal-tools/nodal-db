@@ -1115,6 +1115,73 @@ def test_entity_rename_op(db):
         )
 
 
+def test_entity_location_and_layout_ops_and_verbs(db):
+    """Locations and graph positions: the op dicts (a key left out keeps the
+    field, None clears it) and the own-commit verbs, read back from
+    entity_details."""
+    db.ensure_class("node", user="t")
+    db.ensure_entity("node", "n1", user="t")
+
+    def details():
+        return db.query(
+            "SELECT lat, lon, alt, shape, graph_x, graph_y FROM entity_details "
+            "WHERE entity = 'n1'"
+        ).read_all().to_pylist()[0]
+
+    rep = db.commit_structural(
+        [
+            {"op": "create_entity", "class": "node", "name": "n2"},
+            {"op": "set_entity_location", "class": "node", "entity": "n1",
+             "lat": 60.5, "lon": 25, "alt": 12.0, "shape": "{}"},
+            {"op": "set_entity_layout", "class": "node", "entity": "n2",
+             "position": [1.5, -2]},
+            {"op": "set_entity_layout", "class": "node", "entity": "n1",
+             "position": (3.0, 4.0)},
+        ],
+        user="t",
+    )
+    got = [(o["kind"], o["effect"]) for o in rep["structural"]]
+    assert got == [("entity", "created"), ("location", "created"),
+                   ("layout", "created"), ("layout", "created")]
+    assert details() == {"lat": 60.5, "lon": 25.0, "alt": 12.0, "shape": "{}",
+                         "graph_x": 3.0, "graph_y": 4.0}
+    # Absent keys keep, None clears.
+    rep = db.commit_structural(
+        [{"op": "set_entity_location", "class": "node", "entity": "n1", "alt": None}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "updated"
+    assert details()["alt"] is None and details()["shape"] == "{}"
+    # The verbs; equal values burn no commit.
+    db.set_entity_location("node", "n1", lat=61.0, lon=26.0, user="t")
+    db.set_entity_layout("node", "n1", (5.0, 6.0), user="t")
+    n = commit_count(db)
+    db.set_entity_location("node", "n1", lat=61.0, user="t")
+    db.set_entity_layout("node", "n1", [5.0, 6.0], user="t")
+    assert commit_count(db) == n
+    assert details() == {"lat": 61.0, "lon": 26.0, "alt": None, "shape": "{}",
+                         "graph_x": 5.0, "graph_y": 6.0}
+    db.set_entity_location("node", "n1", lat=None, lon=None, shape=None, user="t")
+    db.set_entity_layout("node", "n1", None, user="t")
+    assert details() == {"lat": None, "lon": None, "alt": None, "shape": None,
+                         "graph_x": None, "graph_y": None}
+    # Refusals are ApiErrors; a misspelled keyword is a TypeError.
+    with pytest.raises(nodal_db.ApiError, match="lat and lon"):
+        db.set_entity_location("node", "n1", lat=1.0, user="t")
+    with pytest.raises(nodal_db.ApiError, match="finite"):
+        db.set_entity_layout("node", "n1", (float("nan"), 0.0), user="t")
+    with pytest.raises(nodal_db.ApiError, match="ghost"):
+        db.set_entity_layout("node", "ghost", (1.0, 1.0), user="t")
+    with pytest.raises(nodal_db.ApiError, match="two numbers"):
+        db.set_entity_layout("node", "n1", (1.0, 2.0, 3.0), user="t")
+    with pytest.raises(TypeError, match="latitude"):
+        db.set_entity_location("node", "n1", latitude=1.0, user="t")
+    with pytest.raises(nodal_db.ApiError, match="position"):
+        db.commit_structural(
+            [{"op": "set_entity_layout", "class": "node", "entity": "n1"}], user="t"
+        )
+
+
 def test_create_entity_description_round_trip(db):
     rep = db.commit_structural(
         [

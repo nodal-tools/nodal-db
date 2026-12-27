@@ -23,10 +23,10 @@ use nodal_db_core::types::{
     Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
     LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
     ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
-    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource,
-    RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect, StructuralKind,
-    StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning,
-    WarningKind, WriteReport,
+    ObjectRef, PairRef, Patch, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref,
+    RelevanceSource, RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect,
+    StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr,
+    ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -650,6 +650,44 @@ fn opt_bool(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Option<bool>> {
     }
 }
 
+/// A [`Patch`] field: key absent = `Keep`, `None` = `Clear`, a value =
+/// `Set`.
+fn patch_of<T>(
+    obj: &Bound<'_, PyAny>,
+    key: &str,
+    extract: impl Fn(&Bound<'_, PyAny>) -> PyResult<T>,
+) -> PyResult<Patch<T>> {
+    match obj.get_item(key) {
+        Ok(v) if v.is_none() => Ok(Patch::Clear),
+        Ok(v) => Ok(Patch::Set(extract(&v)?)),
+        Err(_) => Ok(Patch::Keep),
+    }
+}
+
+pub(crate) fn patch_f64(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<f64>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+pub(crate) fn patch_str(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<String>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+/// A graph position: `None` (clear) or two numbers `(x, y)` (any
+/// sequence).
+pub(crate) fn position_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<(f64, f64)>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    let xy: Vec<f64> = v.extract()?;
+    match xy[..] {
+        [x, y] => Ok(Some((x, y))),
+        _ => Err(ApiError::new_err(format!(
+            "position must be None or two numbers (x, y), got {} numbers",
+            xy.len()
+        ))),
+    }
+}
+
 fn str_list(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Vec<String>> {
     match obj.get_item(key) {
         Ok(v) if !v.is_none() => Ok(v.extract()?),
@@ -875,6 +913,21 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 Ok(w) if !w.is_none() => relevance_sources_from_py(&w)?,
                 _ => Vec::new(),
             },
+        },
+        "set_entity_location" => StructuralChange::SetEntityLocation {
+            class: req_str(obj, &op, "class")?,
+            entity: req_str(obj, &op, "entity")?,
+            lat: patch_f64(obj, "lat")?,
+            lon: patch_f64(obj, "lon")?,
+            alt: patch_f64(obj, "alt")?,
+            shape: patch_str(obj, "shape")?,
+        },
+        "set_entity_layout" => StructuralChange::SetEntityLayout {
+            class: req_str(obj, &op, "class")?,
+            entity: req_str(obj, &op, "entity")?,
+            position: position_from_py(&obj.get_item("position").map_err(|_| {
+                ApiError::new_err(format!("structural {op:?} is missing key \"position\""))
+            })?)?,
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,

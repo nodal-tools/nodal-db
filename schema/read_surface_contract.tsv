@@ -183,6 +183,12 @@ stable	axis_position	view		7	num	BIGINT
 stable	axis_position	view		8	label	VARCHAR
 stable	axis_position	view		9	years_presented	DOUBLE
 stable	axis_position	view		10	coord	DOUBLE
+stable	class_direction	view		1	class_id	BIGINT
+stable	class_direction	view		2	class	VARCHAR
+stable	class_direction	view		3	parameter	VARCHAR
+stable	class_direction	view		4	value_kind	VARCHAR
+stable	class_direction	view		5	value_text	VARCHAR
+stable	class_direction	view		6	direction	VARCHAR
 stable	class_relevance	view		1	class_id	BIGINT
 stable	class_relevance	view		2	class	VARCHAR
 stable	class_relevance	view		3	positions	INTEGER[]

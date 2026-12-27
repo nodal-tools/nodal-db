@@ -91,6 +91,9 @@ mod entity_position;
 // The writers of display modes and class presentation (colours).
 mod class_display;
 
+// The writer of arc direction rules.
+mod class_direction;
+
 #[doc(hidden)]
 pub mod entity_rename_set;
 

@@ -23,6 +23,21 @@ View. One row per (axis, position), for audits, extract and users.
     | 9 | `years_presented` | `DOUBLE` |
     | 10 | `coord` | `DOUBLE` |
 
+#### `class_direction`
+
+View. Arc direction rules (the table direction_rule).
+
+??? info "Columns of class_direction (6)"
+
+    | # | Column | Type |
+    | --- | --- | --- |
+    | 1 | `class_id` | `BIGINT` |
+    | 2 | `class` | `VARCHAR` |
+    | 3 | `parameter` | `VARCHAR` |
+    | 4 | `value_kind` | `VARCHAR` |
+    | 5 | `value_text` | `VARCHAR` |
+    | 6 | `direction` | `VARCHAR` |
+
 #### `class_relevance`
 
 View. Relevance rules (the table relevance_rule).

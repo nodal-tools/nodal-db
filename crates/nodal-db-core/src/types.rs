@@ -1177,6 +1177,88 @@ pub enum StructuralChange {
         #[serde(default)]
         outline_color: Patch<String>,
     },
+    /// Declarative: the arc direction rule of `class` is exactly
+    /// `direction` (`None` = no rule; a class without a rule is
+    /// [`Direction::None`]). The rule is the `direction_rule` rows of the
+    /// class: one `default` row and one row per mapped value, every row
+    /// carrying the parameter (NULL for a fixed direction). An entity's
+    /// direction is the one mapped to its value of the parameter; with no
+    /// value, a cleared value or an unmapped value it is the rule's default
+    /// (the parameter's own default value is not used). The core computes
+    /// no direction itself.
+    ///
+    /// Refused: a class with fewer than two dimensions; an unknown
+    /// parameter (of `class`); `values` without `parameter`; a `parameter`
+    /// without `values`; a value whose kind the parameter does not declare
+    /// as a scalar (rank-0) type; a value outside the parameter's value
+    /// list; the same value twice; a float, date-time or duration value.
+    /// String values are data: compared and stored byte for byte (no
+    /// fold, no NFC). A rule of only `none` (default `none`, no parameter)
+    /// is no rule. Rows that do not change stay; a changed row is closed
+    /// and succeeded (version + 1). Strict names (created or renamed
+    /// earlier in the call counts). Outcome [`StructuralKind::ClassDirection`]
+    /// with the class id: `Created`, `Updated`, `Cleared` or `NoOp`.
+    SetClassDirection {
+        class: String,
+        /// Required in the serialized form too: a missing key is an error,
+        /// never a silent drop (`null` drops).
+        #[serde(deserialize_with = "required_option")]
+        direction: Option<ClassDirection>,
+    },
+}
+
+/// The direction of an arc (an N-D entity) as a client draws it
+/// (`direction_rule.direction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// An arc with no direction mark (a class without a rule).
+    #[default]
+    None,
+    /// From the lower to the higher element position.
+    Forward,
+    /// From the higher to the lower element position.
+    Reverse,
+    /// Two-way.
+    Both,
+}
+
+impl Direction {
+    /// The stored tag (`'none'`, `'forward'`, `'reverse'`, `'both'`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Direction::None => "none",
+            Direction::Forward => "forward",
+            Direction::Reverse => "reverse",
+            Direction::Both => "both",
+        }
+    }
+
+    /// Parse a stored or user-given tag (case-insensitive).
+    pub fn parse(s: &str) -> Option<Direction> {
+        match fold(s.trim()).as_str() {
+            "none" => Some(Direction::None),
+            "forward" => Some(Direction::Forward),
+            "reverse" => Some(Direction::Reverse),
+            "both" => Some(Direction::Both),
+            _ => None,
+        }
+    }
+}
+
+/// The direction rule of a class ([`StructuralChange::SetClassDirection`]):
+/// the `default` direction, and the directions mapped to values of
+/// `parameter` (a parameter of the class). `values` are
+/// [`ScalarValue::Str`], [`ScalarValue::Bool`] or [`ScalarValue::Int`];
+/// their order does not matter. No parameter and no values: a fixed
+/// direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClassDirection {
+    pub default: Direction,
+    #[serde(default)]
+    pub parameter: Option<String>,
+    #[serde(default)]
+    pub values: Vec<(ScalarValue, Direction)>,
 }
 
 /// The visibility of a class in a display mode
@@ -1429,6 +1511,9 @@ pub enum StructuralKind {
     /// A class's presentation in a display mode
     /// (`entity_class_display_mode`); the outcome id is the class's id.
     ClassDisplay,
+    /// A class's arc direction rule (`direction_rule`); the outcome id is
+    /// the class's id.
+    ClassDirection,
 }
 
 impl StructuralKind {
@@ -1448,6 +1533,7 @@ impl StructuralKind {
             StructuralKind::Layout => "layout",
             StructuralKind::DisplayMode => "display_mode",
             StructuralKind::ClassDisplay => "class_display",
+            StructuralKind::ClassDirection => "class_direction",
         }
     }
 }
@@ -2042,7 +2128,13 @@ mod tests {
     #[test]
     fn new_kind_tags_match_serde() {
         use super::StructuralKind as K;
-        for k in [K::Location, K::Layout, K::DisplayMode, K::ClassDisplay] {
+        for k in [
+            K::Location,
+            K::Layout,
+            K::DisplayMode,
+            K::ClassDisplay,
+            K::ClassDirection,
+        ] {
             assert_eq!(serde_json::to_value(k).unwrap(), k.tag());
         }
     }

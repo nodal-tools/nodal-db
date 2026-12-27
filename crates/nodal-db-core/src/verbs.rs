@@ -496,6 +496,36 @@ pub fn set_class_display(
     .map(|_| ())
 }
 
+/// Declare the arc direction rule of `class` in its own commit: the
+/// own-commit form of [`StructuralChange::SetClassDirection`] (one
+/// applier), with its checks (a class of two or more dimensions; the
+/// parameter is one of the class's, and declares each mapped value's kind
+/// as a scalar type; values in its value list; no value twice; strings,
+/// bools and ints only). `None`, or a rule of only `none`, drops the rule.
+/// Idempotent: an equal rule (in any order of values) burns no commit.
+///
+/// [`StructuralChange::SetClassDirection`]: crate::types::StructuralChange::SetClassDirection
+pub fn set_class_direction(
+    db: &Path,
+    class: &str,
+    direction: Option<crate::types::ClassDirection>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_class_direction {class}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetClassDirection {
+            class: class.to_string(),
+            direction,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
 /// Set the role of `class` ([`ClassRole`]): `Group` (a 0-D class whose
 /// entities are groups), the link roles
 /// `Requires` and `Excludes` (a 2-D class whose entities are links,

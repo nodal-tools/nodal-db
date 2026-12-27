@@ -1009,6 +1009,13 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             n.nfc_in_place(mode);
             n.nfc_in_place(class);
         }
+        // Mapped string values are data: stored byte for byte.
+        StructuralChange::SetClassDirection { class, direction } => {
+            n.nfc_in_place(class);
+            if let Some(p) = direction.as_mut().and_then(|d| d.parameter.as_mut()) {
+                n.nfc_in_place(p);
+            }
+        }
         StructuralChange::RenameAlternative {
             current, new_name, ..
         }

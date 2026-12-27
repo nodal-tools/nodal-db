@@ -1,0 +1,272 @@
+//! The writer of arc direction rules (`direction_rule`): the applier of
+//! [`StructuralChange::SetClassDirection`], the one writer site of the
+//! table (the structural channel and the own-commit verb both go through
+//! it).
+//!
+//! A class's rule is a set of rows keyed by (class, value kind, value
+//! text): exactly one `default` row plus one row per mapped value, every
+//! row carrying the same parameter (NULL for a fixed direction). The change
+//! is declarative: rows equal to the declaration stay; a row that changes
+//! is closed and succeeded (version + 1 of its key); a row this commit
+//! wrote is removed instead of closed (the same-commit guard of
+//! `structural.rs`). Equal content is a `NoOp`. Names resolve strictly;
+//! string values are data, compared and stored byte for byte.
+//!
+//! [`StructuralChange::SetClassDirection`]: crate::types::StructuralChange::SetClassDirection
+
+use std::collections::{HashMap, HashSet};
+
+use duckdb::{params, Connection, OptionalExt};
+
+use crate::api::{find_entity_class, find_parameter};
+use crate::error::DbError;
+use crate::text::NameFolds;
+use crate::types::{ClassDirection, Direction, ScalarValue, StructuralEffect};
+
+const OP: &str = "set_class_direction";
+
+/// The stored (value_kind, value_text) of a mapped value, or the kind tag
+/// of a value kind a rule cannot map.
+fn value_key(v: &ScalarValue) -> Result<(&'static str, String), &'static str> {
+    match v {
+        ScalarValue::Str(s) => Ok(("string", s.clone())),
+        ScalarValue::Bool(b) => Ok(("bool", b.to_string())),
+        ScalarValue::Int(i) => Ok(("int", i.to_string())),
+        ScalarValue::Float(_) => Err("float"),
+        ScalarValue::DateTime(_) => Err("date_time"),
+        ScalarValue::Duration { .. } => Err("duration"),
+    }
+}
+
+/// A mapped value for messages: a string quoted, a bool or int as is.
+fn value_label(kind: &str, text: &str) -> String {
+    if kind == "string" {
+        format!("{text:?}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// The checks of a declared rule that need no database (run in
+/// `prepare_structural`): `values` and `parameter` come together, the
+/// parameter name is not empty, values are strings, bools or ints, and no
+/// value is mapped twice (strings compare byte for byte).
+pub(crate) fn validate_direction(class: &str, d: &ClassDirection) -> Result<(), DbError> {
+    let err = |m: String| Err(DbError::Api(format!("{OP}: class {class:?}: {m}")));
+    match (&d.parameter, d.values.is_empty()) {
+        (None, false) => return err("values are mapped without a parameter".into()),
+        (Some(p), true) => {
+            return err(format!(
+                "parameter {p:?} has no values (a fixed direction names no parameter)"
+            ))
+        }
+        (Some(p), false) if p.trim().is_empty() => {
+            return err("the parameter name must be non-empty".into())
+        }
+        _ => {}
+    }
+    let mut seen = HashSet::new();
+    for (v, _) in &d.values {
+        let (kind, text) = match value_key(v) {
+            Ok(k) => k,
+            Err(kind) => {
+                return err(format!(
+                    "a {kind} value cannot be mapped (values are string, bool or int)"
+                ))
+            }
+        };
+        let label = value_label(kind, &text);
+        if !seen.insert((kind, text)) {
+            return err(format!("the {kind} value {label} is mapped twice"));
+        }
+    }
+    Ok(())
+}
+
+/// One wanted or current rule row: the direction and the parameter.
+type RowContent = (Direction, Option<i64>);
+
+/// Apply one [`crate::types::StructuralChange::SetClassDirection`]
+/// (checked by [`validate_direction`] before any write): the class id, the
+/// effect and the rule's parameter id (when it names one).
+pub(crate) fn apply_set_class_direction(
+    conn: &Connection,
+    c: i64,
+    class: &str,
+    direction: Option<&ClassDirection>,
+    folds: &mut NameFolds,
+) -> Result<(i64, StructuralEffect, Option<i64>), DbError> {
+    let class_id = find_entity_class(conn, class)?
+        .ok_or_else(|| DbError::Api(format!("{OP}: class {class:?} not found")))?
+        .noted(folds, "entity_class", class);
+    let err = |m: String| DbError::Api(format!("{OP}: class {class:?}: {m}"));
+    // A rule of only `none` is no rule.
+    let direction = direction.filter(|d| {
+        !(d.default == Direction::None && d.parameter.is_none() && d.values.is_empty())
+    });
+    let mut want: HashMap<(String, String), RowContent> = HashMap::new();
+    let mut pid = None;
+    if let Some(d) = direction {
+        let dims: i64 = conn.query_row(
+            "SELECT count(*) FROM entity_class_dimension WHERE cur_c = ?",
+            params![class_id],
+            |r| r.get(0),
+        )?;
+        if dims < 2 {
+            return Err(err(format!(
+                "has {dims} dimension(s); a direction needs at least two dimensions"
+            )));
+        }
+        if let Some(p) = &d.parameter {
+            let id = find_parameter(conn, class_id, p)?
+                .ok_or_else(|| err(format!("parameter {p:?} not found")))?
+                .noted(folds, "parameter_definition", p);
+            check_values(conn, id, p, &d.values).map_err(err)?;
+            pid = Some(id);
+        }
+        want.insert(("default".into(), String::new()), (d.default, pid));
+        for (v, dir) in &d.values {
+            // Kinds were checked in `prepare_structural`.
+            let (kind, text) = value_key(v).map_err(|k| err(format!("a {k} value")))?;
+            want.insert((kind.into(), text), (*dir, pid));
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT value_kind, value_text, direction, parameter_definition_id, valid_from_commit \
+         FROM direction_rule WHERE entity_class_id = ? AND valid_to_commit IS NULL",
+    )?;
+    let have: Vec<(String, String, String, Option<i64>, i64)> = stmt
+        .query_map(params![class_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut kept: HashSet<(String, String)> = HashSet::new();
+    for (kind, text, dir, p, from) in &have {
+        let key = (kind.clone(), text.clone());
+        if want.get(&key) == Some(&(Direction::parse(dir).unwrap_or_default(), *p)) {
+            kept.insert(key);
+            continue;
+        }
+        if *from == c {
+            conn.execute(
+                "DELETE FROM direction_rule WHERE entity_class_id = ? AND value_kind = ? \
+                 AND value_text = ? AND valid_to_commit IS NULL",
+                params![class_id, kind, text],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE direction_rule SET valid_to_commit = ? WHERE entity_class_id = ? \
+                 AND value_kind = ? AND value_text = ? AND valid_to_commit IS NULL",
+                params![c, class_id, kind, text],
+            )?;
+        }
+    }
+    // Insert in a stable order (default first, then by key).
+    let mut inserts: Vec<(&(String, String), &RowContent)> =
+        want.iter().filter(|(k, _)| !kept.contains(*k)).collect();
+    inserts.sort_by(|a, b| (a.0 .0 != "default", a.0).cmp(&(b.0 .0 != "default", b.0)));
+    for ((kind, text), (dir, p)) in &inserts {
+        conn.execute(
+            "INSERT INTO direction_rule (entity_class_id, value_kind, value_text, direction, \
+               parameter_definition_id, valid_from_commit, version) \
+             SELECT ?, ?, ?, ?, ?, ?, coalesce(max(version), 0) + 1 FROM direction_rule \
+             WHERE entity_class_id = ? AND value_kind = ? AND value_text = ?",
+            params![class_id, kind, text, dir.tag(), p, c, class_id, kind, text],
+        )?;
+    }
+    let changed = !inserts.is_empty() || kept.len() < have.len();
+    let effect = match (have.is_empty(), want.is_empty()) {
+        (true, true) => StructuralEffect::NoOp,
+        (true, false) => StructuralEffect::Created,
+        (false, true) => StructuralEffect::Cleared,
+        (false, false) if changed => StructuralEffect::Updated,
+        (false, false) => StructuralEffect::NoOp,
+    };
+    Ok((class_id, effect, pid))
+}
+
+/// Every mapped value has a kind the parameter declares as a scalar
+/// (rank-0) type and, when the parameter has a value list, is a current
+/// member of it (strings byte for byte).
+fn check_values(
+    conn: &Connection,
+    pid: i64,
+    parameter: &str,
+    values: &[(ScalarValue, Direction)],
+) -> Result<(), String> {
+    let q = |e: duckdb::Error| e.to_string();
+    let mut stmt = conn
+        .prepare(
+            "SELECT value_kind FROM parameter_type \
+             WHERE parameter_definition_id = ? AND valid_to_commit IS NULL AND rank = 0",
+        )
+        .map_err(q)?;
+    let kinds: HashSet<String> = stmt
+        .query_map(params![pid], |r| r.get(0))
+        .map_err(q)?
+        .collect::<Result<_, _>>()
+        .map_err(q)?;
+    let list: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT l.id, l.name FROM parameter_definition d \
+             JOIN parameter_value_list l ON l.id = d.parameter_value_list_id \
+               AND l.valid_to_commit IS NULL \
+             WHERE d.cur_id = ?",
+            params![pid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(q)?;
+    for (v, _) in values {
+        let Ok((kind, text)) = value_key(v) else {
+            continue; // refused in `prepare_structural`
+        };
+        let label = value_label(kind, &text);
+        if !kinds.contains(kind) {
+            return Err(format!(
+                "the {kind} value {label}: parameter {parameter:?} does not declare {kind} \
+                 as a scalar type"
+            ));
+        }
+        if let Some((lid, lname)) = &list {
+            let column = match kind {
+                "string" => "v_str",
+                "bool" => "v_bool",
+                _ => "v_int",
+            };
+            let member: i64 = match v {
+                ScalarValue::Str(s) => member_count(conn, column, *lid, kind, s),
+                ScalarValue::Bool(b) => member_count(conn, column, *lid, kind, b),
+                ScalarValue::Int(i) => member_count(conn, column, *lid, kind, i),
+                _ => Ok(0),
+            }
+            .map_err(q)?;
+            if member == 0 {
+                return Err(format!(
+                    "the {kind} value {label} is not in the value list {lname:?} of parameter \
+                     {parameter:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The current members of list `lid` of kind `kind` whose `column` equals
+/// `v`.
+fn member_count<T: duckdb::ToSql>(
+    conn: &Connection,
+    column: &str,
+    lid: i64,
+    kind: &str,
+    v: &T,
+) -> Result<i64, duckdb::Error> {
+    conn.query_row(
+        &format!(
+            "SELECT count(*) FROM list_value \
+             WHERE cur_l = ? AND value_kind = ? AND {column} = ?"
+        ),
+        params![lid, kind, v],
+        |r| r.get(0),
+    )
+}

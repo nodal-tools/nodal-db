@@ -773,6 +773,30 @@ JOIN entity_class _cr_t
   ON _cr_t.id = _cr_r.target_class_id AND _cr_t.valid_to_commit IS NULL
 WHERE _cr_r.valid_to_commit IS NULL;
 
+-- Arc direction rules (the table direction_rule): one row per current
+-- rule row of a current class. A rule is the rows of one class: exactly one
+-- value_kind = 'default' row (value_text '') and one row per mapped value
+-- of `parameter` (value_kind 'string', 'bool' or 'int'; value_text the
+-- string as stored, 'true'/'false', or a decimal integer). `parameter` is
+-- NULL for a fixed direction. direction: none, forward (lower to higher
+-- element position), reverse, both. An entity's direction is the one
+-- mapped to its value of the parameter; with no value, a cleared or an
+-- unmapped value it is the default row's. A class without rows is 'none'.
+-- @surface: stable
+CREATE VIEW class_direction AS
+SELECT _cd_r.entity_class_id AS class_id,
+       _cd_k.name AS class,
+       _cd_p.name AS parameter,
+       _cd_r.value_kind,
+       _cd_r.value_text,
+       _cd_r.direction
+FROM direction_rule _cd_r
+JOIN entity_class _cd_k
+  ON _cd_k.id = _cd_r.entity_class_id AND _cd_k.valid_to_commit IS NULL
+LEFT JOIN parameter_definition _cd_p
+  ON _cd_p.id = _cd_r.parameter_definition_id AND _cd_p.valid_to_commit IS NULL
+WHERE _cd_r.valid_to_commit IS NULL;
+
 -- Resolved per-mode class presentation (Spine-Toolbox #2492): every current
 -- class gets a row; a class with no entity_class_display_mode row defaults to
 -- visible + its own display_order (greyed-not-hidden means a class is never

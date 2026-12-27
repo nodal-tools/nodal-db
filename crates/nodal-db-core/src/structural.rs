@@ -372,6 +372,28 @@ fn apply_one(
                 crate::class_display::apply_set_class_display(conn, c, mode, class, &patch, folds)?;
             (StructuralKind::ClassDisplay, id, e)
         }
+        StructuralChange::SetClassDirection { class, direction } => {
+            let (id, e, pid) = crate::class_direction::apply_set_class_direction(
+                conn,
+                c,
+                class,
+                direction.as_ref(),
+                folds,
+            )?;
+            // The rule's rows reference the class and the parameter: a
+            // purge spares both (a NoOp included), and an object delete of
+            // this call may not reach them while a row of this call is live
+            // (`note_row_refs` records the class).
+            if let Some(p) = pid {
+                if touches.enabled {
+                    touches.parameters.insert(p);
+                }
+                if !matches!(e, StructuralEffect::NoOp | StructuralEffect::Cleared) {
+                    touches.row_refs.insert((ObjectKind::Parameter, p));
+                }
+            }
+            (StructuralKind::ClassDirection, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -459,8 +481,10 @@ impl CallTouches {
                 self.row_refs.insert((ObjectKind::Entity, object_id));
             }
             // The display row points at its class (and at its mode, which
-            // no delete reaches).
-            StructuralChange::SetClassDisplay { .. } => {
+            // no delete reaches); a direction rule at its class (its
+            // parameter is recorded by the applier, which resolved it).
+            StructuralChange::SetClassDisplay { .. }
+            | StructuralChange::SetClassDirection { .. } => {
                 self.row_refs.insert((ObjectKind::Class, object_id));
             }
             _ => {}
@@ -514,7 +538,8 @@ impl CallTouches {
             | StructuralChange::RenameClass { .. }
             | StructuralChange::SetClassRole { .. }
             | StructuralChange::SetRelevanceRule { .. }
-            | StructuralChange::SetClassDisplay { .. } => {
+            | StructuralChange::SetClassDisplay { .. }
+            | StructuralChange::SetClassDirection { .. } => {
                 self.classes.insert(object_id);
             }
             // No purge scope reaches a display mode.
@@ -2835,6 +2860,20 @@ pub(crate) fn prepare_structural(
             StructuralChange::SetClassDisplay { class, .. } if clash_class(class) => {
                 return Err(orphan("class", class));
             }
+            // A direction rule of a class deleted in the same call by name
+            // (a drop included, as for colours), or naming a parameter
+            // deleted by name. A drop or a rule naming another parameter
+            // lets the parameter's delete through.
+            StructuralChange::SetClassDirection { class, direction } => {
+                if clash_class(class) {
+                    return Err(orphan("class", class));
+                }
+                if let Some(p) = direction.as_ref().and_then(|d| d.parameter.as_ref()) {
+                    if del_params.contains(&(fold(class), fold(p))) {
+                        return Err(orphan("parameter", p));
+                    }
+                }
+            }
             // A location or layout row of an entity deleted in the same
             // call (by name, or with its class), a clear included, as for
             // activations.
@@ -2997,6 +3036,13 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
                     ("outline_color", outline_color),
                 ],
             )
+        }
+        StructuralChange::SetClassDirection { class, direction } => {
+            require_nonempty("class", class)?;
+            match direction {
+                Some(d) => crate::class_direction::validate_direction(class, d),
+                None => Ok(()),
+            }
         }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             require_nonempty("class", class)?;

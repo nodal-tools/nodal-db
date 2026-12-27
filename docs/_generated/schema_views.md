@@ -57,6 +57,7 @@ From `schema/080_views_read.sql`.
 | `axis_position` | view | One row per (axis, position), for audits, extract and users |
 | `axis_position_stored` | view | Stored (child-table) positions of every axis |
 | `axis_position_stored_in_use(pd_id)` | macro | Stored positions of the axes that CURRENT value rows reference |
+| `class_direction` | view | Arc direction rules (the table direction_rule) |
 | `class_relevance` | view | Relevance rules (the table relevance_rule) |
 | `database_properties` | view | The current database properties |
 | `dataset_metadata` | view | Dataset-level metadata |

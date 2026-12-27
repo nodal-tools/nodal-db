@@ -290,29 +290,48 @@ pub struct Class {
     /// The class's colours in the display mode `default` (`colors:`).
     /// Absent = no opinion: an apply leaves the class's colours alone. Present
     /// = exactly these: a colour left out of the map is cleared, so
-    /// `colors: {}` removes them. Normalized to `#rrggbb` on load.
+    /// `colors: {}` removes them. A null (a bare `colors:` included) is
+    /// refused. Normalized to `#rrggbb` on load.
     #[serde(
         default,
-        deserialize_with = "de_present",
+        deserialize_with = "de_colors",
         skip_serializing_if = "Option::is_none"
     )]
     pub colors: Option<ClassColors>,
     /// The class's arc direction rule (`direction:`). Absent = no opinion;
     /// present = exactly this rule; `direction: {default: none}` drops it.
+    /// A null (a bare `direction:` included) is refused.
     #[serde(
         default,
-        deserialize_with = "de_present",
+        deserialize_with = "de_direction",
         skip_serializing_if = "Option::is_none"
     )]
     pub direction: Option<DirectionDecl>,
 }
 
-/// A present key's value (an explicit `null` is refused, so it cannot be
-/// mistaken for the absent "no opinion" key).
+/// A present key's value. A null is refused, so it cannot be mistaken for
+/// the absent "no opinion" key: `key: ~`, `key: null` and a bare `key:`
+/// (an empty YAML scalar, which a struct would otherwise read as `{}`).
+/// `remove` names the explicit removal for the message.
 fn de_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
+    key: &str,
+    remove: &str,
 ) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
+    match Option::<T>::deserialize(d)? {
+        Some(v) => Ok(Some(v)),
+        None => Err(serde::de::Error::custom(format!(
+            "{key}: null is not allowed; use {remove} to remove"
+        ))),
+    }
+}
+
+fn de_colors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ClassColors>, D::Error> {
+    de_present(d, "colors", "{}")
+}
+
+fn de_direction<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DirectionDecl>, D::Error> {
+    de_present(d, "direction", "{default: none}")
 }
 
 /// A class's colours in the display mode `default`: `text`

@@ -1,7 +1,8 @@
 //! The writer of arc direction rules (`direction_rule`): the applier of
-//! [`StructuralChange::SetClassDirection`], the one writer site of the
-//! table (the structural channel and the own-commit verb both go through
-//! it).
+//! [`StructuralChange::SetClassDirection`] (the structural channel and the
+//! own-commit verb both go through it) and the rule side of a template's
+//! list-member rename ([`rename_mapped_string`]), the only writer sites of
+//! the table.
 //!
 //! A class's rule is a set of rows keyed by (class, value kind, value
 //! text): exactly one `default` row plus one row per mapped value, every
@@ -370,4 +371,90 @@ fn member_count<T: duckdb::ToSql>(
         params![lid, kind, v],
         |r| r.get(0),
     )
+}
+
+/// A class whose rule [`rename_mapped_string`] remapped, and whether a
+/// mapping of the new text already existed (then it was kept and the old
+/// mapping only closed).
+pub(crate) struct Remapped {
+    pub(crate) class: String,
+    pub(crate) collided: bool,
+}
+
+/// The rule side of a list-member rename (`rename_list_member`): every
+/// current rule row that maps the string `from` and reads a parameter bound
+/// to list `lid` (the class's own parameter or an element class's) is
+/// closed and succeeded by a row mapping `to` (same direction, parameter
+/// and dimension; version = the new key's next, as the writer above). A
+/// row this commit wrote is removed instead of closed. If the class already
+/// maps `to`, that mapping stays and the `from` row only closes. Returns
+/// the classes touched, by name order.
+pub(crate) fn rename_mapped_string(
+    conn: &Connection,
+    c: i64,
+    lid: i64,
+    from: &str,
+    to: &str,
+) -> Result<Vec<Remapped>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT r.entity_class_id, ec.name, r.direction, r.parameter_definition_id, \
+                r.parameter_dimension, r.valid_from_commit \
+         FROM direction_rule r \
+         JOIN parameter_definition d ON d.id = r.parameter_definition_id \
+           AND d.valid_to_commit IS NULL \
+         JOIN entity_class ec ON ec.id = r.entity_class_id AND ec.valid_to_commit IS NULL \
+         WHERE r.valid_to_commit IS NULL AND r.value_kind = 'string' AND r.value_text = ? \
+           AND d.parameter_value_list_id = ? \
+         ORDER BY ec.name",
+    )?;
+    type Row = (i64, String, String, i64, Option<i64>, i64);
+    let found: Vec<Row> = stmt
+        .query_map(params![from, lid], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(found.len());
+    for (class_id, name, dir, pid, k, from_commit) in found {
+        if from_commit == c {
+            conn.execute(
+                "DELETE FROM direction_rule WHERE entity_class_id = ? AND value_kind = 'string' \
+                 AND value_text = ? AND valid_to_commit IS NULL",
+                params![class_id, from],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE direction_rule SET valid_to_commit = ? WHERE entity_class_id = ? \
+                 AND value_kind = 'string' AND value_text = ? AND valid_to_commit IS NULL",
+                params![c, class_id, from],
+            )?;
+        }
+        let collided: bool = conn.query_row(
+            "SELECT count(*) > 0 FROM direction_rule WHERE entity_class_id = ? \
+             AND value_kind = 'string' AND value_text = ? AND valid_to_commit IS NULL",
+            params![class_id, to],
+            |r| r.get(0),
+        )?;
+        if !collided {
+            conn.execute(
+                "INSERT INTO direction_rule (entity_class_id, value_kind, value_text, direction, \
+                   parameter_definition_id, parameter_dimension, valid_from_commit, version) \
+                 SELECT ?, 'string', ?, ?, ?, ?, ?, coalesce(max(version), 0) + 1 \
+                 FROM direction_rule \
+                 WHERE entity_class_id = ? AND value_kind = 'string' AND value_text = ?",
+                params![class_id, to, dir, pid, k, c, class_id, to],
+            )?;
+        }
+        out.push(Remapped {
+            class: name,
+            collided,
+        });
+    }
+    Ok(out)
 }

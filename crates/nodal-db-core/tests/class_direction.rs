@@ -1788,3 +1788,52 @@ fn compaction_and_extract_carry_the_parameter_dimension() {
     let want: Vec<Vec<String>> = want.into_iter().map(|r| r[2..].to_vec()).collect();
     assert_eq!(got, want);
 }
+
+/// Final review #3: an unchanged (`NoOp`) rule re-sent with a delete of the
+/// parameter it reads is refused under both `cascade` values, whether the
+/// parameter is the class's own or the element class's (one guard), with
+/// nothing committed.
+#[test]
+fn an_unchanged_rule_and_a_delete_of_its_parameter_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut n = 0;
+    for cascade in [false, true] {
+        // (label, database, the stored rule re-sent, the parameter delete)
+        let own = {
+            n += 1;
+            let db = fixture_named(dir.path(), &format!("own{n}.duckdb"));
+            save(&db, vec![flow_rule()]);
+            (
+                "own",
+                db,
+                flow_rule(),
+                okey(ObjectKind::Parameter, Some("link"), "flow_mode"),
+            )
+        };
+        let element = {
+            let db = flex(dir.path(), &format!("el{n}.duckdb"));
+            save(&db, vec![flex_rule()]);
+            (
+                "element",
+                db,
+                flex_rule(),
+                okey(ObjectKind::Parameter, Some("connection"), "transfer_method"),
+            )
+        };
+        for (label, db, change, key) in [own, element] {
+            let head = head_commit(&db).unwrap();
+            let err = del_call(&db, vec![change], key, cascade)
+                .expect_err(&format!("{label}, cascade {cascade}"));
+            assert!(
+                matches!(&err, DbError::Api(m)
+                    if m.contains("structurally referenced and object-deleted")),
+                "{label}, cascade {cascade}: {err:?}"
+            );
+            assert_eq!(
+                head_commit(&db).unwrap(),
+                head,
+                "{label}: nothing committed"
+            );
+        }
+    }
+}

@@ -659,6 +659,22 @@ pub fn commit(
         // element entity cascading into its N-D container, a delete by
         // element tuple) would leave that row live over a closed object.
         revised.extend(touches.row_refs.iter().copied());
+        // A delete of the parameter a direction rule of this call reads
+        // (a `NoOp` included): the rule the call declares would close with
+        // it. One guard for the class's own parameter and an element
+        // class's.
+        if !touches.rule_params.is_empty() {
+            for p in &prepared_object_deletes {
+                if let Some(pid) = crate::object_delete::deleted_parameter_id(conn, &p.key)? {
+                    if touches.rule_params.contains(&pid) {
+                        return Err(crate::structural::orphan_error(
+                            "parameter",
+                            &object_target_label(&p.key),
+                        ));
+                    }
+                }
+            }
+        }
         for p in &prepared_object_deletes {
             if let Some((kind, id)) = reaches_created(conn, &p.key, &revised)? {
                 return Err(DbError::Api(format!(

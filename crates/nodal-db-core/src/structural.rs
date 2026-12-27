@@ -383,8 +383,12 @@ fn apply_one(
             // The rule's rows reference the class and the parameter: a
             // purge spares both (a NoOp included), and an object delete of
             // this call may not reach them while a row of this call is live
-            // (`note_row_refs` records the class).
+            // (`note_row_refs` records the class). A delete of the parameter
+            // the rule reads is refused even for a NoOp (the rule the call
+            // declares would close with it), the class's own parameter and
+            // an element class's alike (`rule_params`).
             if let Some(p) = pid {
+                touches.rule_params.insert(p);
                 if touches.enabled {
                     touches.parameters.insert(p);
                 }
@@ -404,6 +408,15 @@ fn apply_one(
         effect,
     });
     Ok(())
+}
+
+/// The refusal of an object named by a structural change and deleted by an
+/// object delete of the same call.
+pub(crate) fn orphan_error(kind: &str, name: &str) -> DbError {
+    DbError::Api(format!(
+        "structural: {kind} {name:?} is both structurally referenced and object-deleted in \
+         one commit — the same-commit guard would leave a live orphan"
+    ))
 }
 
 /// What the structural items of one `commit` attempt name or
@@ -433,6 +446,11 @@ pub(crate) struct CallTouches {
     /// pointing at a closed object). The outcomes cannot say this: an
     /// activation outcome carries only the entity.
     pub(crate) row_refs: HashSet<(ObjectKind, i64)>,
+    /// The parameters a `SetClassDirection` of this call reads (a `NoOp`
+    /// included; the class's own or an element class's). Always filled: an
+    /// object delete of one of them in the same call is refused
+    /// ([`orphan_error`]), whatever its `cascade`.
+    pub(crate) rule_params: HashSet<i64>,
     /// The relevance-rule rows a `SetRelevanceRule` of this call closed.
     /// Always filled: the save's data check reads the rules as they stand
     /// at its end ([`crate::relevance::RuleDrops`]).
@@ -2765,12 +2783,7 @@ pub(crate) fn prepare_structural(
     let clash_scen = |name: &str| del_scens.contains(&fold(name));
     let clash_entity = |class: &str, name: &str| del_entities.contains(&(fold(class), fold(name)));
     let clash_class = |name: &str| del_classes.contains(&fold(name));
-    let orphan = |kind: &str, name: &str| {
-        DbError::Api(format!(
-            "structural: {kind} {name:?} is both structurally referenced and object-deleted in \
-             one commit — the same-commit guard would leave a live orphan"
-        ))
-    };
+    let orphan = orphan_error;
     for ch in changes {
         match ch {
             StructuralChange::SetScenarioAlternatives {
@@ -2861,23 +2874,13 @@ pub(crate) fn prepare_structural(
                 return Err(orphan("class", class));
             }
             // A direction rule of a class deleted in the same call by name
-            // (a drop included, as for colours), or naming a parameter
-            // deleted by name. A drop or a rule naming another parameter
-            // lets the parameter's delete through. A parameter of the class
-            // at a dimension has an owner this pure check cannot name: the
-            // resolved-id guard (`row_refs`) refuses that clash.
-            StructuralChange::SetClassDirection { class, direction } => {
+            // (a drop included, as for colours). A delete of the parameter
+            // the rule reads (the class's own or an element class's, which
+            // this pure check cannot name) is refused by resolved id in
+            // `api::commit` (`CallTouches::rule_params`), one path for both.
+            StructuralChange::SetClassDirection { class, .. } => {
                 if clash_class(class) {
                     return Err(orphan("class", class));
-                }
-                if let Some(p) = direction
-                    .as_ref()
-                    .filter(|d| d.parameter_dimension.is_none())
-                    .and_then(|d| d.parameter.as_ref())
-                {
-                    if del_params.contains(&(fold(class), fold(p))) {
-                        return Err(orphan("parameter", p));
-                    }
                 }
             }
             // A location or layout row of an entity deleted in the same

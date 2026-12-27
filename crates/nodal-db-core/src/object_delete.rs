@@ -1959,6 +1959,18 @@ pub(crate) fn cascade_scope(
     cascade_closure(conn, key.kind, target.id).map(Some)
 }
 
+/// The parameter id a `Parameter` object delete targets (`None` for another
+/// kind, or a target that does not resolve). A scope probe: nothing is noted.
+pub(crate) fn deleted_parameter_id(
+    conn: &Connection,
+    key: &ObjectDeleteKey,
+) -> Result<Option<i64>, DbError> {
+    if key.kind != ObjectKind::Parameter {
+        return Ok(None);
+    }
+    Ok(resolve_target(conn, key, &mut NameFolds::default())?.map(|t| t.id))
+}
+
 /// The first object in `created` (objects a structural change of this
 /// commit created) that this object delete would reach: its target or an
 /// object in its full cascade closure. The same-commit guard never closes a

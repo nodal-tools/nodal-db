@@ -408,13 +408,23 @@ fn template_validation_refuses_bad_colours_and_rules() {
             "background",
         ),
         // An explicit null is refused: absent is the only "no opinion".
+        // A bare key (nothing after the colon) is a null too (final
+        // review #1), not the explicit removal `{}`.
         (
             V1.replace(r##"colors: {fill: "#AABBCC"}"##, "colors: ~"),
-            "invalid type: unit value",
+            "colors: null is not allowed; use {} to remove",
+        ),
+        (
+            V1.replace(r##"colors: {fill: "#AABBCC"}"##, "colors:"),
+            "colors: null is not allowed; use {} to remove",
         ),
         (
             V1.replace("direction: {default: reverse}", "direction: ~"),
-            "classes[4].direction",
+            "direction: null is not allowed; use {default: none} to remove",
+        ),
+        (
+            V1.replace("direction: {default: reverse}", "direction:"),
+            "direction: null is not allowed; use {default: none} to remove",
         ),
         (
             V1.replace(
@@ -893,4 +903,153 @@ fn dropping_or_moving_the_element_parameter_closes_the_rule() {
         out.notes
     );
     assert!(rule_of(&db, CNN).is_empty());
+}
+
+// --- Final review round -------------------------------------------------------
+
+/// Final review #2: `rename_parameter` with `on_collision: drop_source`
+/// closes the source parameter and with it the rule reading it; the plan
+/// simulates that, so plan and apply agree.
+#[test]
+fn a_collision_rename_closing_the_direction_parameter_closes_the_rule() {
+    let v1 = r##"
+template: {name: r, version: "1"}
+value_lists:
+  - name: modes
+    members: [{value: x}, {value: y}]
+classes:
+  - name: node
+  - name: link
+    dimensions: [node, node]
+    parameters:
+      - {name: a, value_list: modes}
+      - {name: b, value_list: modes}
+"##;
+    let v2 = bump(v1, "2").replace("      - {name: a, value_list: modes}\n", "")
+        + "migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - rename_parameter: {class: link, from: a, to: b, on_collision: drop_source}\n";
+    let v2_none = v2.replace(
+        "    dimensions: [node, node]\n",
+        "    dimensions: [node, node]\n    direction: {default: none}\n",
+    );
+    let user_rule = SC::SetClassDirection {
+        class: "link".into(),
+        direction: Some(ClassDirection {
+            default: D::Both,
+            parameter: Some("a".into()),
+            parameter_dimension: None,
+            values: vec![(
+                nodal_db_core::types::ScalarValue::Str("x".into()),
+                D::Forward,
+            )],
+        }),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    for (file, text) in [("none.duckdb", &v2_none), ("absent.duckdb", &v2)] {
+        let db = fresh(dir.path(), file);
+        apply_text(&db, v1);
+        save(&db, vec![user_rule.clone()]);
+        assert_eq!(rule_of(&db, "link").len(), 2);
+        let p = plan(&db, &parse_str(text).unwrap()).unwrap();
+        assert!(!p.to_string().contains("set direction"), "{file}: {p}");
+        let out = apply_text(&db, text);
+        assert!(out.converged, "{file}: {}", out.plan);
+        assert!(
+            !out.plan.to_string().contains("set direction"),
+            "{file}: the apply's plan agrees: {}",
+            out.plan
+        );
+        assert!(rule_of(&db, "link").is_empty(), "{file}");
+    }
+}
+
+/// Final review #4: `rename_list_member` rewrites the mapped value of every
+/// direction rule whose parameter uses the list (the class's own parameter
+/// or an element's), versioned (the old row closed, a successor written);
+/// the plan shows it and simulates it.
+#[test]
+fn a_list_member_rename_rewrites_direction_mappings() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // An element-parameter rule the template has no opinion on (Q1).
+    let v1 = FLEX.replace(FLEX_DIR, "");
+    let db = fresh(dir.path(), "el.duckdb");
+    apply_text(&db, &v1);
+    save(
+        &db,
+        vec![SC::SetClassDirection {
+            class: CNN.into(),
+            direction: Some(ClassDirection {
+                default: D::Both,
+                parameter: Some("transfer_method".into()),
+                parameter_dimension: Some(1),
+                values: vec![(
+                    nodal_db_core::types::ScalarValue::Str("unidirectional".into()),
+                    D::Forward,
+                )],
+            }),
+        }],
+    );
+    let v2 = bump(&v1, "2").replace("{value: unidirectional}", "{value: one_way}")
+        + "migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - rename_list_member: {list: transfer_methods, from: unidirectional, to: one_way}\n";
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(
+        p.to_string()
+            .contains("remaps the direction rule of connection__node__node"),
+        "{p}"
+    );
+    let out = apply_text(&db, &v2);
+    assert!(out.converged, "{}", out.plan);
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("direction rule of connection__node__node")),
+        "{:?}",
+        out.notes
+    );
+    assert_eq!(
+        rule7_of(&db, CNN),
+        s(&[
+            "transfer_method default  both 1",
+            "transfer_method string one_way forward 1",
+        ])
+    );
+    // Versioned: the old mapping is closed, not rewritten in place.
+    assert_eq!(
+        rows(
+            &db,
+            "SELECT value_text, CASE WHEN valid_to_commit IS NULL THEN 'live' ELSE 'closed' END \
+             FROM direction_rule WHERE value_kind = 'string' ORDER BY valid_from_commit"
+        ),
+        s(&["unidirectional closed", "one_way live"])
+    );
+
+    // A template-declared own-parameter rule: the template maps the new
+    // member, and the simulation remaps the old one, so the plan has no
+    // direction action and the apply converges on the same rows.
+    let db = fresh(dir.path(), "own.duckdb");
+    apply_text(&db, V1);
+    let v2 = bump(V1, "2").replace("one_way", "single")
+        + "migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - rename_list_member: {list: flow_modes, from: one_way, to: single}\n";
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(!p.to_string().contains("+ set direction"), "{p}");
+    assert!(
+        p.to_string()
+            .contains("remaps the direction rule of connection__node__node"),
+        "{p}"
+    );
+    let out = apply_text(&db, &v2);
+    assert!(out.converged, "{}", out.plan);
+    assert!(
+        !out.plan.to_string().contains("+ set direction"),
+        "{}",
+        out.plan
+    );
+    assert_eq!(
+        rule_of(&db, CNN),
+        s(&[
+            "flow_mode default  both",
+            "flow_mode string single forward",
+            "flow_mode string two_way both",
+        ])
+    );
 }

@@ -787,9 +787,30 @@ pub fn plan_with(db: &Path, t: &Template, opts: &ApplyOptions) -> Result<Reconci
                         // D14: drop/merge steps carry their blast radius in
                         // the plan (delete preview against the pre-chain DB —
                         // best-effort, like the rest of the dry run).
-                        match blast_radius_note(conn, s) {
+                        let line = match blast_radius_note(conn, s) {
                             Ok(Some(note)) => format!("{} — {note}", s.describe()),
                             _ => s.describe(),
+                        };
+                        // A member rename remaps the direction rules mapping
+                        // the member (as of the span's start).
+                        match s {
+                            MigrationStep::RenameListMember {
+                                list,
+                                from,
+                                rewrite_values: true,
+                                ..
+                            } => {
+                                let classes = rules_mapping(&vocab, list, from);
+                                if classes.is_empty() {
+                                    line
+                                } else {
+                                    format!(
+                                        "{line} — remaps the direction rule of {}",
+                                        classes.join(", ")
+                                    )
+                                }
+                            }
+                            _ => line,
                         }
                     })
                     .collect(),
@@ -1431,6 +1452,49 @@ fn drop_rules_naming(vocab: &mut DbVocab, pid: i64) {
     }
 }
 
+/// The classes whose direction rule maps the string `from` through a
+/// parameter bound to `list` (the class's own or an element class's), by
+/// name: what a `rename_list_member` remaps.
+fn rules_mapping(vocab: &DbVocab, list: &str, from: &str) -> Vec<String> {
+    let bound: HashSet<i64> = vocab
+        .classes
+        .values()
+        .flat_map(|c| c.params.values())
+        .filter(|p| p.value_list.as_deref().map(fold) == Some(fold(list)))
+        .map(|p| p.id)
+        .collect();
+    vocab
+        .classes
+        .values()
+        .filter(|c| {
+            c.direction.as_ref().is_some_and(|d| {
+                d.parameter_id.is_some_and(|p| bound.contains(&p))
+                    && d.values
+                        .contains_key(&("string".to_string(), from.to_string()))
+            })
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// The simulation of [`remap_direction_rules`]: the `from` mapping becomes a
+/// `to` mapping (an existing `to` mapping wins).
+fn simulate_remap(vocab: &mut DbVocab, list: &str, from: &str, to: &str) {
+    for name in rules_mapping(vocab, list, from) {
+        if let Some(d) = vocab
+            .classes
+            .get_mut(&fold(&name))
+            .and_then(|c| c.direction.as_mut())
+        {
+            if let Some(dir) = d.values.remove(&("string".to_string(), from.to_string())) {
+                d.values
+                    .entry(("string".to_string(), to.to_string()))
+                    .or_insert(dir);
+            }
+        }
+    }
+}
+
 fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     let mut doomed: HashSet<String> = HashSet::new();
     doomed.insert(fold(class));
@@ -1746,18 +1810,23 @@ fn simulate_span(
                         }
                     }
                 }
+                let mut closed = None;
                 if let Some(c) = vocab.classes.get_mut(&fold(class)) {
                     if *on_collision == OnCollision::DropSource
                         && c.params.contains_key(&fold(to))
                         && fold(from) != fold(to)
                     {
                         // v28 shape: target already live ⇒ the source is the
-                        // stale row and closes (with its values) instead.
-                        c.params.remove(&fold(from));
+                        // stale row and closes (with its values) instead;
+                        // its cascade closes a rule naming it.
+                        closed = c.params.remove(&fold(from)).map(|p| p.id);
                     } else if let Some(mut p) = c.params.remove(&fold(from)) {
                         p.name = to.clone();
                         c.params.insert(fold(to), p);
                     }
+                }
+                if let Some(pid) = closed {
+                    drop_rules_naming(vocab, pid);
                 }
             }
             MigrationStep::MergeParameter {
@@ -1792,7 +1861,13 @@ fn simulate_span(
                     }
                 }
             }
-            MigrationStep::RenameListMember { list, from, to, .. } => {
+            MigrationStep::RenameListMember {
+                list,
+                from,
+                to,
+                rewrite_values,
+                ..
+            } => {
                 if let Some(l) = vocab.value_lists.get_mut(&fold(list)) {
                     for mem in &mut l.members {
                         if mem.value_kind == "string" {
@@ -1803,6 +1878,9 @@ fn simulate_span(
                             }
                         }
                     }
+                }
+                if *rewrite_values {
+                    simulate_remap(vocab, list, from, to);
                 }
             }
             MigrationStep::MoveParameter {
@@ -4521,6 +4599,37 @@ fn rewrite_list_bound_values(
     Ok(rewritten)
 }
 
+/// The direction-rule side of `rename_list_member` (with its value
+/// rewrite): every rule mapping `from` through a parameter bound to the
+/// list maps `to` instead (versioned, by the rule writer), one note per
+/// class.
+fn remap_direction_rules(
+    conn: &Connection,
+    c: i64,
+    lid: i64,
+    list: &str,
+    from: &str,
+    to: &str,
+    fx: &mut StepEffects,
+) -> Result<(), DbError> {
+    for r in crate::class_direction::rename_mapped_string(conn, c, lid, from, to)? {
+        fx.notes.push(if r.collided {
+            format!(
+                "rename_list_member {list}: {from:?} -> {to:?}: closed the {from:?} mapping \
+                 of the direction rule of {} (it already maps {to:?})",
+                r.class
+            )
+        } else {
+            format!(
+                "rename_list_member {list}: {from:?} -> {to:?}: remapped the direction rule \
+                 of {}",
+                r.class
+            )
+        });
+    }
+    Ok(())
+}
+
 /// Current NON-SCALAR value rows (long + array tiers) of one definition —
 /// the guard both `map_values` and the merge copy share: scalar-only hints,
 /// indexed values go through a `run:` program.
@@ -4892,6 +5001,7 @@ fn execute_step(
                         )));
                     }
                     let rewritten = if *rewrite_values {
+                        remap_direction_rules(conn, c, lid, list, from, to, fx)?;
                         rewrite_list_bound_values(conn, c, lid, from, to, fx)?
                     } else {
                         0
@@ -4920,7 +5030,10 @@ fn execute_step(
                         // strings of every definition bound to this list — per
                         // definition, through the history protocol, which
                         // honors the definition's retain_content (VMP Part 5
-                        // stub contract; review item 5).
+                        // stub contract; review item 5). A direction rule
+                        // mapping the member follows it, so it keeps matching
+                        // the rewritten values.
+                        remap_direction_rules(conn, c, lid, list, from, to, fx)?;
                         rewrite_list_bound_values(conn, c, lid, from, to, fx)?;
                     }
                 }

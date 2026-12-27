@@ -504,6 +504,7 @@ fn the_new_tables_have_current_and_asof_mirrors() {
             "value_text",
             "direction",
             "parameter_definition_id",
+            "parameter_dimension",
             "valid_from_commit",
             "valid_to_commit",
             "version"

@@ -778,10 +778,13 @@ WHERE _cr_r.valid_to_commit IS NULL;
 -- value_kind = 'default' row (value_text '') and one row per mapped value
 -- of `parameter` (value_kind 'string', 'bool' or 'int'; value_text the
 -- string as stored, 'true'/'false', or a decimal integer). `parameter` is
--- NULL for a fixed direction. direction: none, forward (lower to higher
--- element position), reverse, both. An entity's direction is the one
--- mapped to its value of the parameter; with no value, a cleared or an
--- unmapped value it is the default row's. A class without rows is 'none'.
+-- NULL for a fixed direction. parameter_dimension: NULL = `parameter` is
+-- the class's own; k = it is a parameter of the class at dimension k, and
+-- an entity's value is its element's at position k. direction: none,
+-- forward (lower to higher element position), reverse, both. An entity's
+-- direction is the one mapped to its value of the parameter; with no
+-- value, a cleared or an unmapped value it is the default row's. A class
+-- without rows is 'none'.
 -- @surface: stable
 CREATE VIEW class_direction AS
 SELECT _cd_r.entity_class_id AS class_id,
@@ -789,7 +792,8 @@ SELECT _cd_r.entity_class_id AS class_id,
        _cd_p.name AS parameter,
        _cd_r.value_kind,
        _cd_r.value_text,
-       _cd_r.direction
+       _cd_r.direction,
+       _cd_r.parameter_dimension
 FROM direction_rule _cd_r
 JOIN entity_class _cd_k
   ON _cd_k.id = _cd_r.entity_class_id AND _cd_k.valid_to_commit IS NULL

@@ -55,12 +55,16 @@ CREATE UNIQUE INDEX one_current_ecdm ON entity_class_display_mode (cur_dm, cur_e
 -- (value_text ''), plus one row per mapped value of the direction parameter
 -- (value_kind string / bool / int; value_text the value: data, compared byte
 -- for byte; 'true'/'false'; decimal int). parameter_definition_id is the same
--- on every row of a rule, NULL for a fixed direction. An entity takes the
--- direction mapped to its value of the parameter, else the default row's; a
--- class without a rule is 'none'. forward = from the lower to the higher
--- element position. Ids, so class and parameter renames follow. The rows
--- close with their class (never blocking a delete) and with their parameter
--- (blocking a cascade: false delete of it).
+-- on every row of a rule, NULL for a fixed direction. parameter_dimension
+-- (same on every row) says whose parameter it is: NULL = the class's own;
+-- k = the parameter of the class at dimension k (a class, not a class set),
+-- read from the entity's element at position k (FlexTool:
+-- connection__node__node reads connection.transfer_method at 1). An entity
+-- takes the direction mapped to its value of the parameter, else the
+-- default row's; a class without a rule is 'none'. forward = from the lower
+-- to the higher element position. Ids, so class and parameter renames
+-- follow. The rows close with their class (never blocking a delete) and
+-- with their parameter (blocking a cascade: false delete of it).
 CREATE TABLE direction_rule (
   entity_class_id         BIGINT  NOT NULL,
   value_kind              VARCHAR NOT NULL
@@ -69,6 +73,7 @@ CREATE TABLE direction_rule (
   direction               VARCHAR NOT NULL
     CHECK (direction IN ('none', 'forward', 'reverse', 'both')),
   parameter_definition_id BIGINT,
+  parameter_dimension     INTEGER CHECK (parameter_dimension >= 1),
   valid_from_commit       BIGINT NOT NULL REFERENCES commit(id),
   valid_to_commit         BIGINT REFERENCES commit(id),
   version                 INTEGER NOT NULL DEFAULT 1,

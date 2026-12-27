@@ -2863,12 +2863,18 @@ pub(crate) fn prepare_structural(
             // A direction rule of a class deleted in the same call by name
             // (a drop included, as for colours), or naming a parameter
             // deleted by name. A drop or a rule naming another parameter
-            // lets the parameter's delete through.
+            // lets the parameter's delete through. A parameter of the class
+            // at a dimension has an owner this pure check cannot name: the
+            // resolved-id guard (`row_refs`) refuses that clash.
             StructuralChange::SetClassDirection { class, direction } => {
                 if clash_class(class) {
                     return Err(orphan("class", class));
                 }
-                if let Some(p) = direction.as_ref().and_then(|d| d.parameter.as_ref()) {
+                if let Some(p) = direction
+                    .as_ref()
+                    .filter(|d| d.parameter_dimension.is_none())
+                    .and_then(|d| d.parameter.as_ref())
+                {
                     if del_params.contains(&(fold(class), fold(p))) {
                         return Err(orphan("parameter", p));
                     }

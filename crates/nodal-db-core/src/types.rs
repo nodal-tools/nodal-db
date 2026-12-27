@@ -1248,15 +1248,22 @@ impl Direction {
 
 /// The direction rule of a class ([`StructuralChange::SetClassDirection`]):
 /// the `default` direction, and the directions mapped to values of
-/// `parameter` (a parameter of the class). `values` are
-/// [`ScalarValue::Str`], [`ScalarValue::Bool`] or [`ScalarValue::Int`];
-/// their order does not matter. No parameter and no values: a fixed
-/// direction.
+/// `parameter` (a parameter of the class, or of the class at dimension
+/// `parameter_dimension`). `values` are [`ScalarValue::Str`],
+/// [`ScalarValue::Bool`] or [`ScalarValue::Int`]; their order does not
+/// matter. No parameter and no values: a fixed direction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClassDirection {
     pub default: Direction,
     #[serde(default)]
     pub parameter: Option<String>,
+    /// `None`: `parameter` is the class's own. `Some(k)` (1-based): it is
+    /// a parameter of the class at dimension `k` (a class, not a class
+    /// set), read from the entity's element there — e.g.
+    /// `connection__node__node` reading `connection.transfer_method` at
+    /// dimension 1.
+    #[serde(default)]
+    pub parameter_dimension: Option<u32>,
     #[serde(default)]
     pub values: Vec<(ScalarValue, Direction)>,
 }

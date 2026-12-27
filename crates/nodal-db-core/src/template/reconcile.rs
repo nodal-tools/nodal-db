@@ -535,7 +535,10 @@ impl fmt::Display for Action {
                                 format!("{} {dir}", crate::class_direction::value_label(k, t))
                             })
                             .collect();
-                        write!(f, "; {p}: {}", shown.join(", "))?;
+                        match d.parameter_dimension {
+                            None => write!(f, "; {p}: {}", shown.join(", "))?,
+                            Some(k) => write!(f, "; {p} at dimension {k}: {}", shown.join(", "))?,
+                        }
                     }
                     Ok(())
                 }
@@ -1414,14 +1417,17 @@ fn pending_spans(vocab: &DbVocab, t: &Template) -> Vec<Migration> {
 /// cascade would take: dependent dimension classes (B2, recursive), class-set
 /// memberships and entities of the removed classes — so the
 /// plan's diff sees the post-drop vocabulary.
-/// Forget the simulated class's direction rule when it names parameter
-/// `pid` (a step that drops or moves the parameter closes the rule).
-fn drop_rule_naming(c: &mut super::dbvocab::DbClass, pid: i64) {
-    if c.direction
-        .as_ref()
-        .is_some_and(|d| d.parameter_id == Some(pid))
-    {
-        c.direction = None;
+/// Forget every simulated direction rule naming parameter `pid` (a step
+/// that drops or moves the parameter closes the rules): the rule of its
+/// own class and rules of classes reading it at a dimension.
+fn drop_rules_naming(vocab: &mut DbVocab, pid: i64) {
+    for c in vocab.classes.values_mut() {
+        if c.direction
+            .as_ref()
+            .is_some_and(|d| d.parameter_id == Some(pid))
+        {
+            c.direction = None;
+        }
     }
 }
 
@@ -1757,17 +1763,19 @@ fn simulate_span(
             MigrationStep::MergeParameter {
                 class, from, to, ..
             } => {
+                let mut closed = None;
                 if let Some(c) = vocab.classes.get_mut(&fold(class)) {
                     if c.params.contains_key(&fold(to)) {
                         // merge: source closes (its cascade closes a rule
                         // naming it)
-                        if let Some(p) = c.params.remove(&fold(from)) {
-                            drop_rule_naming(c, p.id);
-                        }
+                        closed = c.params.remove(&fold(from)).map(|p| p.id);
                     } else if let Some(mut p) = c.params.remove(&fold(from)) {
                         p.name = to.clone(); // target absent: create-by-rename
                         c.params.insert(fold(to), p);
                     }
+                }
+                if let Some(pid) = closed {
+                    drop_rules_naming(vocab, pid);
                 }
             }
             MigrationStep::RenameValueList { from, to, .. } => {
@@ -1816,11 +1824,13 @@ fn simulate_span(
                         crate::structural::membership_definition_error(to_class)
                     ));
                 }
-                let taken = vocab.classes.get_mut(&fold(from_class)).and_then(|c| {
-                    let p = c.params.remove(&fold(name))?;
-                    drop_rule_naming(c, p.id); // the step closes it
-                    Some(p)
-                });
+                let taken = vocab
+                    .classes
+                    .get_mut(&fold(from_class))
+                    .and_then(|c| c.params.remove(&fold(name)));
+                if let Some(p) = &taken {
+                    drop_rules_naming(vocab, p.id); // the step closes them
+                }
                 if let (Some(p), Some(tc)) = (taken, vocab.classes.get_mut(&fold(to_class))) {
                     tc.params.insert(fold(name), p);
                 }
@@ -1844,12 +1854,13 @@ fn simulate_span(
                 }
             }
             MigrationStep::DropParameter { class, parameter } => {
-                if let Some(c) = vocab.classes.get_mut(&fold(class)) {
-                    if let Some(p) = c.params.remove(&fold(parameter)) {
-                        drop_rule_naming(c, p.id); // the cascade closes it (R6.7)
-                        let id = c.id;
-                        vocab.removed_parameters.remove(&(id, fold(parameter)));
-                    }
+                let removed = vocab
+                    .classes
+                    .get_mut(&fold(class))
+                    .and_then(|c| Some((c.id, c.params.remove(&fold(parameter))?.id)));
+                if let Some((id, pid)) = removed {
+                    drop_rules_naming(vocab, pid); // the cascade closes them (R6.7)
+                    vocab.removed_parameters.remove(&(id, fold(parameter)));
                 }
             }
             MigrationStep::DropClass { class } => simulate_drop_class(vocab, class),
@@ -2816,7 +2827,7 @@ fn display_direction_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePla
         if let Some(d) = &c.direction {
             let cd = d.to_class_direction();
             let want = (!crate::class_direction::is_none_only(&cd)).then_some(cd);
-            if !same_direction(db, want.as_ref()) {
+            if !same_direction(vocab, c, db, want.as_ref()) {
                 actions.push(Action::SetClassDirection {
                     class: c.name.clone(),
                     direction: want,
@@ -2833,9 +2844,12 @@ fn display_direction_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePla
 }
 
 /// Whether the database class `db` has exactly the rule `want` (`None` =
-/// no rule); the parameter compares by id, so a parameter still to be
-/// created never matches.
+/// no rule) of the template class `tc`; the parameter compares by id (in
+/// the class at `want`'s dimension when it names one), so a parameter
+/// still to be created never matches.
 fn same_direction(
+    vocab: &DbVocab,
+    tc: &super::ir::Class,
     db: Option<&super::dbvocab::DbClass>,
     want: Option<&crate::types::ClassDirection>,
 ) -> bool {
@@ -2843,9 +2857,19 @@ fn same_direction(
     let (Some(have), Some(want)) = (have, want) else {
         return have.is_none() && want.is_none();
     };
+    if have.parameter_dimension != want.parameter_dimension {
+        return false;
+    }
+    let owner = match want.parameter_dimension {
+        None => db,
+        Some(k) => match tc.dimensions.get((k as usize).wrapping_sub(1)) {
+            Some(super::ir::DimRef::Class(name)) => vocab.classes.get(&fold(name)),
+            _ => None,
+        },
+    };
     let pid = match &want.parameter {
         None => None,
-        Some(name) => match db.and_then(|d| d.params.get(&fold(name))) {
+        Some(name) => match owner.and_then(|d| d.params.get(&fold(name))) {
             Some(p) => Some(p.id),
             None => return false,
         },
@@ -4940,26 +4964,29 @@ fn execute_step(
             let mut row = read_pd_row(conn, pd_id)?;
             row.entity_class_id = to_cid;
             revise_pd_row(conn, c, &row)?;
-            // A direction rule of the old class naming the parameter would
-            // name another class's parameter: it closes with the move.
-            let names_it: i64 = conn.query_row(
-                "SELECT count(*) FROM direction_rule \
-                 WHERE entity_class_id = ? AND parameter_definition_id = ? \
-                   AND valid_to_commit IS NULL",
-                params![from_cid, pd_id],
-                |r| r.get(0),
+            // A direction rule naming the parameter (of the old class, or
+            // of a class reading it at a dimension) would name a parameter
+            // its class no longer reaches: it closes with the move.
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT k.name FROM direction_rule r \
+                 JOIN entity_class k ON k.id = r.entity_class_id AND k.valid_to_commit IS NULL \
+                 WHERE r.parameter_definition_id = ? AND r.valid_to_commit IS NULL \
+                 ORDER BY 1",
             )?;
-            if names_it > 0 {
+            let naming: Vec<String> = stmt
+                .query_map(params![pd_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for class in naming {
                 crate::class_direction::apply_set_class_direction(
                     conn,
                     c,
-                    from_class,
+                    &class,
                     None,
                     &mut crate::text::NameFolds::default(),
                 )?;
                 fx.notes.push(format!(
                     "move_parameter {from_class}.{name}: closed the direction rule of \
-                     {from_class}, which named it"
+                     {class}, which named it"
                 ));
             }
         }

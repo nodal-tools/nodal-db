@@ -68,6 +68,20 @@ fn rule(class: &str, default: D, parameter: Option<&str>, values: Vec<(V, D)>) -
         direction: Some(ClassDirection {
             default,
             parameter: parameter.map(Into::into),
+            parameter_dimension: None,
+            values,
+        }),
+    }
+}
+
+/// The rule of `class` reading `parameter` of the class at dimension `k`.
+fn element_rule(class: &str, default: D, parameter: &str, k: u32, values: Vec<(V, D)>) -> SC {
+    SC::SetClassDirection {
+        class: class.into(),
+        direction: Some(ClassDirection {
+            default,
+            parameter: Some(parameter.into()),
+            parameter_dimension: Some(k),
             values,
         }),
     }
@@ -345,7 +359,8 @@ fn fixed_and_mapped_rules_round_trip_through_the_view() {
             "parameter",
             "value_kind",
             "value_text",
-            "direction"
+            "direction",
+            "parameter_dimension"
         ])
     );
     assert_eq!(
@@ -1231,6 +1246,7 @@ fn the_verb_writes_in_its_own_commit() {
     let d = ClassDirection {
         default: D::Both,
         parameter: Some("flow_mode".into()),
+        parameter_dimension: None,
         values: vec![(st("one_way"), D::Forward)],
     };
     set_class_direction(&db, "link", Some(d.clone()), U).unwrap();
@@ -1244,6 +1260,7 @@ fn the_verb_writes_in_its_own_commit() {
             Some(ClassDirection {
                 default: D::Forward,
                 parameter: None,
+                parameter_dimension: None,
                 values: Vec::new(),
             }),
             U,
@@ -1298,4 +1315,476 @@ fn direction_tags_and_serde() {
 
 fn flow_rule_named(class: &str, p: &str, v: &str) -> SC {
     rule(class, D::Both, Some(p), vec![(st(v), D::Forward)])
+}
+
+// --- Slice D2 (owner Q5): a rule reading an element's parameter ------------------
+
+const FLEX: &str = "\
+template: {name: flex, version: \"1\"}
+value_lists:
+  - name: transfer_methods
+    members: [{value: unidirectional}, {value: regular}, {value: exact}]
+class_sets:
+  - {name: endpoint, members: [node, unit]}
+classes:
+  - name: connection
+    parameters:
+      - {name: transfer_method, value_list: transfer_methods}
+  - name: node
+    parameters:
+      - {name: kind, types: [{kind: string}]}
+  - name: unit
+  - name: connection__node__node
+    dimensions: [connection, node, node]
+    parameters:
+      - {name: own, types: [{kind: string}]}
+  - name: connection__endpoint
+    dimensions: [connection, {class_set: endpoint}]
+";
+
+/// The FlexTool shape: `connection` (0-D, `transfer_method` from a value
+/// list), `node` (0-D, `kind`), `unit`, `connection__node__node`
+/// [connection, node, node] (own parameter `own`), `connection__endpoint`
+/// [connection, {class_set: endpoint}].
+fn flex(dir: &Path, file: &str) -> PathBuf {
+    let db = dir.join(file);
+    init_schema_with_default(&db, Some("Base")).unwrap();
+    apply(
+        &db,
+        &parse_str(FLEX).unwrap(),
+        &MigrationRegistry::new(),
+        U,
+        "",
+        &ApplyOptions::default(),
+    )
+    .unwrap();
+    db
+}
+
+const CNN: &str = "connection__node__node";
+
+/// The owner's example: `unidirectional` → forward, every other value →
+/// the default `both`, read from `connection.transfer_method` at dimension 1.
+fn flex_rule() -> SC {
+    element_rule(
+        CNN,
+        D::Both,
+        "transfer_method",
+        1,
+        vec![(st("unidirectional"), D::Forward)],
+    )
+}
+
+/// All seven `class_direction` columns of `class`, sorted.
+fn view7_of(db: &Path, class: &str) -> Vec<Vec<String>> {
+    rows(
+        db,
+        &format!(
+            "SELECT class_id::VARCHAR, class, parameter, value_kind, value_text, direction, \
+                    parameter_dimension::VARCHAR \
+             FROM class_direction WHERE class = '{class}' ORDER BY value_kind, value_text"
+        ),
+    )
+}
+
+/// The FlexTool rule round-trips through the seven columns of
+/// `class_direction` and the mirrors; a fixed rule and a rule on the
+/// class's own parameter carry NULL; declaring it again is a `NoOp`; the
+/// same parameter read at another dimension is a changed rule.
+#[test]
+fn an_element_parameter_rule_round_trips_through_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = flex(dir.path(), "t.duckdb");
+    let cols = rows(
+        &db,
+        "SELECT column_name FROM duckdb_columns() WHERE table_name = 'class_direction' \
+         ORDER BY column_index",
+    );
+    assert_eq!(
+        cols.concat(),
+        s(&[
+            "class_id",
+            "class",
+            "parameter",
+            "value_kind",
+            "value_text",
+            "direction",
+            "parameter_dimension"
+        ])
+    );
+    let r = save(&db, vec![flex_rule()]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDirection, E::Created)]);
+    let id = class_id(&db, CNN).to_string();
+    assert_eq!(
+        view7_of(&db, CNN),
+        [
+            s(&[&id, CNN, "transfer_method", "default", "", "both", "1"]),
+            s(&[
+                &id,
+                CNN,
+                "transfer_method",
+                "string",
+                "unidirectional",
+                "forward",
+                "1"
+            ]),
+        ]
+    );
+    for mirror in [
+        "direction_rule_current".to_string(),
+        format!("direction_rule_asof({})", head_commit(&db).unwrap()),
+    ] {
+        assert_eq!(
+            rows(
+                &db,
+                &format!(
+                    "SELECT DISTINCT parameter_dimension::VARCHAR, \
+                       (SELECT name FROM parameter_definition p \
+                        WHERE p.id = m.parameter_definition_id) FROM {mirror} m"
+                )
+            ),
+            [s(&["1", "transfer_method"])],
+            "{mirror}"
+        );
+    }
+    let r = save(&db, vec![flex_rule()]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDirection, E::NoOp)]);
+
+    // The class's own parameter, and a fixed rule: parameter_dimension NULL.
+    save(
+        &db,
+        vec![rule(CNN, D::None, Some("own"), vec![(st("x"), D::Reverse)])],
+    );
+    assert_eq!(
+        view7_of(&db, CNN)
+            .iter()
+            .map(|r| r[6].as_str())
+            .collect::<Vec<_>>(),
+        ["NULL", "NULL"]
+    );
+    save(&db, vec![fixed(CNN, D::Forward)]);
+    assert_eq!(
+        view7_of(&db, CNN),
+        [s(&[&id, CNN, "NULL", "default", "", "forward", "NULL"])]
+    );
+
+    // node.kind at dimension 2, then at dimension 3: the same parameter id,
+    // another dimension, so the rule changes (every row succeeded).
+    let kind_at = |k| element_rule(CNN, D::None, "kind", k, vec![(st("a"), D::Forward)]);
+    save(&db, vec![kind_at(2)]);
+    let r = save(&db, vec![kind_at(3)]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDirection, E::Updated)]);
+    assert_eq!(
+        view7_of(&db, CNN)
+            .iter()
+            .map(|r| (r[2].as_str(), r[6].as_str()))
+            .collect::<Vec<_>>(),
+        [("kind", "3"), ("kind", "3")]
+    );
+    let r = save(&db, vec![kind_at(3)]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDirection, E::NoOp)]);
+}
+
+/// Each refusal of an element-parameter rule names the problem; nothing
+/// commits.
+#[test]
+fn bad_element_parameter_rules_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = flex(dir.path(), "t.duckdb");
+    let one = || vec![(st("unidirectional"), D::Forward)];
+    let cases: Vec<(&str, SC, &str)> = vec![
+        (
+            "dimension without parameter",
+            SC::SetClassDirection {
+                class: CNN.into(),
+                direction: Some(ClassDirection {
+                    default: D::Forward,
+                    parameter: None,
+                    parameter_dimension: Some(1),
+                    values: Vec::new(),
+                }),
+            },
+            "parameter dimension 1 is given without a parameter",
+        ),
+        (
+            "dimension 0",
+            element_rule(CNN, D::Both, "transfer_method", 0, one()),
+            "parameter dimension 0",
+        ),
+        (
+            "dimension past the last",
+            element_rule(CNN, D::Both, "transfer_method", 4, one()),
+            "parameter dimension 4: the class has 3 dimensions",
+        ),
+        (
+            "dimension at a class set",
+            element_rule("connection__endpoint", D::Both, "transfer_method", 2, one()),
+            "dimension 2 is the class set \"endpoint\", not a class",
+        ),
+        (
+            "parameter not of the element class",
+            element_rule(CNN, D::Both, "transfer_method", 2, one()),
+            "parameter \"transfer_method\" not found in class \"node\" (dimension 2)",
+        ),
+        (
+            "the arc class's own parameter at a dimension",
+            element_rule(CNN, D::None, "own", 1, vec![(st("x"), D::Forward)]),
+            "parameter \"own\" not found in class \"connection\" (dimension 1)",
+        ),
+        (
+            "the element's parameter without a dimension",
+            rule(CNN, D::Both, Some("transfer_method"), one()),
+            "parameter \"transfer_method\" not found",
+        ),
+        (
+            "value outside the element parameter's list",
+            element_rule(
+                CNN,
+                D::Both,
+                "transfer_method",
+                1,
+                vec![(st("Unidirectional"), D::Forward)],
+            ),
+            "not in the value list \"transfer_methods\" of parameter \"transfer_method\"",
+        ),
+        (
+            "kind the element parameter does not declare",
+            element_rule(
+                CNN,
+                D::Both,
+                "transfer_method",
+                1,
+                vec![(V::Int(1), D::Forward)],
+            ),
+            "does not declare int",
+        ),
+    ];
+    let head = head_commit(&db).unwrap();
+    for (label, change, needle) in cases {
+        let m = api_msg(try_save(&db, vec![change]).unwrap_err());
+        assert!(m.contains(needle), "{label}: {m}");
+    }
+    assert_eq!(head_commit(&db).unwrap(), head);
+    assert_eq!(live(&db), 0);
+}
+
+/// The rule follows renames of the element class and of its parameter.
+#[test]
+fn an_element_parameter_rule_follows_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = flex(dir.path(), "t.duckdb");
+    save(&db, vec![flex_rule()]);
+    save(
+        &db,
+        vec![
+            SC::RenameClass {
+                current: "connection".into(),
+                new_name: "link".into(),
+                description: None,
+                allow_on_template: true,
+            },
+            SC::RenameParameter {
+                class: "link".into(),
+                current: "transfer_method".into(),
+                new_name: "method".into(),
+                description: None,
+                allow_on_template: true,
+            },
+        ],
+    );
+    assert_eq!(
+        view_of(&db, CNN),
+        [
+            s(&["method", "default", "", "both"]),
+            s(&["method", "string", "unidirectional", "forward"]),
+        ]
+    );
+    let r = save(
+        &db,
+        vec![element_rule(
+            CNN,
+            D::Both,
+            "method",
+            1,
+            vec![(st("unidirectional"), D::Forward)],
+        )],
+    );
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDirection, E::NoOp)]);
+}
+
+/// Deleting the element's parameter: `cascade: false` is `Restricted`
+/// naming `direction_rule` (preview and commit agree), `cascade: true`
+/// closes the rule; dropping the rule in the same call lets it through.
+/// Deleting the element class closes the rule with the arc class.
+#[test]
+fn deleting_the_element_parameter_or_class() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = okey(ObjectKind::Parameter, Some("connection"), "transfer_method");
+
+    let db = flex(dir.path(), "a.duckdb");
+    save(&db, vec![flex_rule()]);
+    let p = preview_object_deletes(&db, vec![k.clone()])
+        .unwrap()
+        .remove(0);
+    let tables: Vec<&str> = p.blockers.iter().map(|b| b.table.as_str()).collect();
+    assert_eq!(tables, ["direction_rule"]);
+    let r = del_call(&db, Vec::new(), k.clone(), false).unwrap();
+    let ObjectDeleteResult::Restricted { blockers } = &r.object_deletes[0].result else {
+        panic!("expected Restricted: {:?}", r.object_deletes[0].result)
+    };
+    assert_eq!(blockers, &p.blockers);
+    assert_eq!(live(&db), 2);
+    let r = del_call(&db, Vec::new(), k.clone(), true).unwrap();
+    assert!(matches!(
+        r.object_deletes[0].result,
+        ObjectDeleteResult::Deleted { .. }
+    ));
+    assert_eq!(live(&db), 0);
+    assert!(class_id(&db, CNN) > 0, "the arc class stays");
+
+    // R7.5: drop the rule and delete the parameter in one call.
+    let db = flex(dir.path(), "b.duckdb");
+    save(&db, vec![flex_rule()]);
+    let r = del_call(&db, vec![drop_rule(CNN)], k.clone(), false).unwrap();
+    assert!(
+        matches!(
+            r.object_deletes[0].result,
+            ObjectDeleteResult::Deleted { .. }
+        ),
+        "{:?}",
+        r.object_deletes[0].result
+    );
+    assert_eq!(live(&db), 0);
+
+    // The element class: the arc class over it closes, and its rule.
+    let db = flex(dir.path(), "c.duckdb");
+    save(&db, vec![flex_rule()]);
+    let r = del_call(
+        &db,
+        Vec::new(),
+        okey(ObjectKind::Class, None, "connection"),
+        true,
+    )
+    .unwrap();
+    assert!(matches!(
+        r.object_deletes[0].result,
+        ObjectDeleteResult::Deleted { .. }
+    ));
+    assert_eq!(live(&db), 0);
+    assert!(view_of(&db, CNN).is_empty());
+}
+
+/// A set of an element-parameter rule plus a delete of that parameter (by
+/// name, on the element class) or of the element class is refused under
+/// both `cascade` values, with nothing committed.
+#[test]
+fn a_set_and_a_delete_of_the_element_parameter_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = [
+        okey(ObjectKind::Parameter, Some("connection"), "transfer_method"),
+        okey(ObjectKind::Class, None, "connection"),
+    ];
+    let mut n = 0;
+    for key in &keys {
+        for cascade in [false, true] {
+            n += 1;
+            let db = flex(dir.path(), &format!("g{n}.duckdb"));
+            save(&db, vec![fixed(CNN, D::Both)]);
+            let head = head_commit(&db).unwrap();
+            let err = del_call(&db, vec![flex_rule()], key.clone(), cascade)
+                .expect_err(&format!("{key:?}, cascade {cascade}"));
+            assert!(
+                matches!(&err, DbError::Api(m)
+                    if m.contains("structurally referenced and object-deleted")
+                        || m.contains("structural change of this call creates or revises")),
+                "{key:?}, cascade {cascade}: {err:?}"
+            );
+            assert_eq!(head_commit(&db).unwrap(), head);
+        }
+    }
+}
+
+/// A parameter of the element class named by an element-parameter rule of
+/// the call (a `NoOp` included) is spared by a purge of parameters.
+#[test]
+fn the_element_parameter_named_by_a_rule_survives_a_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = flex(dir.path(), "t.duckdb");
+    save(&db, vec![flex_rule()]);
+    purge_call(
+        &db,
+        vec![flex_rule()],
+        PurgeScope::Parameters { class: None },
+    );
+    assert_eq!(
+        rows(
+            &db,
+            "SELECT name FROM parameter_definition WHERE valid_to_commit IS NULL"
+        ),
+        [s(&["transfer_method"])]
+    );
+    assert_eq!(live(&db), 2);
+}
+
+/// Serde: `parameter_dimension` absent is `None` (existing JSON stays
+/// valid); present, it is read.
+#[test]
+fn parameter_dimension_serde() {
+    let d: ClassDirection = serde_json::from_str(r#"{"default": "both"}"#).unwrap();
+    assert_eq!(d.parameter_dimension, None);
+    let d: ClassDirection = serde_json::from_str(
+        r#"{"default": "both", "parameter": "transfer_method", "parameter_dimension": 1,
+            "values": [[{"Str": "unidirectional"}, "forward"]]}"#,
+    )
+    .unwrap();
+    assert_eq!(d.parameter_dimension, Some(1));
+    let SC::SetClassDirection {
+        direction: Some(want),
+        ..
+    } = flex_rule()
+    else {
+        unreachable!()
+    };
+    assert_eq!(d, want);
+}
+
+/// Compaction and the history-free extract carry `parameter_dimension`.
+#[test]
+fn compaction_and_extract_carry_the_parameter_dimension() {
+    use nodal_db_core::compaction::compact;
+    use nodal_db_core::extract::{extract, ExtractOpts};
+    let dir = tempfile::tempdir().unwrap();
+    let db = flex(dir.path(), "t.duckdb");
+    save(&db, vec![fixed(CNN, D::Reverse)]);
+    save(&db, vec![flex_rule()]);
+    let want = view7_of(&db, CNN);
+    let history = |db: &Path| {
+        rows(
+            db,
+            "SELECT value_kind, value_text, direction, coalesce(parameter_dimension::VARCHAR, \
+             'NULL'), version::VARCHAR, (valid_to_commit IS NULL)::VARCHAR \
+             FROM direction_rule ORDER BY valid_from_commit, value_kind, value_text",
+        )
+    };
+    let before = history(&db);
+    compact(&db).unwrap();
+    assert_eq!(history(&db), before);
+    assert_eq!(view7_of(&db, CNN), want);
+    let out = dir.path().join("x.duckdb");
+    extract(
+        &db,
+        &out,
+        &ExtractOpts {
+            as_of: None,
+            user: U,
+            note: None,
+        },
+    )
+    .unwrap();
+    let got: Vec<Vec<String>> = view7_of(&out, CNN)
+        .into_iter()
+        .map(|r| r[2..].to_vec())
+        .collect();
+    let want: Vec<Vec<String>> = want.into_iter().map(|r| r[2..].to_vec()).collect();
+    assert_eq!(got, want);
 }

@@ -1008,6 +1008,7 @@ erDiagram
         VARCHAR value_text
         VARCHAR direction
         BIGINT parameter_definition_id FK
+        INTEGER parameter_dimension
     }
     display_mode {
         BIGINT id
@@ -1038,6 +1039,7 @@ erDiagram
     | `direction_rule` | `value_text` | `VARCHAR` |  |  |
     | `direction_rule` | `direction` | `VARCHAR` |  |  |
     | `direction_rule` | `parameter_definition_id` | `BIGINT` | yes | FK |
+    | `direction_rule` | `parameter_dimension` | `INTEGER` | yes |  |
     | `direction_rule` | `valid_from_commit` | `BIGINT` |  | FK |
     | `direction_rule` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `direction_rule` | `version` | `INTEGER` |  |  |

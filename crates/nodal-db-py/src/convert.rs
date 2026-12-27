@@ -706,7 +706,8 @@ pub(crate) fn direction_from_str(s: &str) -> PyResult<Direction> {
 }
 
 /// A direction rule: `None` (drop the rule) or a dict `{"default": ...,
-/// "parameter": ... (optional), "values": [{"value": ..., "direction":
+/// "parameter": ... (optional), "dimension": k (optional: the parameter is
+/// of the class at dimension k), "values": [{"value": ..., "direction":
 /// ...}, ...] (optional)}`. Values are str, bool or int (a float is passed
 /// on for the core to refuse); any other key is refused.
 pub(crate) fn class_direction_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<ClassDirection>> {
@@ -715,19 +716,29 @@ pub(crate) fn class_direction_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<C
     }
     let d = v.cast::<PyDict>().map_err(|_| {
         ApiError::new_err(
-            "direction must be None or a dict {\"default\", \"parameter\", \"values\"}",
+            "direction must be None or a dict {\"default\", \"parameter\", \"dimension\", \
+             \"values\"}",
         )
     })?;
     for k in d.keys() {
         let k: String = k.extract()?;
-        if !["default", "parameter", "values"].contains(&k.as_str()) {
+        if !["default", "parameter", "dimension", "values"].contains(&k.as_str()) {
             return Err(ApiError::new_err(format!(
-                "direction: unknown key {k:?} (default, parameter, values)"
+                "direction: unknown key {k:?} (default, parameter, dimension, values)"
             )));
         }
     }
     let default = direction_from_str(&req_str(d.as_any(), "direction", "default")?)?;
     let parameter = opt_str(d.as_any(), "parameter")?;
+    let parameter_dimension = match d.get_item("dimension")?.filter(|k| !k.is_none()) {
+        None => None,
+        Some(k) => Some(k.extract::<u32>().map_err(|_| {
+            ApiError::new_err(format!(
+                "direction: dimension must be a positive int, got {}",
+                k.repr().map(|r| r.to_string()).unwrap_or_default()
+            ))
+        })?),
+    };
     let mut values = Vec::new();
     if let Some(list) = d.get_item("values")?.filter(|l| !l.is_none()) {
         for item in list.try_iter()? {
@@ -747,6 +758,7 @@ pub(crate) fn class_direction_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<C
     Ok(Some(ClassDirection {
         default,
         parameter,
+        parameter_dimension,
         values,
     }))
 }

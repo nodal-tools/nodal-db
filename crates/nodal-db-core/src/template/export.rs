@@ -35,22 +35,32 @@ use super::ir::{
 /// The direction rule of a database class as a template declares it. A
 /// mapping the template could not declare (a kind the parameter no longer
 /// declares, a value no longer in its list) is left out with a warning, so
-/// the export loads; a rule naming no parameter of the class is left out
-/// whole.
+/// the export loads; a rule naming no parameter of the class (or of the
+/// class at its parameter dimension) is left out whole.
 fn export_direction(
+    v: &DbVocab,
     c: &DbClass,
     value_lists: &[ValueList],
     warnings: &mut Vec<String>,
 ) -> Option<DirectionDecl> {
     let d = c.direction.as_ref()?;
+    // The class whose parameter it is: this one, or the class at the
+    // rule's dimension.
+    let owner = match d.parameter_dimension {
+        None => Some(c),
+        Some(k) => match c.dims.get((k as usize).wrapping_sub(1)) {
+            Some(super::dbvocab::DbDimRef::Class(n)) => v.classes.get(&fold(n)),
+            _ => None,
+        },
+    };
     let param = match d.parameter_id {
         None => None,
-        Some(pid) => match c.params.values().find(|p| p.id == pid) {
+        Some(pid) => match owner.and_then(|o| o.params.values().find(|p| p.id == pid)) {
             Some(p) => Some(p),
             None => {
                 warnings.push(format!(
                     "class {}: its direction rule names parameter id {pid}, not a parameter \
-                     of the class — omitted from the export",
+                     of the class it reads — omitted from the export",
                     c.name
                 ));
                 return None;
@@ -101,6 +111,7 @@ fn export_direction(
         .flatten();
     Some(DirectionDecl {
         default: d.default,
+        dimension: parameter.as_ref().and(d.parameter_dimension),
         parameter,
         values,
     })
@@ -454,7 +465,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
                 fill: c.colors[1].clone(),
                 outline: c.colors[2].clone(),
             }),
-            direction: export_direction(c, &value_lists, warnings),
+            direction: export_direction(v, c, &value_lists, warnings),
         });
     }
     classes.sort_by_key(|c| fold(&c.name));

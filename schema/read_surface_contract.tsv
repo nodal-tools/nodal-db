@@ -189,6 +189,7 @@ stable	class_direction	view		3	parameter	VARCHAR
 stable	class_direction	view		4	value_kind	VARCHAR
 stable	class_direction	view		5	value_text	VARCHAR
 stable	class_direction	view		6	direction	VARCHAR
+stable	class_direction	view		7	parameter_dimension	INTEGER
 stable	class_relevance	view		1	class_id	BIGINT
 stable	class_relevance	view		2	class	VARCHAR
 stable	class_relevance	view		3	positions	INTEGER[]
@@ -372,17 +373,19 @@ mirror	direction_rule_asof	table_macro	c	2	value_kind	VARCHAR
 mirror	direction_rule_asof	table_macro	c	3	value_text	VARCHAR
 mirror	direction_rule_asof	table_macro	c	4	direction	VARCHAR
 mirror	direction_rule_asof	table_macro	c	5	parameter_definition_id	BIGINT
-mirror	direction_rule_asof	table_macro	c	6	valid_from_commit	BIGINT
-mirror	direction_rule_asof	table_macro	c	7	valid_to_commit	BIGINT
-mirror	direction_rule_asof	table_macro	c	8	version	INTEGER
+mirror	direction_rule_asof	table_macro	c	6	parameter_dimension	INTEGER
+mirror	direction_rule_asof	table_macro	c	7	valid_from_commit	BIGINT
+mirror	direction_rule_asof	table_macro	c	8	valid_to_commit	BIGINT
+mirror	direction_rule_asof	table_macro	c	9	version	INTEGER
 mirror	direction_rule_current	view		1	entity_class_id	BIGINT
 mirror	direction_rule_current	view		2	value_kind	VARCHAR
 mirror	direction_rule_current	view		3	value_text	VARCHAR
 mirror	direction_rule_current	view		4	direction	VARCHAR
 mirror	direction_rule_current	view		5	parameter_definition_id	BIGINT
-mirror	direction_rule_current	view		6	valid_from_commit	BIGINT
-mirror	direction_rule_current	view		7	valid_to_commit	BIGINT
-mirror	direction_rule_current	view		8	version	INTEGER
+mirror	direction_rule_current	view		6	parameter_dimension	INTEGER
+mirror	direction_rule_current	view		7	valid_from_commit	BIGINT
+mirror	direction_rule_current	view		8	valid_to_commit	BIGINT
+mirror	direction_rule_current	view		9	version	INTEGER
 mirror	display_mode_asof	table_macro	c	1	id	BIGINT
 mirror	display_mode_asof	table_macro	c	2	name	VARCHAR
 mirror	display_mode_asof	table_macro	c	3	description	VARCHAR

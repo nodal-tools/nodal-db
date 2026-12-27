@@ -27,7 +27,7 @@ View. One row per (axis, position), for audits, extract and users.
 
 View. Arc direction rules (the table direction_rule).
 
-??? info "Columns of class_direction (6)"
+??? info "Columns of class_direction (7)"
 
     | # | Column | Type |
     | --- | --- | --- |
@@ -37,6 +37,7 @@ View. Arc direction rules (the table direction_rule).
     | 4 | `value_kind` | `VARCHAR` |
     | 5 | `value_text` | `VARCHAR` |
     | 6 | `direction` | `VARCHAR` |
+    | 7 | `parameter_dimension` | `INTEGER` |
 
 #### `class_relevance`
 

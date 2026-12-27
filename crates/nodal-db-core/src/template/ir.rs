@@ -331,13 +331,18 @@ pub struct ClassColors {
 
 /// A class's arc direction rule in a template: the `default` direction and
 /// the directions mapped to `values` of `parameter` (a parameter the
-/// template declares on the class); no parameter = a fixed direction.
+/// template declares on the class, or with `dimension: k` on the class at
+/// dimension k); no parameter = a fixed direction.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectionDecl {
     pub default: crate::types::Direction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter: Option<String>,
+    /// The dimension (1-based) whose class owns `parameter`; absent = the
+    /// class's own parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<DirectionValue>,
 }
@@ -357,6 +362,7 @@ impl DirectionDecl {
         crate::types::ClassDirection {
             default: self.default,
             parameter: self.parameter.clone(),
+            parameter_dimension: self.dimension,
             values: self
                 .values
                 .iter()
@@ -1600,7 +1606,8 @@ pub fn canonical_relevance(
 
 /// The first failed check of a declared class's direction rule (R5.2 on
 /// the template): the shape checks of every path, at least two dimensions
-/// for a real rule, the parameter declared on the class, each value of a
+/// for a real rule, the parameter declared on the class (or on the class
+/// at `dimension`, which must be a class, not a class set), each value of a
 /// kind the parameter declares as a scalar type and a member of its value
 /// list.
 fn direction_error(
@@ -1627,18 +1634,46 @@ fn direction_error(
     let Some(pname) = &d.parameter else {
         return None;
     };
-    let Some(pi) = c
+    // The class whose parameter it is: this one, or the one at `dimension`.
+    let (oi, owner) = match d.dimension {
+        None => (ci, None),
+        Some(k) => {
+            let Some(dim) = c.dimensions.get(k as usize - 1) else {
+                return Some(crate::class_direction::dimension_past_last(
+                    k,
+                    c.dimensions.len(),
+                ));
+            };
+            let name = match dim {
+                DimRef::Class(name) => name,
+                DimRef::Set { class_set } => {
+                    return Some(crate::class_direction::dimension_is_a_set(k, class_set))
+                }
+            };
+            // An undeclared dimension class is reported by the dimension
+            // checks.
+            let oi = t.classes.iter().position(|x| fold(&x.name) == fold(name))?;
+            (oi, Some((k, name)))
+        }
+    };
+    let Some(pi) = t.classes[oi]
         .parameters
         .iter()
         .position(|p| fold(&p.name) == fold(pname))
     else {
-        return Some(format!(
-            "parameter {pname:?} is not a parameter the template declares on the class"
-        ));
+        return Some(match owner {
+            None => {
+                format!("parameter {pname:?} is not a parameter the template declares on the class")
+            }
+            Some((k, name)) => format!(
+                "parameter {pname:?} is not a parameter the template declares on class \
+                 {name:?} (dimension {k})"
+            ),
+        });
     };
-    let param = &c.parameters[pi];
+    let param = &t.classes[oi].parameters[pi];
     let kinds: HashSet<&str> = effective_types
-        .get(&(ci, pi))
+        .get(&(oi, pi))
         .into_iter()
         .flatten()
         .filter(|ty| ty.dims.as_deref().unwrap_or(&[]).is_empty())
@@ -2626,6 +2661,9 @@ fn direction_json(d: &DirectionDecl) -> Value {
     let mut m = Map::new();
     m.insert("default".into(), json!(d.default.tag()));
     opt(&mut m, "parameter", &d.parameter);
+    if let Some(k) = d.dimension {
+        m.insert("dimension".into(), json!(k));
+    }
     if !values.is_empty() {
         let arr: Vec<Value> = values
             .into_iter()

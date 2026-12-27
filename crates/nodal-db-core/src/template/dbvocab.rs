@@ -120,11 +120,13 @@ pub struct DbClass {
 
 /// A class's current direction rule (`direction_rule` rows): the default,
 /// the parameter id (`None` = fixed; an id, so a simulated rename keeps
-/// it) and the mapped (value_kind, value_text) -> direction.
+/// it), the dimension whose class owns the parameter (`None` = the class
+/// itself) and the mapped (value_kind, value_text) -> direction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DbDirection {
     pub default: Direction,
     pub parameter_id: Option<i64>,
+    pub parameter_dimension: Option<u32>,
     pub values: BTreeMap<(String, String), Direction>,
 }
 
@@ -441,7 +443,7 @@ pub(crate) fn read_vocab(
     {
         let mut stmt = conn.prepare(
             "SELECT entity_class_id, value_kind, value_text, direction, \
-                    parameter_definition_id \
+                    parameter_definition_id, parameter_dimension \
              FROM direction_rule WHERE valid_to_commit IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -451,10 +453,11 @@ pub(crate) fn read_vocab(
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<u32>>(5)?,
             ))
         })?;
         for row in rows {
-            let (cid, kind, text, dir, pid) = row?;
+            let (cid, kind, text, dir, pid, pdim) = row?;
             let Some(kf) = class_by_id.get(&cid) else {
                 continue;
             };
@@ -464,6 +467,7 @@ pub(crate) fn read_vocab(
             let rule = c.direction.get_or_insert_with(|| DbDirection {
                 default: Direction::None,
                 parameter_id: pid,
+                parameter_dimension: pdim,
                 values: BTreeMap::new(),
             });
             if kind == "default" {

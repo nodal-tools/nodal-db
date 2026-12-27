@@ -428,10 +428,12 @@ enum ClassCommand {
     /// The rule replaces the class's rule as a whole. A fixed direction:
     /// --default only (e.g. --default reverse for unit__inputNode, whose
     /// flow runs from node to unit). Mapped: --parameter P (a parameter of
-    /// the class) and one --map KIND:VALUE=DIRECTION per value, KIND string,
-    /// bool or int (e.g. --map string:one_way=forward --map bool:true=both);
-    /// an entity whose value of P is not mapped (or has none) gets
-    /// --default. Directions: none, forward (from the lower to the higher
+    /// the class, or with --dimension K of the class at dimension K) and one
+    /// --map KIND:VALUE=DIRECTION per value, KIND string, bool or int (e.g.
+    /// --map string:one_way=forward --map bool:true=both); an entity whose
+    /// value of P is not mapped (or has none) gets --default. FlexTool:
+    /// `connection__node__node --default both --parameter transfer_method
+    /// --dimension 1 --map string:unidirectional=forward`. Directions: none, forward (from the lower to the higher
     /// element position), reverse, both. The class needs two or more
     /// dimensions; each value must be of a kind the parameter declares and
     /// in its value list. With --default none (the default) and no
@@ -449,6 +451,10 @@ enum ClassCommand {
         /// The parameter whose values map to directions.
         #[arg(long)]
         parameter: Option<String>,
+        /// The parameter is of the class at this dimension (1-based), read
+        /// from the entity's element there; without it, of the class itself.
+        #[arg(long)]
+        dimension: Option<u32>,
         /// A mapped value: KIND:VALUE=DIRECTION (KIND string, bool or int);
         /// repeatable.
         #[arg(long = "map")]
@@ -1246,6 +1252,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     class,
                     default,
                     parameter,
+                    dimension,
                     map,
                     user,
                 },
@@ -1291,6 +1298,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     direction: Some(ClassDirection {
                         default,
                         parameter,
+                        parameter_dimension: dimension,
                         values,
                     }),
                 }],

@@ -1385,6 +1385,14 @@ def main():
         except duckdb.ConstraintException:
             refused = True
         check(f"direction_rule: CHECK refuses {col} {bad!r}", refused)
+    try:
+        con.execute("INSERT INTO direction_rule (entity_class_id, value_kind, value_text,"
+                    " direction, parameter_dimension, valid_from_commit)"
+                    " VALUES (?, 'int', '8', 'none', 0, ?)", [west_member, c2])
+        refused = False
+    except duckdb.ConstraintException:
+        refused = True
+    check("direction_rule: CHECK refuses parameter_dimension 0 (dimensions count from 1)", refused)
     check("direction_rule_current mirrors the current rows",
           one("SELECT count(*) FROM direction_rule_current") == (2,))
     insert("direction_rule", "entity_class_id, value_kind, value_text, direction,"

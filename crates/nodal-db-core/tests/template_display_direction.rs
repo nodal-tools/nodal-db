@@ -176,6 +176,7 @@ fn fixed(class: &str, d: D) -> SC {
         direction: Some(ClassDirection {
             default: d,
             parameter: None,
+            parameter_dimension: None,
             values: Vec::new(),
         }),
     }
@@ -688,4 +689,208 @@ fn hand_edits_on_a_stamped_file_need_no_flag() {
     );
     assert_eq!(display(&db, CNN), "visible NULL #123456 NULL NULL");
     assert_eq!(rule_of(&db, CNN), s(&["NULL default  reverse"]));
+}
+
+// --- Slice D2 (owner Q5): `direction.dimension` ---------------------------------
+
+/// FlexTool: connection__node__node reads connection.transfer_method at
+/// dimension 1; `unidirectional` → forward, every other value → both.
+const FLEX: &str = r##"
+template: {name: flex, version: "1"}
+value_lists:
+  - name: transfer_methods
+    members: [{value: unidirectional}, {value: regular}, {value: exact}]
+class_sets:
+  - {name: endpoint, members: [node, unit]}
+classes:
+  - name: connection
+    parameters:
+      - name: transfer_method
+        value_list: transfer_methods
+  - name: node
+  - name: unit
+  - name: connection__node__node
+    dimensions: [connection, node, node]
+    direction:
+      default: both
+      parameter: transfer_method
+      dimension: 1
+      values:
+        - {value: unidirectional, direction: forward}
+  - name: connection__endpoint
+    dimensions: [connection, {class_set: endpoint}]
+"##;
+
+const FLEX_DIR: &str = "    direction:\n      default: both\n      parameter: transfer_method\n      dimension: 1\n      values:\n        - {value: unidirectional, direction: forward}\n";
+
+/// The `class_direction` rows of `class` with the dimension: parameter kind
+/// text direction parameter_dimension.
+fn rule7_of(db: &Path, class: &str) -> Vec<String> {
+    rows(
+        db,
+        &format!(
+            "SELECT parameter, value_kind, value_text, direction, parameter_dimension \
+             FROM class_direction WHERE class = '{class}' ORDER BY value_kind, value_text"
+        ),
+    )
+}
+
+fn flex_rule7() -> Vec<String> {
+    s(&[
+        "transfer_method default  both 1",
+        "transfer_method string unidirectional forward 1",
+    ])
+}
+
+/// Load, apply, re-apply, export and apply the export elsewhere: the rule
+/// reads the element's parameter throughout.
+#[test]
+fn an_element_parameter_rule_applies_exports_and_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    let p = plan(&db, &parse_str(FLEX).unwrap()).unwrap();
+    assert!(
+        p.to_string().contains(
+            "set direction of connection__node__node: default both; transfer_method at \
+             dimension 1: \"unidirectional\" forward"
+        ),
+        "{p}"
+    );
+    apply_text(&db, FLEX);
+    assert_eq!(rule7_of(&db, CNN), flex_rule7());
+    // The same rule under a new version: nothing to do for the rule.
+    let p = plan(&db, &parse_str(&bump(FLEX, "2")).unwrap()).unwrap();
+    assert!(!p.to_string().contains("set direction"), "{p}");
+    // Export: `dimension` is written, and the export round-trips.
+    let (t, warnings) = export(&db).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let d = t
+        .classes
+        .iter()
+        .find(|c| c.name == CNN)
+        .and_then(|c| c.direction.as_ref())
+        .expect("rule exported");
+    assert_eq!(d.parameter.as_deref(), Some("transfer_method"));
+    assert_eq!(d.dimension, Some(1));
+    let yaml = nodal_db_core::template::to_yaml(&t).unwrap();
+    assert!(yaml.contains("dimension: 1"), "{yaml}");
+    let p = plan(&db, &t).unwrap();
+    assert!(
+        p.blocked.is_empty()
+            && p.actions
+                .iter()
+                .all(|a| a.to_string().starts_with("stamp identity")),
+        "the export round-trips on its source: {p}"
+    );
+    let other = fresh(dir.path(), "o.duckdb");
+    apply_text(&other, &yaml);
+    assert_eq!(rule7_of(&other, CNN), flex_rule7());
+    // A template moving the rule to a fixed one: the dimension goes too.
+    let fixed_v = bump(FLEX, "3").replace(FLEX_DIR, "    direction: {default: forward}\n");
+    apply_text(&db, &fixed_v);
+    assert_eq!(rule7_of(&db, CNN), s(&["NULL default  forward NULL"]));
+}
+
+#[test]
+fn template_validation_refuses_bad_element_parameter_rules() {
+    let cases: Vec<(String, &str)> = vec![
+        (
+            FLEX.replace("dimension: 1", "dimension: 0"),
+            r#"class "connection__node__node": direction: parameter dimension 0: dimensions count from 1"#,
+        ),
+        (
+            FLEX.replace("dimension: 1", "dimension: 4"),
+            "parameter dimension 4: the class has 3 dimensions",
+        ),
+        (
+            FLEX.replace("dimension: 1", "dimension: 2"),
+            r#"parameter "transfer_method" is not a parameter the template declares on class "node" (dimension 2)"#,
+        ),
+        (
+            FLEX.replace("      dimension: 1\n", ""),
+            r#"parameter "transfer_method" is not a parameter the template declares on the class"#,
+        ),
+        (
+            FLEX.replace(FLEX_DIR, "    direction: {default: both, dimension: 1}\n"),
+            "the parameter dimension 1 is given without a parameter",
+        ),
+        (
+            FLEX.replace(
+                "{value: unidirectional, direction: forward}",
+                "{value: one_way, direction: forward}",
+            ),
+            r#"the string value "one_way" is not in the value list "transfer_methods" of parameter "transfer_method""#,
+        ),
+        (
+            FLEX.replace(FLEX_DIR, "").replace(
+                "    dimensions: [connection, {class_set: endpoint}]\n",
+                &format!(
+                    "    dimensions: [connection, {{class_set: endpoint}}]\n{}",
+                    FLEX_DIR.replace("dimension: 1", "dimension: 2")
+                ),
+            ),
+            r#"class "connection__endpoint": direction: dimension 2 is the class set "endpoint", not a class"#,
+        ),
+    ];
+    for (text, needle) in cases {
+        let err = validation_error(&text);
+        assert!(err.contains(needle), "{needle:?} not in: {err}");
+    }
+}
+
+/// `dimension` enters the hash only when present.
+#[test]
+fn the_dimension_enters_the_hash_only_when_present() {
+    let m = normalized_model(&parse_str(FLEX).unwrap()).to_string();
+    assert!(m.contains("\"dimension\":1"), "{m}");
+    let m = normalized_model(&parse_str(V1).unwrap()).to_string();
+    assert!(!m.contains("\"dimension\""), "{m}");
+}
+
+/// Dropping or moving the element's parameter in a migration closes the
+/// rule that reads it (the plan simulates it).
+#[test]
+fn dropping_or_moving_the_element_parameter_closes_the_rule() {
+    let no_param = |v: &str| {
+        bump(FLEX, v).replace(FLEX_DIR, "").replace(
+            "    parameters:\n      - name: transfer_method\n        value_list: transfer_methods\n",
+            "",
+        )
+    };
+    let with_none = |t: &str| {
+        t.replace(
+            "    dimensions: [connection, node, node]\n",
+            "    dimensions: [connection, node, node]\n    direction: {default: none}\n",
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+
+    let db = fresh(dir.path(), "drop.duckdb");
+    apply_text(&db, FLEX);
+    let v2 = no_param("2")
+        + "migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - drop_parameter: {class: connection, parameter: transfer_method}\n";
+    let p = plan(&db, &parse_str(&with_none(&v2)).unwrap()).unwrap();
+    assert!(!p.to_string().contains("set direction"), "{p}");
+    let out = apply_text(&db, &v2);
+    assert!(out.converged, "{}", out.plan);
+    assert!(rule_of(&db, CNN).is_empty());
+
+    let db = fresh(dir.path(), "move.duckdb");
+    apply_text(&db, FLEX);
+    let v2 = no_param("2").replace(
+        "  - name: unit\n",
+        "  - name: unit\n    parameters:\n      - name: transfer_method\n        value_list: transfer_methods\n",
+    ) + "migrations:\n  - from: \"1\"\n    to: \"2\"\n    steps:\n      - move_parameter: {name: transfer_method, from_class: connection, to_class: unit}\n";
+    let p = plan(&db, &parse_str(&with_none(&v2)).unwrap()).unwrap();
+    assert!(!p.to_string().contains("set direction"), "{p}");
+    let out = apply_text(&db, &v2);
+    assert!(out.converged, "{}", out.plan);
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("closed the direction rule of connection__node__node")),
+        "{:?}",
+        out.notes
+    );
+    assert!(rule_of(&db, CNN).is_empty());
 }

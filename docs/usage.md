@@ -1168,7 +1168,7 @@ A class of two or more dimensions can declare the **direction** of its
 arcs (its entities, drawn as arcs between their elements): `none`,
 `forward`, `reverse` or `both`. Read the rules from the `class_direction`
 view: one row per rule row, `(class_id, class, parameter, value_kind,
-value_text, direction)`.
+value_text, direction, parameter_dimension)`.
 
 - `forward` = from the lower to the higher element position; `reverse` =
   the opposite; `both` = two-way; `none` = an arc with no direction mark.
@@ -1184,7 +1184,16 @@ value_text, direction)`.
 
 A rule is fixed (a default only: in `unit__inputNode (unit, node)` the
 flow runs from node to unit, so its rule is a fixed `reverse`) or maps
-values of one parameter of the class, with the default for the rest.
+values of one parameter, with the default for the rest. The parameter is
+one of the class's own, or, with a **dimension** `k`, a parameter of the
+class at dimension `k` (a class, not a class set): an entity then takes
+its value from its element at position `k`. `parameter_dimension` is
+NULL for the class's own parameter (and for a fixed direction).
+
+In FlexTool, `connection__node__node (connection, node, node)` reads
+`transfer_method` of `connection`, its first dimension: `unidirectional`
+is `forward` (from the first node to the second), every other value is
+the default `both`.
 
 === "Python"
 
@@ -1192,25 +1201,29 @@ values of one parameter of the class, with the default for the rest.
     db.commit_structural([
         {"op": "set_class_direction", "class": "unit__inputNode",
          "direction": {"default": "reverse"}},
-        {"op": "set_class_direction", "class": "connection",
+        {"op": "set_class_direction", "class": "connection__node__node",
          "direction": {"default": "both", "parameter": "transfer_method",
-                       "values": [{"value": "one_way", "direction": "forward"}]}},
+                       "dimension": 1,
+                       "values": [{"value": "unidirectional",
+                                   "direction": "forward"}]}},
     ], user="alice")
-    db.set_class_direction("connection", None, user="alice")  # drop
+    db.set_class_direction("connection__node__node", None, user="alice")  # drop
     ```
 
 === "Rust"
 
     `StructuralChange::SetClassDirection { class, direction }`, with
     `direction` an `Option<ClassDirection>` (`None` drops the rule) and
-    `ClassDirection { default, parameter, values }` (`values` a list of
+    `ClassDirection { default, parameter, parameter_dimension, values }`
+    (`parameter_dimension` an `Option<u32>`, 1-based; `values` a list of
     `(ScalarValue, Direction)`), or the own-commit verb
     `verbs::set_class_direction`.
 
 === "CLI"
 
-    `nodal-db class set-direction model.duckdb connection --default both
-    --parameter transfer_method --map string:one_way=forward`
+    `nodal-db class set-direction model.duckdb connection__node__node
+    --default both --parameter transfer_method --dimension 1
+    --map string:unidirectional=forward`
 
 The change is declarative: after it, the class's rule is exactly the
 declaration (the order of `values` does not matter, and declaring the
@@ -1219,7 +1232,9 @@ mapped value (`value_kind` `string`, `bool` or `int`; `value_text` the
 string as given, `true`/`false`, or a decimal integer); a value mapped to
 `none` is stored. A rule that says only `none` (default `none`, no
 parameter) is no rule. Refused: a class with fewer than two dimensions,
-a parameter that is not one of the class's, values without a parameter
+a parameter that is not one of the class's (or, with a dimension, of the
+class at that dimension), a dimension past the class's last, a dimension
+typed by a class set, a dimension without a parameter, values without a parameter
 or a parameter without values, a value of a kind the parameter does not
 declare as a scalar type or outside its value list, a value mapped
 twice, and float, date-time or duration values. String values are data:
@@ -1227,10 +1242,12 @@ they are compared and stored byte for byte (no case folding, no Unicode
 normalization). The class and the parameter must exist (created earlier
 in the same save counts); the outcome kind is `class_direction`, with the
 class id. The rule follows class and parameter renames and closes with
-the class without blocking its delete; it does block a delete of its
-parameter without `cascade` (with `cascade`, the class's whole rule
-closes). Setting a rule and deleting its class, or the parameter it
-names, in one save is refused; dropping the rule in the same save lets
+the class without blocking its delete (deleting the element class of a
+dimension deletes the class over it, and so its rule); it does block a
+delete of its parameter without `cascade` (with `cascade`, the class's
+whole rule closes), whichever class the parameter belongs to. Setting a
+rule and deleting its class, or the parameter it names, in one save is
+refused; dropping the rule in the same save lets
 the parameter's delete through.
 
 #### Colours and direction in templates
@@ -1258,7 +1275,18 @@ apply creates the mode when a colour needs it). The checks are those
 above: colours are `RRGGBB` or `#RRGGBB` (a template hashes the same
 whichever spelling it uses), and the direction's parameter must be one
 the template declares on the class, with values of its declared kinds
-and in its value list. The apply sets a rule after the class's
+and in its value list. With `dimension: k` the parameter is one the
+template declares on the class at dimension `k` instead (a class, not a
+class set); FlexTool's rule reads `connection`'s `transfer_method`:
+
+```yaml
+    direction:
+      default: both
+      parameter: transfer_method
+      dimension: 1
+      values:
+        - {value: unidirectional, direction: forward}
+``` The apply sets a rule after the class's
 parameters exist.
 
 **A template without a key has no opinion.** Unlike a class's role,
@@ -1273,7 +1301,8 @@ class's three colours, and `direction: {default: none}` (no parameter)
 drops its rule. A colour row's visibility and order are never the
 template's. `template export` writes both keys (a mapping whose value is
 no longer declared is left out, with a warning), and a migration step
-that drops or moves the direction parameter closes the rule. Setting
+that drops or moves the direction parameter closes every rule naming
+it. Setting
 colours or direction by hand on a file made from a template needs no
 `allow_on_template`.
 

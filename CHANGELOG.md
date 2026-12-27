@@ -168,7 +168,9 @@ rules that every save must satisfy.
   `entity_class_display_mode.outline_color` (beside `font_color`, the
   text, and `background_color`, the fill), and new table `direction_rule`
   (a class's arc direction: a `default` row and optional rows mapping the
-  values of one parameter to `none`, `forward`, `reverse` or `both`).
+  values of one parameter to `none`, `forward`, `reverse` or `both`;
+  `parameter_dimension` NULL for the class's own parameter, k for a
+  parameter of the class at dimension k).
   Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
   `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
   and `audit_health` cover both tables; compaction and the history-free
@@ -207,36 +209,44 @@ rules that every save must satisfy.
   one save is refused.
 - **Declare arc direction.** New structural change
   `SetClassDirection { class, direction }` (`direction` a new
-  `ClassDirection { default, parameter, values }` or `None` to drop the
-  rule; directions a new `Direction`: `None`, `Forward`, `Reverse`,
+  `ClassDirection { default, parameter, parameter_dimension, values }` or
+  `None` to drop the rule; directions a new `Direction`: `None`, `Forward`, `Reverse`,
   `Both`), outcome kind `ClassDirection` (the class id). Declarative: the
   class's rule becomes exactly the declaration, a fixed direction (no
   parameter) or a default plus the directions mapped to string, bool or
-  int values of one parameter of the class. Refused: a class with fewer
-  than two dimensions, an unknown parameter, values without a parameter or
+  int values of one parameter: the class's own, or with
+  `parameter_dimension: Some(k)` (1-based) a parameter of the class at
+  dimension k, read from the entity's element there (FlexTool:
+  `connection__node__node` reads `connection`'s `transfer_method` at 1).
+  Refused: a class with fewer than two dimensions, an unknown parameter, a
+  dimension past the last, typed by a class set, or without a parameter,
+  values without a parameter or
   a parameter without values, a value of a kind the parameter does not
   declare as a scalar type or outside its value list, a value mapped
   twice, a float, date-time or duration value. String values are stored
   and compared byte for byte. A rule of only `none` is no rule. New stable
   view `class_direction (class_id, class, parameter, value_kind,
-  value_text, direction)`. Python op and method `set_class_direction` (the
-  rule as a dict `{"default", "parameter", "values": [{"value",
-  "direction"}]}`, `None` drops it), Rust verb `verbs::set_class_direction`,
-  CLI command `nodal-db class set-direction` (`--default`, `--parameter`,
-  `--map KIND:VALUE=DIRECTION`). Setting a rule and deleting its class,
+  value_text, direction, parameter_dimension)`. Python op and method
+  `set_class_direction` (the rule as a dict `{"default", "parameter",
+  "dimension", "values": [{"value", "direction"}]}`, `None` drops it),
+  Rust verb `verbs::set_class_direction`, CLI command `nodal-db class
+  set-direction` (`--default`, `--parameter`, `--dimension`, `--map
+  KIND:VALUE=DIRECTION`). Setting a rule and deleting its class,
   or the parameter it names, in one save is refused; dropping the rule
   lets a `cascade: false` delete of its parameter through.
 - **Templates carry class colours and arc direction.** Two optional keys
   on a template class: `colors: {text, fill, outline}` (the display mode
   `default`, created by the apply when needed) and `direction: {default,
-  parameter, values: [{value, direction}]}`, checked as the structural
-  changes are (the parameter one the template declares on the class).
+  parameter, dimension, values: [{value, direction}]}`, checked as the
+  structural changes are (the parameter one the template declares on the
+  class, or with `dimension` on the class at that dimension).
   An absent key is no opinion: a changed template sets the declared keys
   exactly and leaves the colours and direction users set on its other
   classes; `colors: {}` and `direction: {default: none}` remove them.
   Templates without the keys keep their content hash; colour spellings
   hash alike. `template export` writes both keys, and a migration step
-  that drops or moves the direction parameter closes the rule.
+  that drops or moves the direction parameter closes every rule naming
+  it.
 - **`entity_details`, a stable view:** one row per current entity with
   `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
   graph_y)`, its location and graph position joined (NULL where

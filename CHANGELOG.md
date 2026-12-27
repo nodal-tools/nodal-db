@@ -7,14 +7,17 @@ release copies its section of this file as its release notes.
 
 ## [Unreleased] (0.2.0)
 
-**Breaking: schema version 10.** Files made by 0.1.0 (schema 8), or by a
-development build of 0.2.0 (schema 9), cannot be written, compacted or
-extracted by this release: re-create them (`nodal-db init`, then import
+**Breaking: schema version 11.** Files made by 0.1.0 (schema 8), or by a
+development build of 0.2.0 (schema 9 or 10), cannot be written, compacted
+or extracted by this release: re-create them (`nodal-db init`, then import
 the data again). There is no migration before 1.0.0. Read-surface
 contract 3.11 (`contract_major` 3, `revision` 11): the `entity_class`
-mirrors gain a column (`role`), the new `relevance_rule` table has
-mirrors, and the `membership` mirrors go with their table (these go with
-the schema version); `realizes_edge` is replaced by `requires_edge`, the
+mirrors gain a column (`role`), the `entity_class_display_mode` mirrors
+gain `outline_color`, the new `relevance_rule`, `entity_layout` and
+`direction_rule` tables have mirrors, and the `membership` mirrors go
+with their table (these go with the schema version); the stable view
+`entity_details` is new and `entity_class_display` gains a column 8,
+`outline_color`; `realizes_edge` is replaced by `requires_edge`, the
 membership views are removed, and `scenario_contents` and
 `scenario_diff` change their columns (breaking, hence contract 3).
 Summary for 0.1.0 users: group membership is now stored as N-D entities
@@ -158,8 +161,38 @@ rules that every save must satisfy.
   name the source already uses, stay in the residue (before, every
   `entity_group` row was residue).
 
+- **Graph layout, class outline colours and arc direction in the schema.**
+  New table `entity_layout` (one shared graph position per entity, 0-D or
+  N-D: `graph_x`, `graph_y` in abstract layout units, x right, y down;
+  versioned, not per alternative), new column
+  `entity_class_display_mode.outline_color` (beside `font_color`, the
+  text, and `background_color`, the fill), and new table `direction_rule`
+  (a class's arc direction: a `default` row and optional rows mapping the
+  values of one parameter to `none`, `forward`, `reverse` or `both`).
+  Mirrors `entity_layout_current`, `entity_layout_asof(c)`,
+  `direction_rule_current`, `direction_rule_asof(c)`; `audit_dangling_ref`
+  and `audit_health` cover both tables; compaction and the history-free
+  extract carry them. The write APIs follow in later changes.
+- **`entity_details`, a stable view:** one row per current entity with
+  `(class, entity, entity_id, description, lat, lon, alt, shape, graph_x,
+  graph_y)`, its location and graph position joined (NULL where
+  missing). `entity_class_display(mode_name)` returns `outline_color` as
+  column 8; columns 1–7 are unchanged.
+
 ### Changed
 
+- **Presentation never blocks a delete (behaviour change).** An
+  entity's location (`entity_location`) and graph position
+  (`entity_layout`), and a class's display-mode rows
+  (`entity_class_display_mode`) and direction rule (`direction_rule`), no
+  longer block a `cascade: false` delete: they close with their object,
+  are counted in the outcome's `closed_out.per_table` and the preview's
+  `cascade.per_table`, and are absent from `blockers`, like metadata
+  links (before, a location or a display row made the delete
+  `restricted`). The same rule applies to `delete_dependents`. A direction
+  rule does block a `cascade: false` delete of the parameter it maps; a
+  `cascade: true` delete closes the class's whole rule with it. Purges
+  close these rows with a closed object and keep them with a spared one.
 - **Group membership is stored as N-D entities, not as membership rows.**
   A group's members are the entities of a membership class, an N-D class
   of role `membership` or `membership_param` whose dimension 1 is the

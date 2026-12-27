@@ -507,8 +507,11 @@ attempt), and the metadata phase refuses a changed annotated value
 without a statement. Value links belong to a value version: a new
 version closes them and a keep reopens them at the same commit, so link
 spans tile with value versions. Metadata links never block an object
-delete; they close with the object through the same registry legs
-(`DepLeg::blocks`). `property.rs` is the one writer of
+delete; they close with the object through the same registry legs.
+Blocking is a property of the leg (`DepLeg::blocks`), not of its table:
+the presentation an object carries (an entity's location and layout, a
+class's display-mode rows and direction rule) closes with it without
+blocking, while a direction rule's leg to the parameter it maps blocks. `property.rs` is the one writer of
 `database_property`, `metadata.rs` of the other metadata tables. Object deletion
 (alternative / parameter / entity / class) closes out the object row and
 its dependents via one **leg registry**, so the preview counts, the

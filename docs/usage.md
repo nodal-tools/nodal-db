@@ -1325,12 +1325,12 @@ scope and anything it no longer states must go.
 | Scope | Closes |
 |---|---|
 | `values` (`class`, `parameter` (needs `class`), `alternative`) | values of every tier and their value metadata |
-| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, units, metadata, annotations, and the N-D entities that use them as elements (member links included) |
+| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, graph positions, units, metadata, annotations, and the N-D entities that use them as elements (member links included) |
 | `activations` (`class`, `alternative`) | activation rows |
 | `alternatives` (`except`) | every alternative but those listed, with their values, activations and scenario rankings |
 | `scenarios` | every scenario and its ranking |
-| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, class-set membership, annotations, relevance rules (theirs, and the sources that name them), and the classes that use them as a dimension |
-| `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata and annotations |
+| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, direction rules, class-set membership, annotations, relevance rules (theirs, and the sources that name them), and the classes that use them as a dimension |
+| `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata, annotations and the direction rules that map their values |
 | `value_lists` (`except`) | every list but those listed, with its members and annotations |
 
 Filter and `except` names are looked up as written (case-insensitively,

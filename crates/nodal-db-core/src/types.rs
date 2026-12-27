@@ -1360,7 +1360,7 @@ pub enum PurgeScope {
         alternative: Option<String>,
     },
     /// Entities of one class (or all), with the full entity cascade: their
-    /// values, activations, locations, units, metadata and
+    /// values, activations, locations, graph positions, units, metadata and
     /// annotations, and the N-D entities that use them as elements.
     Entities { class: Option<String> },
     /// Activation rows, of one class's entities (or all) and one
@@ -1378,15 +1378,16 @@ pub enum PurgeScope {
     /// Every scenario with its ranking.
     Scenarios,
     /// Every entity class except those named, with the full class cascade
-    /// (entities, parameters, dimensions, display modes, class-set
-    /// membership, annotations, and the classes that use a purged class as
-    /// a dimension).
+    /// (entities, parameters, dimensions, display modes, direction rules,
+    /// class-set membership, annotations, and the classes that use a purged
+    /// class as a dimension).
     Classes {
         #[serde(default)]
         except: Vec<String>,
     },
     /// Every parameter definition (of one class, or all) with its types,
-    /// defaults, values, units, value metadata and annotations.
+    /// defaults, values, units, value metadata, annotations and the
+    /// direction rules that map its values.
     Parameters { class: Option<String> },
     /// Every value list except those named, with its members and
     /// annotations.

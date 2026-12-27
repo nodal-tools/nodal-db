@@ -1655,9 +1655,10 @@ fn entity_restrict_blocks_and_reports() {
         ObjectDeleteResult::Restricted { blockers } => blockers,
         other => panic!("expected Restricted, got {other:?}"),
     };
-    // Metadata links never block (OD2): they close with the object.
+    // Metadata links (OD2) and the location (presentation, editor R7)
+    // never block: they close with the object.
     for table in ENT_DEP_TABLES {
-        if table.ends_with("metadata_link") {
+        if table.ends_with("metadata_link") || *table == "entity_location" {
             assert!(blocker(blockers, table).is_none(), "{table} must not block");
             continue;
         }
@@ -2503,9 +2504,10 @@ fn class_restrict_blocks_and_reports() {
         "B2 class sampled: {:?}",
         dep_cls.sample
     );
-    // Flat class legs also block.
+    // Flat class legs also block, except the display-mode rows
+    // (presentation, editor R7: they close with the class).
     assert!(blocker(blockers, "class_set_member").is_some());
-    assert!(blocker(blockers, "entity_class_display_mode").is_some());
+    assert!(blocker(blockers, "entity_class_display_mode").is_none());
     assert!(blocker(blockers, "semantic_annotation").is_some());
 
     // Closed NOTHING.

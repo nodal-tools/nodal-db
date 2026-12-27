@@ -20,13 +20,13 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, DisplayStatus,
-    LicenseFields, LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome,
-    ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview,
-    ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, Patch, PurgeOutcome, PurgePreview,
-    PurgeRequest, PurgeScope, Ref, RelevanceSource, RoleSel, Scope, SourceFields, StructuralChange,
-    StructuralEffect, StructuralKind, StructuralOutcome, Subject, TableCount, Target, Tier,
-    ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassDirection, ClassRole, CoveredWrites, CoveringDelete,
+    Direction, DisplayStatus, LicenseFields, LinkSpec, MetadataChange, MetadataEffect,
+    MetadataKind, MetadataOutcome, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome,
+    ObjectDeletePreview, ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, Patch, PurgeOutcome,
+    PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource, RoleSel, ScalarValue, Scope,
+    SourceFields, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, Subject,
+    TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -696,6 +696,80 @@ pub(crate) fn opt_display_status(
         .transpose()
 }
 
+/// A direction tag: `"none"`, `"forward"`, `"reverse"` or `"both"`.
+pub(crate) fn direction_from_str(s: &str) -> PyResult<Direction> {
+    Direction::parse(s).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "direction must be \"none\", \"forward\", \"reverse\" or \"both\", got {s:?}"
+        ))
+    })
+}
+
+/// A direction rule: `None` (drop the rule) or a dict `{"default": ...,
+/// "parameter": ... (optional), "values": [{"value": ..., "direction":
+/// ...}, ...] (optional)}`. Values are str, bool or int (a float is passed
+/// on for the core to refuse); any other key is refused.
+pub(crate) fn class_direction_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<ClassDirection>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    let d = v.cast::<PyDict>().map_err(|_| {
+        ApiError::new_err(
+            "direction must be None or a dict {\"default\", \"parameter\", \"values\"}",
+        )
+    })?;
+    for k in d.keys() {
+        let k: String = k.extract()?;
+        if !["default", "parameter", "values"].contains(&k.as_str()) {
+            return Err(ApiError::new_err(format!(
+                "direction: unknown key {k:?} (default, parameter, values)"
+            )));
+        }
+    }
+    let default = direction_from_str(&req_str(d.as_any(), "direction", "default")?)?;
+    let parameter = opt_str(d.as_any(), "parameter")?;
+    let mut values = Vec::new();
+    if let Some(list) = d.get_item("values")?.filter(|l| !l.is_none()) {
+        for item in list.try_iter()? {
+            let item = item?;
+            let value = item.get_item("value").map_err(|_| {
+                ApiError::new_err("direction: each of values needs \"value\" and \"direction\"")
+            })?;
+            let dir = item.get_item("direction").map_err(|_| {
+                ApiError::new_err("direction: each of values needs \"value\" and \"direction\"")
+            })?;
+            values.push((
+                direction_value_from_py(&value)?,
+                direction_from_str(&dir.extract::<String>()?)?,
+            ));
+        }
+    }
+    Ok(Some(ClassDirection {
+        default,
+        parameter,
+        values,
+    }))
+}
+
+/// A mapped parameter value: bool, int, str (or float, refused by the
+/// core).
+fn direction_value_from_py(v: &Bound<'_, PyAny>) -> PyResult<ScalarValue> {
+    if v.is_instance_of::<pyo3::types::PyBool>() {
+        Ok(ScalarValue::Bool(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyInt>() {
+        Ok(ScalarValue::Int(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyString>() {
+        Ok(ScalarValue::Str(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyFloat>() {
+        Ok(ScalarValue::Float(v.extract()?))
+    } else {
+        Err(ApiError::new_err(format!(
+            "direction: a value must be a str, bool or int, got {}",
+            v.get_type().name()?
+        )))
+    }
+}
+
 /// A graph position: `None` (clear) or two numbers `(x, y)` (any
 /// sequence).
 pub(crate) fn position_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<(f64, f64)>> {
@@ -965,6 +1039,12 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             font_color: patch_str(obj, "font_color")?,
             background_color: patch_str(obj, "background_color")?,
             outline_color: patch_str(obj, "outline_color")?,
+        },
+        "set_class_direction" => StructuralChange::SetClassDirection {
+            class: req_str(obj, &op, "class")?,
+            direction: class_direction_from_py(&obj.get_item("direction").map_err(|_| {
+                ApiError::new_err(format!("structural {op:?} is missing key \"direction\""))
+            })?)?,
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,

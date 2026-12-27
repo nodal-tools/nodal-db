@@ -1245,6 +1245,82 @@ def test_display_mode_and_class_display_ops_and_verbs(db):
         db.set_class_display("default", "node", fill="000000", user="t")
 
 
+def test_class_direction_op_and_verb(db):
+    """Arc direction: the op dict ({"default", "parameter", "values"}; None
+    drops the rule) and the own-commit verb, read back from class_direction;
+    str, bool and int values; refusals."""
+    db.commit_structural(
+        [
+            {"op": "create_class", "name": "node", "dims": []},
+            {"op": "create_class", "name": "unit", "dims": []},
+            {"op": "create_class", "name": "link", "dims": ["node", "unit"]},
+            {"op": "create_parameter", "class": "link", "name": "mode",
+             "types": [{"kind": "string"}]},
+            {"op": "create_parameter", "class": "link", "name": "flag",
+             "types": [{"kind": "bool"}]},
+            {"op": "create_parameter", "class": "link", "name": "n",
+             "types": [{"kind": "int"}]},
+        ],
+        user="t",
+    )
+
+    def rule():
+        return db.query(
+            "SELECT parameter, value_kind, value_text, direction FROM class_direction "
+            "WHERE class = 'link' ORDER BY value_kind, value_text"
+        ).read_all().to_pylist()
+
+    def row(p, k, v, d):
+        return {"parameter": p, "value_kind": k, "value_text": v, "direction": d}
+
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "link",
+          "direction": {"default": "both", "parameter": "mode",
+                        "values": [{"value": "one_way", "direction": "forward"},
+                                   {"value": "off", "direction": "none"}]}}],
+        user="t",
+    )
+    assert [(o["kind"], o["effect"]) for o in rep["structural"]] == [
+        ("class_direction", "created")]
+    assert rule() == [row("mode", "default", "", "both"),
+                      row("mode", "string", "off", "none"),
+                      row("mode", "string", "one_way", "forward")]
+    db.set_class_direction("link", {"default": "none", "parameter": "flag",
+                                    "values": [{"value": True, "direction": "reverse"}]},
+                           user="t")
+    assert rule() == [row("flag", "bool", "true", "reverse"),
+                      row("flag", "default", "", "none")]
+    db.set_class_direction("link", {"default": "forward", "parameter": "n",
+                                    "values": [{"value": 7, "direction": "both"}]},
+                           user="t")
+    assert rule() == [row("n", "default", "", "forward"), row("n", "int", "7", "both")]
+    # Equal rule: no commit. A fixed direction, then a drop.
+    n = commit_count(db)
+    db.set_class_direction("link", {"default": "forward", "parameter": "n",
+                                    "values": [{"value": 7, "direction": "both"}]},
+                           user="t")
+    assert commit_count(db) == n
+    db.set_class_direction("link", {"default": "reverse"}, user="t")
+    assert rule() == [row(None, "default", "", "reverse")]
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "link", "direction": None}], user="t")
+    assert rep["structural"][0]["effect"] == "cleared"
+    assert rule() == []
+    # Refusals.
+    with pytest.raises(nodal_db.ApiError, match="two dimensions"):
+        db.set_class_direction("node", {"default": "forward"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="float"):
+        db.set_class_direction("link", {"default": "none", "parameter": "n",
+                                        "values": [{"value": 1.5, "direction": "both"}]},
+                               user="t")
+    with pytest.raises(ValueError, match="direction"):
+        db.set_class_direction("link", {"default": "up"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="unknown key"):
+        db.set_class_direction("link", {"default": "none", "param": "n"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="direction"):
+        db.commit_structural([{"op": "set_class_direction", "class": "link"}], user="t")
+
+
 def test_create_entity_description_round_trip(db):
     rep = db.commit_structural(
         [

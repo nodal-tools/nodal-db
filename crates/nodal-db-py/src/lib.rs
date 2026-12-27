@@ -1424,6 +1424,34 @@ impl Database {
         .and_then(|v| with_notices(py, v))
     }
 
+    /// Declare the arc direction rule of class `class_name` (two or more
+    /// dimensions): `direction` is `None` (no rule: every arc is
+    /// `"none"`) or a dict `{"default": d, "parameter": p, "values":
+    /// [{"value": v, "direction": d}, ...]}` with directions `"none"`,
+    /// `"forward"`, `"reverse"` or `"both"`. Without `parameter` and
+    /// `values` the direction is fixed; with them, an entity whose value of
+    /// parameter `p` (a parameter of the class) is `v` gets that direction,
+    /// any other entity the default. Values are str (compared byte for
+    /// byte), bool or int, of a kind `p` declares and in its value list.
+    /// The rule replaces the class's rule as a whole; a rule of only
+    /// `"none"` is no rule. Read it from `class_direction`. Idempotent (no
+    /// commit when nothing changes). The structural op is
+    /// `set_class_direction`.
+    #[pyo3(signature = (class_name, direction, *, user))]
+    fn set_class_direction(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        direction: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let direction = convert::class_direction_from_py(direction)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_class_direction(&path, &class_name, direction, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
+    }
+
     /// Set the relevance rule of `class_name` on `positions` (1-based
     /// dimension positions) to exactly `within`: a list of
     /// `{"class": ..., "positions": [...]}` sources (or `(class, positions)`

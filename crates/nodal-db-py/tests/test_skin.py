@@ -1115,6 +1115,302 @@ def test_entity_rename_op(db):
         )
 
 
+def test_entity_location_and_layout_ops_and_verbs(db):
+    """Locations and graph positions: the op dicts (a key left out keeps the
+    field, None clears it) and the own-commit verbs, read back from
+    entity_details."""
+    db.ensure_class("node", user="t")
+    db.ensure_entity("node", "n1", user="t")
+
+    def details():
+        return db.query(
+            "SELECT lat, lon, alt, shape, graph_x, graph_y FROM entity_details "
+            "WHERE entity = 'n1'"
+        ).read_all().to_pylist()[0]
+
+    rep = db.commit_structural(
+        [
+            {"op": "create_entity", "class": "node", "name": "n2"},
+            {"op": "set_entity_location", "class": "node", "entity": "n1",
+             "lat": 60.5, "lon": 25, "alt": 12.0, "shape": "{}"},
+            {"op": "set_entity_layout", "class": "node", "entity": "n2",
+             "position": [1.5, -2]},
+            {"op": "set_entity_layout", "class": "node", "entity": "n1",
+             "position": (3.0, 4.0)},
+        ],
+        user="t",
+    )
+    got = [(o["kind"], o["effect"]) for o in rep["structural"]]
+    assert got == [("entity", "created"), ("location", "created"),
+                   ("layout", "created"), ("layout", "created")]
+    assert details() == {"lat": 60.5, "lon": 25.0, "alt": 12.0, "shape": "{}",
+                         "graph_x": 3.0, "graph_y": 4.0}
+    # Absent keys keep, None clears.
+    rep = db.commit_structural(
+        [{"op": "set_entity_location", "class": "node", "entity": "n1", "alt": None}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "updated"
+    assert details()["alt"] is None and details()["shape"] == "{}"
+    # The verbs; equal values burn no commit.
+    db.set_entity_location("node", "n1", lat=61.0, lon=26.0, user="t")
+    db.set_entity_layout("node", "n1", (5.0, 6.0), user="t")
+    n = commit_count(db)
+    db.set_entity_location("node", "n1", lat=61.0, user="t")
+    db.set_entity_layout("node", "n1", [5.0, 6.0], user="t")
+    assert commit_count(db) == n
+    assert details() == {"lat": 61.0, "lon": 26.0, "alt": None, "shape": "{}",
+                         "graph_x": 5.0, "graph_y": 6.0}
+    db.set_entity_location("node", "n1", lat=None, lon=None, shape=None, user="t")
+    db.set_entity_layout("node", "n1", None, user="t")
+    assert details() == {"lat": None, "lon": None, "alt": None, "shape": None,
+                         "graph_x": None, "graph_y": None}
+    # Refusals are ApiErrors; a misspelled keyword is a TypeError.
+    with pytest.raises(nodal_db.ApiError, match="lat and lon"):
+        db.set_entity_location("node", "n1", lat=1.0, user="t")
+    with pytest.raises(nodal_db.ApiError, match="finite"):
+        db.set_entity_layout("node", "n1", (float("nan"), 0.0), user="t")
+    with pytest.raises(nodal_db.ApiError, match="ghost"):
+        db.set_entity_layout("node", "ghost", (1.0, 1.0), user="t")
+    with pytest.raises(nodal_db.ApiError, match="two numbers"):
+        db.set_entity_layout("node", "n1", (1.0, 2.0, 3.0), user="t")
+    with pytest.raises(TypeError, match="latitude"):
+        db.set_entity_location("node", "n1", latitude=1.0, user="t")
+    with pytest.raises(nodal_db.ApiError, match="position"):
+        db.commit_structural(
+            [{"op": "set_entity_layout", "class": "node", "entity": "n1"}], user="t"
+        )
+
+
+def test_display_mode_and_class_display_ops_and_verbs(db):
+    """Class colours: the op dicts (a key left out keeps the field, None
+    clears it; display_status None keeps) and the own-commit verbs, read back
+    from entity_class_display('default')."""
+    db.ensure_class("node", user="t")
+
+    def display():
+        return db.query(
+            "SELECT display_status, display_order, font_color, background_color, "
+            "outline_color FROM entity_class_display('default') "
+            "WHERE entity_class = 'node'"
+        ).read_all().to_pylist()
+
+    assert display() == []
+    rep = db.commit_structural(
+        [
+            {"op": "create_display_mode", "name": "default", "description": "colours"},
+            {"op": "create_display_mode", "name": "DEFAULT"},
+            {"op": "set_class_display", "mode": "default", "class": "node",
+             "display_status": "greyed_out", "display_order": 3,
+             "font_color": "FFE0B0", "background_color": "#AbCdEf"},
+        ],
+        user="t",
+    )
+    got = [(o["kind"], o["effect"]) for o in rep["structural"]]
+    assert got == [("display_mode", "created"), ("display_mode", "no_op"),
+                   ("class_display", "created")]
+    assert display() == [{"display_status": "greyed_out", "display_order": 3,
+                          "font_color": "#ffe0b0", "background_color": "#abcdef",
+                          "outline_color": None}]
+    # Absent keys keep, None clears; display_status None keeps.
+    rep = db.commit_structural(
+        [{"op": "set_class_display", "mode": "default", "class": "node",
+          "display_status": None, "display_order": None, "outline_color": "123456"}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "updated"
+    assert display() == [{"display_status": "greyed_out", "display_order": None,
+                          "font_color": "#ffe0b0", "background_color": "#abcdef",
+                          "outline_color": "#123456"}]
+    # The verbs; equal values (another spelling) burn no commit.
+    mode_id = db.create_display_mode("result", description="r", user="t")
+    n = commit_count(db)
+    assert db.create_display_mode("Result", user="t") == mode_id
+    db.set_class_display("default", "node", font_color="#FFE0B0", user="t")
+    assert commit_count(db) == n
+    db.set_class_display("default", "node", display_status="visible",
+                         font_color=None, background_color=None,
+                         outline_color=None, user="t")
+    assert display() == [{"display_status": "visible", "display_order": None,
+                          "font_color": None, "background_color": None,
+                          "outline_color": None}]
+    # Refusals are ApiErrors; a misspelled keyword is a TypeError.
+    with pytest.raises(nodal_db.ApiError, match="outline_color"):
+        db.set_class_display("default", "node", outline_color="blue", user="t")
+    with pytest.raises(nodal_db.ApiError, match="not found"):
+        db.set_class_display("ghost", "node", font_color="000000", user="t")
+    with pytest.raises(ValueError, match="display_status"):
+        db.set_class_display("default", "node", display_status="shown", user="t")
+    with pytest.raises(TypeError, match="fill"):
+        db.set_class_display("default", "node", fill="000000", user="t")
+
+
+def test_class_direction_op_and_verb(db):
+    """Arc direction: the op dict ({"default", "parameter", "values"}; None
+    drops the rule) and the own-commit verb, read back from class_direction;
+    str, bool and int values; refusals."""
+    db.commit_structural(
+        [
+            {"op": "create_class", "name": "node", "dims": []},
+            {"op": "create_class", "name": "unit", "dims": []},
+            {"op": "create_class", "name": "link", "dims": ["node", "unit"]},
+            {"op": "create_parameter", "class": "link", "name": "mode",
+             "types": [{"kind": "string"}]},
+            {"op": "create_parameter", "class": "link", "name": "flag",
+             "types": [{"kind": "bool"}]},
+            {"op": "create_parameter", "class": "link", "name": "n",
+             "types": [{"kind": "int"}]},
+        ],
+        user="t",
+    )
+
+    def rule():
+        return db.query(
+            "SELECT parameter, value_kind, value_text, direction FROM class_direction "
+            "WHERE class = 'link' ORDER BY value_kind, value_text"
+        ).read_all().to_pylist()
+
+    def row(p, k, v, d):
+        return {"parameter": p, "value_kind": k, "value_text": v, "direction": d}
+
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "link",
+          "direction": {"default": "both", "parameter": "mode",
+                        "values": [{"value": "one_way", "direction": "forward"},
+                                   {"value": "off", "direction": "none"}]}}],
+        user="t",
+    )
+    assert [(o["kind"], o["effect"]) for o in rep["structural"]] == [
+        ("class_direction", "created")]
+    assert rule() == [row("mode", "default", "", "both"),
+                      row("mode", "string", "off", "none"),
+                      row("mode", "string", "one_way", "forward")]
+    db.set_class_direction("link", {"default": "none", "parameter": "flag",
+                                    "values": [{"value": True, "direction": "reverse"}]},
+                           user="t")
+    assert rule() == [row("flag", "bool", "true", "reverse"),
+                      row("flag", "default", "", "none")]
+    db.set_class_direction("link", {"default": "forward", "parameter": "n",
+                                    "values": [{"value": 7, "direction": "both"}]},
+                           user="t")
+    assert rule() == [row("n", "default", "", "forward"), row("n", "int", "7", "both")]
+    # Equal rule: no commit. A fixed direction, then a drop.
+    n = commit_count(db)
+    db.set_class_direction("link", {"default": "forward", "parameter": "n",
+                                    "values": [{"value": 7, "direction": "both"}]},
+                           user="t")
+    assert commit_count(db) == n
+    db.set_class_direction("link", {"default": "reverse"}, user="t")
+    assert rule() == [row(None, "default", "", "reverse")]
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "link", "direction": None}], user="t")
+    assert rep["structural"][0]["effect"] == "cleared"
+    assert rule() == []
+    # Refusals.
+    with pytest.raises(nodal_db.ApiError, match="two dimensions"):
+        db.set_class_direction("node", {"default": "forward"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="float"):
+        db.set_class_direction("link", {"default": "none", "parameter": "n",
+                                        "values": [{"value": 1.5, "direction": "both"}]},
+                               user="t")
+    with pytest.raises(ValueError, match="direction"):
+        db.set_class_direction("link", {"default": "up"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="unknown key"):
+        db.set_class_direction("link", {"default": "none", "param": "n"}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="direction"):
+        db.commit_structural([{"op": "set_class_direction", "class": "link"}], user="t")
+
+
+def test_class_direction_reads_an_element_parameter(db):
+    """The "dimension" key: the rule reads a parameter of the class at that
+    dimension (FlexTool: connection__node__node reads connection's
+    transfer_method at 1); class_direction's 7th column carries it."""
+    db.commit_structural(
+        [
+            {"op": "create_class", "name": "connection", "dims": []},
+            {"op": "create_class", "name": "node", "dims": []},
+            {"op": "create_class", "name": "connection__node__node",
+             "dims": ["connection", "node", "node"]},
+            {"op": "create_parameter", "class": "connection", "name": "transfer_method",
+             "types": [{"kind": "string"}]},
+        ],
+        user="t",
+    )
+
+    def rule():
+        return db.query(
+            "SELECT parameter, value_kind, value_text, direction, parameter_dimension "
+            "FROM class_direction ORDER BY value_kind, value_text"
+        ).read_all().to_pylist()
+
+    flex = {"default": "both", "parameter": "transfer_method", "dimension": 1,
+            "values": [{"value": "unidirectional", "direction": "forward"}]}
+    rep = db.commit_structural(
+        [{"op": "set_class_direction", "class": "connection__node__node",
+          "direction": flex}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "created"
+    assert rule() == [
+        {"parameter": "transfer_method", "value_kind": "default", "value_text": "",
+         "direction": "both", "parameter_dimension": 1},
+        {"parameter": "transfer_method", "value_kind": "string",
+         "value_text": "unidirectional", "direction": "forward", "parameter_dimension": 1},
+    ]
+    n = commit_count(db)
+    db.set_class_direction("connection__node__node", flex, user="t")
+    assert commit_count(db) == n
+    with pytest.raises(nodal_db.ApiError, match=r'not found in class "node" \(dimension 2\)'):
+        db.set_class_direction("connection__node__node", {**flex, "dimension": 2}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="without a parameter"):
+        db.set_class_direction("connection__node__node",
+                               {"default": "both", "dimension": 1}, user="t")
+    with pytest.raises(nodal_db.ApiError, match="dimension must be a positive int"):
+        db.set_class_direction("connection__node__node", {**flex, "dimension": "1"}, user="t")
+    db.set_class_direction("connection__node__node", {"default": "reverse"}, user="t")
+    assert rule() == [{"parameter": None, "value_kind": "default", "value_text": "",
+                       "direction": "reverse", "parameter_dimension": None}]
+
+
+def test_template_colours_and_direction(db, tmp_path):
+    """A template class's colors and direction keys reach the file through
+    the skin's template apply; a changed template without the keys keeps
+    the user's values (absent = no opinion)."""
+    text = """
+template: {name: looks, version: "1"}
+classes:
+  - name: node
+    colors: {text: "000000", fill: "#FFE0B0"}
+  - name: unit
+  - name: unit__node
+    dimensions: [unit, node]
+    direction: {default: reverse}
+"""
+    plan = db.template_plan(write_template(tmp_path, "v1.yaml", text))
+    assert "create display mode default" in plan["actions"]
+    db.template_apply(write_template(tmp_path, "v1.yaml", text), user="t")
+    colours = db.query(
+        "SELECT font_color, background_color, outline_color "
+        "FROM entity_class_display('default') WHERE entity_class = 'node'"
+    ).read_all().to_pylist()
+    assert colours == [
+        {"font_color": "#000000", "background_color": "#ffe0b0", "outline_color": None}
+    ]
+    rule = db.query(
+        "SELECT direction FROM class_direction WHERE class = 'unit__node'"
+    ).read_all().to_pylist()
+    assert rule == [{"direction": "reverse"}]
+    db.set_class_direction("unit__node", {"default": "both"}, user="t")
+    v2 = text.replace('version: "1"', 'version: "2"').replace(
+        "    direction: {default: reverse}\n", ""
+    )
+    db.template_apply(write_template(tmp_path, "v2.yaml", v2), user="t")
+    rule = db.query(
+        "SELECT direction FROM class_direction WHERE class = 'unit__node'"
+    ).read_all().to_pylist()
+    assert rule == [{"direction": "both"}]
+
+
 def test_create_entity_description_round_trip(db):
     rep = db.commit_structural(
         [

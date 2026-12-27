@@ -699,7 +699,9 @@ role), and a class it declares without `role:` is `plain`. A changed
 template's apply sets the role of every class it declares to the
 declared one, so a role you set by hand on a template class is undone
 unless the template declares it too. Classes the template does not
-declare are never touched. In a template, a membership class's
+declare are never touched (colours and direction are the exception: see
+[Colours and direction in templates](#colours-and-direction-in-templates)).
+In a template, a membership class's
 dimension 1 must be a class the template declares `role: group`. The
 apply orders its role changes (a class enters `group` before a class
 over it enters a membership role, and leaves a membership role before
@@ -1071,6 +1073,284 @@ while the ruled class has entities it supported, and with
 changed in the same save is judged as it stands at the save's end, so
 dropping the rule and deleting its source class in one save passes.
 
+### Locations and graph positions
+
+An entity (0-D or N-D) can have a geographic **location**, `lat`, `lon`,
+`alt` and `shape` (decimal degrees WGS 84, metres, and a geometry
+document such as GeoJSON), and a **graph position**, `graph_x` and
+`graph_y` in abstract layout units (x right, y down), shared by every
+alternative. Read both from the `entity_details` view. A class's
+[colours](#class-colours) and [arc direction](#arc-direction) are the
+other presentation nodal-db stores; a template can carry those two
+([Colours and direction in templates](#colours-and-direction-in-templates)),
+not locations or positions, which are data of the entities. None of the
+four blocks a delete ([Presentation and deletes](#presentation-and-deletes)).
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "set_entity_location", "class": "node", "entity": "north",
+         "lat": 60.17, "lon": 24.94},
+        {"op": "set_entity_layout", "class": "node", "entity": "north",
+         "position": (120.0, 80.0)},
+    ], user="alice")
+    db.set_entity_location("node", "north", alt=None, user="alice")
+    db.set_entity_layout("node", "north", None, user="alice")  # clear
+    ```
+
+=== "Rust"
+
+    `StructuralChange::SetEntityLocation { class, entity, lat, lon, alt,
+    shape }`, each field a `Patch` (`Keep`, `Clear` or `Set(v)`), and
+    `StructuralChange::SetEntityLayout { class, entity, position }`
+    (`Some((x, y))` or `None`), or the own-commit verbs
+    `verbs::set_entity_location` and `verbs::set_entity_layout`.
+
+A location is a patch: a field left out (Python) or `Keep` (Rust) stays as
+stored, `None` / `Clear` empties it. The result must have `lat` and `lon`
+together and `alt` only with them; numbers must be finite, `lat` in
+[-90, 90], `lon` in [-180, 180]. `shape` may stand alone and is stored
+byte for byte. Clearing the last field removes the location. A graph
+position has no range limit. Both store -0.0 as 0.0, are versioned per
+entity, follow renames, and close with their entity without ever blocking
+its delete. The names must exist (nothing is created); the outcome kinds
+are `location` and `layout`, with the entity id. Setting a location or
+position and deleting its entity (directly, with its class, or through an
+element of an N-D entity) in one save is refused. A save of many
+`set_entity_layout` items, such as a moved selection, is written as one
+batch.
+
+### Class colours
+
+A class has a text colour, a fill and an outline, plus a visibility and an
+order, per **display mode**. The editor's colours live in the mode
+`default`. Read them with `entity_class_display('default')`: one row per
+current class, its colours or NULL (no rows when the file has no mode
+`default`).
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "create_display_mode", "name": "default"},
+        {"op": "set_class_display", "mode": "default", "class": "node",
+         "font_color": "#000000", "background_color": "FFE0B0",
+         "outline_color": "#804000"},
+    ], user="alice")
+    db.set_class_display("default", "node", display_status="greyed_out",
+                         outline_color=None, user="alice")
+    ```
+
+=== "Rust"
+
+    `StructuralChange::CreateDisplayMode { name, description }` and
+    `StructuralChange::SetClassDisplay { mode, class, display_status,
+    display_order, font_color, background_color, outline_color }`
+    (`display_status` an `Option<DisplayStatus>`, `None` keeps; the other
+    fields `Patch`es), or the own-commit verbs `verbs::create_display_mode`
+    and `verbs::set_class_display`.
+
+=== "CLI"
+
+    `nodal-db class set-display model.duckdb node --create-mode
+    --font-color 000000 --background-color FFE0B0 --outline-color none`
+
+Creating a mode is idempotent: an existing name (in any case) is a no-op.
+A display change is a patch: a field left out stays as stored, `None` (or
+`none` on the command line) clears it. Colours are `RRGGBB` or `#RRGGBB`
+in any case and are stored as `#rrggbb`; anything else is refused. A class
+left visible, with no order and no colour, has no row. The mode and the
+class must exist (setting a display never creates the mode); the outcome
+kinds are `display_mode`, with the mode id, and `class_display`, with the
+class id. The colours follow a class rename and close with the class
+without blocking its delete. Setting a class's display and deleting the
+class in one save is refused. A template can declare a class's colours
+(the mode `default`): see
+[Colours and direction in templates](#colours-and-direction-in-templates).
+
+### Arc direction
+
+A class of two or more dimensions can declare the **direction** of its
+arcs (its entities, drawn as arcs between their elements): `none`,
+`forward`, `reverse` or `both`. Read the rules from the `class_direction`
+view: one row per rule row, `(class_id, class, parameter, value_kind,
+value_text, direction, parameter_dimension)`.
+
+- `forward` = from the lower to the higher element position; `reverse` =
+  the opposite; `both` = two-way; `none` = an arc with no direction mark.
+- If a client shows only some elements of an entity, the order among the
+  shown ones counts.
+- An entity's direction is the one mapped to its value of the parameter.
+  With no value, a cleared value or an unmapped value, it is the rule's
+  default. The parameter's own default value is not used.
+- A class without a rule is `none`.
+- The rule is per class. The value may differ per alternative: the client
+  resolves it like any other value. The core computes no direction
+  itself.
+
+A rule is fixed (a default only: in `unit__inputNode (unit, node)` the
+flow runs from node to unit, so its rule is a fixed `reverse`) or maps
+values of one parameter, with the default for the rest. The parameter is
+one of the class's own, or, with a **dimension** `k`, a parameter of the
+class at dimension `k` (a class, not a class set): an entity then takes
+its value from its element at position `k`. `parameter_dimension` is
+NULL for the class's own parameter (and for a fixed direction).
+
+In FlexTool, `connection__node__node (connection, node, node)` reads
+`transfer_method` of `connection`, its first dimension: `unidirectional`
+is `forward` (from the first node to the second), every other value is
+the default `both`.
+
+=== "Python"
+
+    ```python
+    db.commit_structural([
+        {"op": "set_class_direction", "class": "unit__inputNode",
+         "direction": {"default": "reverse"}},
+        {"op": "set_class_direction", "class": "connection__node__node",
+         "direction": {"default": "both", "parameter": "transfer_method",
+                       "dimension": 1,
+                       "values": [{"value": "unidirectional",
+                                   "direction": "forward"}]}},
+    ], user="alice")
+    db.set_class_direction("connection__node__node", None, user="alice")  # drop
+    ```
+
+=== "Rust"
+
+    `StructuralChange::SetClassDirection { class, direction }`, with
+    `direction` an `Option<ClassDirection>` (`None` drops the rule) and
+    `ClassDirection { default, parameter, parameter_dimension, values }`
+    (`parameter_dimension` an `Option<u32>`, 1-based; `values` a list of
+    `(ScalarValue, Direction)`), or the own-commit verb
+    `verbs::set_class_direction`.
+
+=== "CLI"
+
+    `nodal-db class set-direction model.duckdb connection__node__node
+    --default both --parameter transfer_method --dimension 1
+    --map string:unidirectional=forward`
+
+The change is declarative: after it, the class's rule is exactly the
+declaration (the order of `values` does not matter, and declaring the
+same rule again is a no-op). Rows are a `default` row and one row per
+mapped value (`value_kind` `string`, `bool` or `int`; `value_text` the
+string as given, `true`/`false`, or a decimal integer); a value mapped to
+`none` is stored. A rule that says only `none` (default `none`, no
+parameter) is no rule. Refused: a rule that stores rows on a class with
+fewer than two dimensions (a drop, or a rule of only `none`, on such a
+class stores nothing and is a no-op, not a refusal, so a template can say
+`direction: {default: none}` on any class), a parameter that is not one of the class's (or, with a dimension, of the
+class at that dimension), a dimension past the class's last, a dimension
+typed by a class set, a dimension without a parameter, values without a parameter
+or a parameter without values, a value of a kind the parameter does not
+declare as a scalar type or outside its value list, a value mapped
+twice, and float, date-time or duration values. String values are data:
+they are compared and stored byte for byte (no case folding, no Unicode
+normalization). The class and the parameter must exist (created earlier
+in the same save counts); the outcome kind is `class_direction`, with the
+class id. The rule follows class and parameter renames and closes with
+the class without blocking its delete (deleting the element class of a
+dimension deletes the class over it, and so its rule); it does block a
+delete of its parameter without `cascade` (with `cascade`, the class's
+whole rule closes), whichever class the parameter belongs to. Setting a
+rule and deleting its class, or the parameter it reads, in one save is
+refused, even when the rule is re-sent unchanged and whichever class the
+parameter belongs to; dropping the rule in the same save lets the
+parameter's delete through.
+
+#### Colours and direction in templates
+
+A template class can carry both, with two optional keys:
+
+```yaml
+classes:
+  - name: connection__node__node
+    dimensions: [connection, node, node]
+    colors: {text: "#000000", fill: FFE0B0, outline: "#804000"}
+    direction:
+      default: both
+      parameter: flow_mode
+      values:
+        - {value: one_way, direction: forward}
+        - {value: two_way, direction: both}
+    parameters:
+      - name: flow_mode
+        value_list: flow_modes
+```
+
+`colors` are the class's colours in the display mode `default` (the
+apply creates the mode when a colour needs it). The checks are those
+above: colours are `RRGGBB` or `#RRGGBB` (a template hashes the same
+whichever spelling it uses), and the direction's parameter must be one
+the template declares on the class, with values of its declared kinds
+and in its value list. With `dimension: k` the parameter is one the
+template declares on the class at dimension `k` instead (a class, not a
+class set); FlexTool's rule reads `connection`'s `transfer_method`:
+
+```yaml
+    direction:
+      default: both
+      parameter: transfer_method
+      dimension: 1
+      values:
+        - {value: unidirectional, direction: forward}
+```
+
+The apply sets a rule after the class's parameters exist.
+
+**A template without a key has no opinion.** Unlike a class's role,
+description or relevance rules, colours and direction are not owned by
+the template just because it declares the class. Re-applying the same
+template changes nothing. Applying a changed template gives a declared
+class with a `colors` or `direction` key exactly the declared value (a
+colour left out of `colors` is cleared); a class without the key keeps
+the colours and direction its users set; classes the template does not
+declare are never touched. Removing is explicit: `colors: {}` clears the
+class's three colours, and `direction: {default: none}` (no parameter)
+drops its rule. A colour row's visibility and order are never the
+template's. `template export` writes both keys (a mapping whose value is
+no longer declared is left out, with a warning). A migration step that
+drops or moves the direction parameter (`drop_parameter`,
+`move_parameter`, the source of `merge_parameter`, or the source a
+`rename_parameter` with `on_collision: drop_source` closes) closes every
+rule naming it. A `rename_list_member` step (with its value rewrite, the
+default) also renames the member in every direction rule that maps it
+through a parameter using the list, the class's own or an element
+class's: the old mapping is closed and a new one written, so the rule
+keeps matching the rewritten values; the plan names those rules on the
+step's line. `colors: null` and `direction: null` are refused, and so is
+a bare `colors:` or `direction:` with nothing after it (YAML reads that
+as null too): removal is only the explicit form above. A `direction`
+needs its `default`. Setting
+colours or direction by hand on a file made from a template needs no
+`allow_on_template`.
+
+#### Presentation and deletes
+
+Locations, graph positions, colours and direction rules are presentation:
+they close with the object they belong to and never block its delete.
+
+| Rows | Close with | Block a delete without `cascade` |
+|---|---|---|
+| a location, a graph position | the entity | no |
+| a class's display rows (colours, visibility, order) | the class | no |
+| a class's direction rule | the class | no |
+| a direction rule | the parameter it maps | **yes**; with `cascade` the class's whole rule closes |
+
+Rows that do not block are not in a delete's `blockers` (or the
+preview's); they are counted in the outcome's `closed_out.per_table` and
+the preview's `cascade.per_table`, like metadata links. The same rule
+holds for `delete_dependents`, and a purge closes the rows with a closed
+object and keeps them with a spared one. A direction rule blocks the
+delete of its parameter, whichever class the parameter belongs to (the
+class's own, or an element class read through a dimension): dropping the
+rule, or moving it to another parameter, in the same save lets the
+delete through. Setting any of these on an object and deleting that
+object (directly, through its class, or through an element of an N-D
+entity) in one save is refused, whatever `cascade` says.
+
 ### Renaming objects and editing descriptions
 
 Five structural changes rename an object or revise its description:
@@ -1179,10 +1459,11 @@ db.commit_structural([
 ], user="alice")
 ```
 
-The entity keeps its id, so its values, activations, location,
-metadata links and the N-D entities that use it as an element (its
-member links, for a group) all follow the rename; `entity_asof(commit)` shows the old name at
-earlier commits. In addition:
+The entity keeps its id, so its values, activations, location, graph
+position, metadata links and the N-D entities that use it as an element
+(its member links, for a group) all follow the rename;
+`entity_asof(commit)` shows the old name at earlier commits. In
+addition:
 
 - **Uniqueness.** Entity names are unique within their class, compared
   case-insensitively. When the class is a member of a class set, the new
@@ -1325,12 +1606,12 @@ scope and anything it no longer states must go.
 | Scope | Closes |
 |---|---|
 | `values` (`class`, `parameter` (needs `class`), `alternative`) | values of every tier and their value metadata |
-| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, units, metadata, annotations, and the N-D entities that use them as elements (member links included) |
+| `entities` (`class`) | entities with everything keyed on them: values, activations, locations, graph positions, units, metadata, annotations, and the N-D entities that use them as elements (member links included) |
 | `activations` (`class`, `alternative`) | activation rows |
 | `alternatives` (`except`) | every alternative but those listed, with their values, activations and scenario rankings |
 | `scenarios` | every scenario and its ranking |
-| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, class-set membership, annotations, relevance rules (theirs, and the sources that name them), and the classes that use them as a dimension |
-| `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata and annotations |
+| `classes` (`except`) | every class but those listed, with their entities, parameters, dimensions, display modes, direction rules, class-set membership, annotations, relevance rules (theirs, and the sources that name them), and the classes that use them as a dimension |
+| `parameters` (`class`) | parameter definitions with their types, defaults, values, units, value metadata, annotations and the direction rules that map their values |
 | `value_lists` (`except`) | every list but those listed, with its members and annotations |
 
 Filter and `except` names are looked up as written (case-insensitively,

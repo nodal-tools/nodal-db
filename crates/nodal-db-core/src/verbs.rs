@@ -50,7 +50,7 @@ use crate::template::reconcile::{
 };
 use crate::text::nfc;
 use crate::text::NameFolds;
-use crate::types::{charset_ok, fold, ClassRole};
+use crate::types::{charset_ok, fold, ClassRole, DisplayStatus, Patch};
 
 /// Every name of `names` in NFC (the text rule, `text.rs`).
 fn nfc_all(names: &[String]) -> Vec<String> {
@@ -351,6 +351,173 @@ pub fn set_relevance_rule(
             class: class.to_string(),
             positions: positions.to_vec(),
             within: within.to_vec(),
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Patch the geographic location of entity `class`:`entity` in its own
+/// commit: the own-commit form of
+/// [`StructuralChange::SetEntityLocation`] (one applier), with its checks
+/// (lat and lon together, alt only with them, finite numbers, lat in
+/// [-90, 90], lon in [-180, 180]; `shape` stored byte for byte). Each field
+/// is a [`Patch`]: `Keep`, `Clear` or `Set`. Clearing the last field closes
+/// the row. Idempotent: an equal location burns no commit.
+///
+/// [`StructuralChange::SetEntityLocation`]: crate::types::StructuralChange::SetEntityLocation
+#[allow(clippy::too_many_arguments)]
+pub fn set_entity_location(
+    db: &Path,
+    class: &str,
+    entity: &str,
+    lat: Patch<f64>,
+    lon: Patch<f64>,
+    alt: Patch<f64>,
+    shape: Patch<String>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_entity_location {class}:{entity}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetEntityLocation {
+            class: class.to_string(),
+            entity: entity.to_string(),
+            lat,
+            lon,
+            alt,
+            shape,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Set (`Some((graph_x, graph_y))`) or clear (`None`) the graph-layout
+/// position of entity `class`:`entity` in its own commit: the own-commit
+/// form of [`StructuralChange::SetEntityLayout`] (one applier). Numbers
+/// must be finite. Idempotent: an equal position burns no commit.
+///
+/// [`StructuralChange::SetEntityLayout`]: crate::types::StructuralChange::SetEntityLayout
+pub fn set_entity_layout(
+    db: &Path,
+    class: &str,
+    entity: &str,
+    position: Option<(f64, f64)>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_entity_layout {class}:{entity}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetEntityLayout {
+            class: class.to_string(),
+            entity: entity.to_string(),
+            position,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Idempotent display-mode creation: create the mode `name` when absent
+/// (with `description`), return the existing mode's id otherwise (the
+/// description applies on creation only; names compare by the fold). The
+/// own-commit form of [`StructuralChange::CreateDisplayMode`] (one
+/// applier). An existing mode burns no commit.
+///
+/// [`StructuralChange::CreateDisplayMode`]: crate::types::StructuralChange::CreateDisplayMode
+pub fn create_display_mode(
+    db: &Path,
+    name: &str,
+    description: Option<&str>,
+    user: &str,
+) -> Result<i64, DbError> {
+    require_user(user)?;
+    let msg = format!("create_display_mode {name}");
+    let r = crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::CreateDisplayMode {
+            name: name.to_string(),
+            description: description.map(str::to_string),
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )?;
+    Ok(r.structural[0].id)
+}
+
+/// Patch the presentation of `class` in display mode `mode` in its own
+/// commit: the own-commit form of [`StructuralChange::SetClassDisplay`]
+/// (one applier), with its checks (colours `RRGGBB` or `#RRGGBB`, stored
+/// as `#rrggbb`; `display_order` fits an INTEGER; the mode and the class
+/// must exist). `display_status` `None` keeps the stored status; the other
+/// fields are [`Patch`]es. A row left visible with no order and no colour
+/// is closed. Idempotent: an equal row burns no commit.
+///
+/// [`StructuralChange::SetClassDisplay`]: crate::types::StructuralChange::SetClassDisplay
+#[allow(clippy::too_many_arguments)]
+pub fn set_class_display(
+    db: &Path,
+    mode: &str,
+    class: &str,
+    display_status: Option<DisplayStatus>,
+    display_order: Patch<i64>,
+    font_color: Patch<String>,
+    background_color: Patch<String>,
+    outline_color: Patch<String>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_class_display {mode}/{class}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetClassDisplay {
+            mode: mode.to_string(),
+            class: class.to_string(),
+            display_status,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
+        }],
+        user,
+        &msg,
+        crate::types::WriteOptions::default(),
+    )
+    .map(|_| ())
+}
+
+/// Declare the arc direction rule of `class` in its own commit: the
+/// own-commit form of [`StructuralChange::SetClassDirection`] (one
+/// applier), with its checks (a class of two or more dimensions; the
+/// parameter is one of the class's, and declares each mapped value's kind
+/// as a scalar type; values in its value list; no value twice; strings,
+/// bools and ints only). `None`, or a rule of only `none`, drops the rule.
+/// Idempotent: an equal rule (in any order of values) burns no commit.
+///
+/// [`StructuralChange::SetClassDirection`]: crate::types::StructuralChange::SetClassDirection
+pub fn set_class_direction(
+    db: &Path,
+    class: &str,
+    direction: Option<crate::types::ClassDirection>,
+    user: &str,
+) -> Result<(), DbError> {
+    require_user(user)?;
+    let msg = format!("set_class_direction {class}");
+    crate::api::commit_structural(
+        db,
+        vec![crate::types::StructuralChange::SetClassDirection {
+            class: class.to_string(),
+            direction,
         }],
         user,
         &msg,

@@ -738,6 +738,21 @@ LEFT JOIN entity_class elc ON elc.id = el.entity_class_id AND elc.valid_to_commi
 WHERE e.valid_to_commit IS NULL
 GROUP BY ec.name, e.name, e.id;
 
+-- Every current entity once, with its own columns: description, geographic
+-- location (entity_location: lat, lon, alt, shape) and shared graph-layout
+-- position (entity_layout: graph_x, graph_y, abstract layout units, x right,
+-- y down). Missing data is NULL. Elements: entity_byname.
+-- @surface: stable
+CREATE VIEW entity_details AS
+SELECT ec.name AS class, e.name AS entity, e.id AS entity_id, e.description,
+       l.lat, l.lon, l.alt, l.shape,
+       g.graph_x, g.graph_y
+FROM entity e
+JOIN entity_class ec ON ec.id = e.entity_class_id AND ec.valid_to_commit IS NULL
+LEFT JOIN entity_location l ON l.entity_id = e.id AND l.valid_to_commit IS NULL
+LEFT JOIN entity_layout   g ON g.entity_id = e.id AND g.valid_to_commit IS NULL
+WHERE e.valid_to_commit IS NULL;
+
 -- Relevance rules (the table relevance_rule): one row per
 -- current source of a current rule, with class names and the positions as
 -- lists (P ascending, Q permuted with it). A rule is the rows of one
@@ -758,12 +773,41 @@ JOIN entity_class _cr_t
   ON _cr_t.id = _cr_r.target_class_id AND _cr_t.valid_to_commit IS NULL
 WHERE _cr_r.valid_to_commit IS NULL;
 
+-- Arc direction rules (the table direction_rule): one row per current
+-- rule row of a current class. A rule is the rows of one class: exactly one
+-- value_kind = 'default' row (value_text '') and one row per mapped value
+-- of `parameter` (value_kind 'string', 'bool' or 'int'; value_text the
+-- string as stored, 'true'/'false', or a decimal integer). `parameter` is
+-- NULL for a fixed direction. parameter_dimension: NULL = `parameter` is
+-- the class's own; k = it is a parameter of the class at dimension k, and
+-- an entity's value is its element's at position k. direction: none,
+-- forward (lower to higher element position), reverse, both. An entity's
+-- direction is the one mapped to its value of the parameter; with no
+-- value, a cleared or an unmapped value it is the default row's. A class
+-- without rows is 'none'.
+-- @surface: stable
+CREATE VIEW class_direction AS
+SELECT _cd_r.entity_class_id AS class_id,
+       _cd_k.name AS class,
+       _cd_p.name AS parameter,
+       _cd_r.value_kind,
+       _cd_r.value_text,
+       _cd_r.direction,
+       _cd_r.parameter_dimension
+FROM direction_rule _cd_r
+JOIN entity_class _cd_k
+  ON _cd_k.id = _cd_r.entity_class_id AND _cd_k.valid_to_commit IS NULL
+LEFT JOIN parameter_definition _cd_p
+  ON _cd_p.id = _cd_r.parameter_definition_id AND _cd_p.valid_to_commit IS NULL
+WHERE _cd_r.valid_to_commit IS NULL;
+
 -- Resolved per-mode class presentation (Spine-Toolbox #2492): every current
 -- class gets a row; a class with no entity_class_display_mode row defaults to
 -- visible + its own display_order (greyed-not-hidden means a class is never
--- dropped from the list). Any interface renders this without tool-specific
--- knowledge. Views take no parameters, so this is a MACRO (cf. the *_asof
--- macros / read_parameter).
+-- dropped from the list). Colours: font_color (text), background_color
+-- (fill), outline_color; NULL where unset. Any interface renders this
+-- without tool-specific knowledge. Views take no parameters, so this is a
+-- MACRO (cf. the *_asof macros / read_parameter).
 -- @surface: stable
 CREATE MACRO entity_class_display(mode_name) AS TABLE
 SELECT dm.name                                        AS display_mode,
@@ -772,7 +816,8 @@ SELECT dm.name                                        AS display_mode,
        coalesce(ecdm.display_status, 'visible')       AS display_status,
        coalesce(ecdm.display_order, ec.display_order) AS display_order,
        ecdm.font_color,
-       ecdm.background_color
+       ecdm.background_color,
+       ecdm.outline_color
 FROM display_mode dm
 CROSS JOIN entity_class ec
 LEFT JOIN entity_class_display_mode ecdm

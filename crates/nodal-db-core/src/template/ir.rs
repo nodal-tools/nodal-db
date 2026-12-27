@@ -287,6 +287,116 @@ pub struct Class {
     /// class's rules to exactly these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relevance: Vec<RelevanceRule>,
+    /// The class's colours in the display mode `default` (`colors:`).
+    /// Absent = no opinion: an apply leaves the class's colours alone. Present
+    /// = exactly these: a colour left out of the map is cleared, so
+    /// `colors: {}` removes them. A null (a bare `colors:` included) is
+    /// refused. Normalized to `#rrggbb` on load.
+    #[serde(
+        default,
+        deserialize_with = "de_colors",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub colors: Option<ClassColors>,
+    /// The class's arc direction rule (`direction:`). Absent = no opinion;
+    /// present = exactly this rule; `direction: {default: none}` drops it.
+    /// A null (a bare `direction:` included) is refused.
+    #[serde(
+        default,
+        deserialize_with = "de_direction",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub direction: Option<DirectionDecl>,
+}
+
+/// A present key's value. A null is refused, so it cannot be mistaken for
+/// the absent "no opinion" key: `key: ~`, `key: null` and a bare `key:`
+/// (an empty YAML scalar, which a struct would otherwise read as `{}`).
+/// `remove` names the explicit removal for the message.
+fn de_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    key: &str,
+    remove: &str,
+) -> Result<Option<T>, D::Error> {
+    match Option::<T>::deserialize(d)? {
+        Some(v) => Ok(Some(v)),
+        None => Err(serde::de::Error::custom(format!(
+            "{key}: null is not allowed; use {remove} to remove"
+        ))),
+    }
+}
+
+fn de_colors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ClassColors>, D::Error> {
+    de_present(d, "colors", "{}")
+}
+
+fn de_direction<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DirectionDecl>, D::Error> {
+    de_present(d, "direction", "{default: none}")
+}
+
+/// A class's colours in the display mode `default`: `text`
+/// (`font_color`), `fill` (`background_color`) and `outline`
+/// (`outline_color`), each `RRGGBB` or `#RRGGBB`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassColors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+}
+
+/// A class's arc direction rule in a template: the `default` direction and
+/// the directions mapped to `values` of `parameter` (a parameter the
+/// template declares on the class, or with `dimension: k` on the class at
+/// dimension k); no parameter = a fixed direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectionDecl {
+    pub default: crate::types::Direction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<String>,
+    /// The dimension (1-based) whose class owns `parameter`; absent = the
+    /// class's own parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<DirectionValue>,
+}
+
+/// One mapped value of a [`DirectionDecl`]: a string, bool or int literal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectionValue {
+    pub value: Lit,
+    pub direction: crate::types::Direction,
+}
+
+impl DirectionDecl {
+    /// The rule as the write path takes it (a float literal stays a float,
+    /// for the shape check to refuse).
+    pub fn to_class_direction(&self) -> crate::types::ClassDirection {
+        crate::types::ClassDirection {
+            default: self.default,
+            parameter: self.parameter.clone(),
+            parameter_dimension: self.dimension,
+            values: self
+                .values
+                .iter()
+                .map(|v| {
+                    let sv = match &v.value {
+                        Lit::Bool(b) => ScalarValue::Bool(*b),
+                        Lit::Int(i) => ScalarValue::Int(*i),
+                        Lit::Float(f) => ScalarValue::Float(*f),
+                        Lit::Str(s) => ScalarValue::Str(s.clone()),
+                    };
+                    (sv, v.direction)
+                })
+                .collect(),
+        }
+    }
 }
 
 /// One relevance rule of a class (`relevance:`): the entity's elements at
@@ -1056,7 +1166,9 @@ impl MigrationStep {
 /// names of type declarations are names ([`nfc_dim_names`]). Parsing applies it, and so do
 /// [`super::plan`], [`super::apply`] and [`normalized_model`] (hence
 /// [`template_content_hash`]), so a template written with NFD names loads
-/// and hashes as its NFC spelling.
+/// and hashes as its NFC spelling. A class's colours take their stored
+/// form (`#rrggbb`) here too, so `FFE0B0` hashes like `#ffe0b0`.
+///
 /// Apply `n` (an NFC normalizer) to every dimension name of `types`: they
 /// are names (stored in `parameter_type_dimension`, matched against a
 /// batch's NFC column names), so every declaration path (the template
@@ -1098,6 +1210,21 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
         }
         for r in &mut c.relevance {
             r.within.iter_mut().for_each(|w| n(&mut w.class));
+        }
+        if let Some(d) = &mut c.direction {
+            on(&mut d.parameter);
+        }
+        if let Some(col) = &mut c.colors {
+            // Colours take their stored form (`#rrggbb`), so spellings hash
+            // alike; a malformed one stays as written for `validate`.
+            for v in [&mut col.text, &mut col.fill, &mut col.outline]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(canon) = crate::class_display::canonical_color(v) {
+                    *v = canon;
+                }
+            }
         }
         for p in &mut c.parameters {
             n(&mut p.name);
@@ -1494,6 +1621,113 @@ pub fn canonical_relevance(
         out.insert(canon.positions, sources);
     }
     out
+}
+
+/// The first failed check of a declared class's direction rule (R5.2 on
+/// the template): the shape checks of every path, at least two dimensions
+/// for a real rule, the parameter declared on the class (or on the class
+/// at `dimension`, which must be a class, not a class set), each value of a
+/// kind the parameter declares as a scalar type and a member of its value
+/// list.
+fn direction_error(
+    t: &Template,
+    ci: usize,
+    d: &DirectionDecl,
+    effective_types: &HashMap<(usize, usize), Vec<TypeDecl>>,
+) -> Option<String> {
+    use crate::class_direction::{direction_shape_error, is_none_only, value_key, value_label};
+    let c = &t.classes[ci];
+    let cd = d.to_class_direction();
+    if let Some(e) = direction_shape_error(&cd) {
+        return Some(e);
+    }
+    if is_none_only(&cd) {
+        return None;
+    }
+    if c.dimensions.len() < 2 {
+        return Some(format!(
+            "has {} dimension(s); a direction needs at least two dimensions",
+            c.dimensions.len()
+        ));
+    }
+    let Some(pname) = &d.parameter else {
+        return None;
+    };
+    // The class whose parameter it is: this one, or the one at `dimension`.
+    let (oi, owner) = match d.dimension {
+        None => (ci, None),
+        Some(k) => {
+            let Some(dim) = c.dimensions.get(k as usize - 1) else {
+                return Some(crate::class_direction::dimension_past_last(
+                    k,
+                    c.dimensions.len(),
+                ));
+            };
+            let name = match dim {
+                DimRef::Class(name) => name,
+                DimRef::Set { class_set } => {
+                    return Some(crate::class_direction::dimension_is_a_set(k, class_set))
+                }
+            };
+            // An undeclared dimension class is reported by the dimension
+            // checks.
+            let oi = t.classes.iter().position(|x| fold(&x.name) == fold(name))?;
+            (oi, Some((k, name)))
+        }
+    };
+    let Some(pi) = t.classes[oi]
+        .parameters
+        .iter()
+        .position(|p| fold(&p.name) == fold(pname))
+    else {
+        return Some(match owner {
+            None => {
+                format!("parameter {pname:?} is not a parameter the template declares on the class")
+            }
+            Some((k, name)) => format!(
+                "parameter {pname:?} is not a parameter the template declares on class \
+                 {name:?} (dimension {k})"
+            ),
+        });
+    };
+    let param = &t.classes[oi].parameters[pi];
+    let kinds: HashSet<&str> = effective_types
+        .get(&(oi, pi))
+        .into_iter()
+        .flatten()
+        .filter(|ty| ty.dims.as_deref().unwrap_or(&[]).is_empty())
+        .map(|ty| ty.kind.as_str())
+        .collect();
+    let list = param
+        .value_list
+        .as_deref()
+        .and_then(|l| t.value_lists.iter().find(|x| fold(&x.name) == fold(l)));
+    for (v, _) in &cd.values {
+        let Ok((kind, text)) = value_key(v) else {
+            continue; // refused by the shape check
+        };
+        let label = value_label(kind, &text);
+        if !kinds.contains(kind) {
+            return Some(format!(
+                "the {kind} value {label}: parameter {pname:?} does not declare {kind} as a \
+                 scalar type"
+            ));
+        }
+        if let Some(l) = list {
+            let member = l.members.iter().any(|m| {
+                effective_member_kind(m).is_ok_and(|k| k == kind)
+                    && m.value.resolve(kind).is_ok_and(|mv| &mv == v)
+            });
+            if !member {
+                return Some(format!(
+                    "the {kind} value {label} is not in the value list {:?} of parameter \
+                     {pname:?}",
+                    l.name
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Validate a parsed template: name rules and per-kind uniqueness,
@@ -1992,6 +2226,34 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
         }
     }
 
+    // --- colours and direction (the checks of `SetClassDisplay` and
+    // `SetClassDirection`, with the parameter one the template declares on
+    // the class) ---
+    for (ci, c) in t.classes.iter().enumerate() {
+        if let Some(col) = &c.colors {
+            for (key, v) in [
+                ("text", &col.text),
+                ("fill", &col.fill),
+                ("outline", &col.outline),
+            ] {
+                if let Some(v) = v {
+                    if crate::class_display::canonical_color(v).is_none() {
+                        errs.push(format!(
+                            "class {:?}: colors.{key} {v:?} is not a colour (expected RRGGBB \
+                             or #RRGGBB, hex digits)",
+                            c.name
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(d) = &c.direction {
+            if let Some(e) = direction_error(t, ci, d, &effective_types) {
+                errs.push(format!("class {:?}: direction: {e}", c.name));
+            }
+        }
+    }
+
     // --- audit rules (§5.2) ---
     if let Some(rules) = &t.audit_rules {
         for (ri, r) in rules.conditional_requirements.iter().enumerate() {
@@ -2402,6 +2664,35 @@ fn type_member_json(ty: &TypeDecl) -> Value {
     Value::Object(m)
 }
 
+/// A direction rule in canonical form: the mapped values sorted by
+/// (kind, text) (their order carries no meaning).
+fn direction_json(d: &DirectionDecl) -> Value {
+    let mut values: Vec<(&'static str, String, Value, &'static str)> = d
+        .values
+        .iter()
+        .map(|v| {
+            let kind = v.value.inferred_kind();
+            let key = canonical_literal_string(&v.value, kind);
+            (kind, key, lit_value_json(&v.value, kind), v.direction.tag())
+        })
+        .collect();
+    values.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let mut m = Map::new();
+    m.insert("default".into(), json!(d.default.tag()));
+    opt(&mut m, "parameter", &d.parameter);
+    if let Some(k) = d.dimension {
+        m.insert("dimension".into(), json!(k));
+    }
+    if !values.is_empty() {
+        let arr: Vec<Value> = values
+            .into_iter()
+            .map(|(_, _, v, dir)| json!({"value": v, "direction": dir}))
+            .collect();
+        m.insert("values".into(), Value::Array(arr));
+    }
+    Value::Object(m)
+}
+
 /// The canonical, JSON-valued normalized object model (module docs). This is
 /// the hash input AND the round-trip comparator: parse both sides,
 /// compare `normalized_model` outputs.
@@ -2545,6 +2836,19 @@ pub fn normalized_model(t: &Template) -> Value {
                     })
                     .collect();
                 m.insert("relevance".into(), Value::Array(arr));
+            }
+            // Colours and direction only when declared (templates without
+            // them keep their hash); a declared empty map is kept: it is
+            // the explicit removal, not the absent "no opinion".
+            if let Some(col) = &c.colors {
+                let mut cm = Map::new();
+                opt(&mut cm, "text", &col.text);
+                opt(&mut cm, "fill", &col.fill);
+                opt(&mut cm, "outline", &col.outline);
+                m.insert("colors".into(), Value::Object(cm));
+            }
+            if let Some(d) = &c.direction {
+                m.insert("direction".into(), direction_json(d));
             }
             let mut params: Vec<&Parameter> = c.parameters.iter().collect();
             params.sort_by_key(|p| fold(&p.name));

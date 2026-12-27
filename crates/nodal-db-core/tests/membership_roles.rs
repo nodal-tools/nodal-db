@@ -852,12 +852,14 @@ fn a_schema_9_file_is_refused_and_the_retired_names_stay_reserved() {
     let err = nodal_db_core::read_surface::refresh_read_surface(&db, false).unwrap_err();
     assert!(matches!(err, DbError::SchemaMismatch { .. }), "{err}");
     assert_eq!(left(&db), 5, "a refused file keeps its objects");
-    // schema 10 with an older marker: the refresh of the next write drops them
+    // the current schema with an older marker: the refresh of the next
+    // write drops them
     let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "UPDATE database_property SET value = '10' \
+    conn.execute_batch(&format!(
+        "UPDATE database_property SET value = '{}' \
           WHERE key = 'schema_version' AND valid_to_commit IS NULL;",
-    )
+        nodal_db_core::compaction::SCHEMA_VERSION
+    ))
     .unwrap();
     conn.close().unwrap();
     set_class_role(&db, "region", G, false, U).unwrap();

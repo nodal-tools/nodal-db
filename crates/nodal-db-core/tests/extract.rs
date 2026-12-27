@@ -337,7 +337,7 @@ fn opts(user: &str) -> ExtractOpts<'_> {
 const ALL_TABLES_SQL: &str = "SELECT table_name FROM information_schema.tables \
      WHERE table_type = 'BASE TABLE' AND table_catalog = current_database() ORDER BY 1";
 
-/// The 36 as-of table macros (the same census the erasure sweep uses).
+/// The 38 as-of table macros (the same census the erasure sweep uses).
 fn asof_macros(db: &Path) -> Vec<String> {
     strings(
         db,
@@ -816,7 +816,7 @@ fn t3_asof_before_e_fails_loudly_and_is_exact_at_e() {
     let r = extract(&fx.db, &dest, &opts("tester")).expect("extract");
     let e = r.extract_commit;
     let macros = asof_macros(&dest);
-    assert_eq!(macros.len(), 36);
+    assert_eq!(macros.len(), 38);
 
     let conn = Connection::open(&dest).unwrap();
     for m in &macros {

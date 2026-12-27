@@ -334,6 +334,26 @@ pub enum Action {
         positions: Vec<u32>,
         within: Vec<(String, Vec<u32>)>,
     },
+    /// Create the display mode `default`, where the template's class
+    /// colours live (emitted when a declared colour needs it).
+    CreateDisplayMode {
+        name: String,
+    },
+    /// Set the colours of a declared class with a `colors:` key in the
+    /// display mode `default` to exactly these (`None` clears); the row's
+    /// display status and order are the user's and are kept.
+    SetClassColors {
+        class: String,
+        text: Option<String>,
+        fill: Option<String>,
+        outline: Option<String>,
+    },
+    /// Set the direction rule of a declared class with a `direction:` key
+    /// to exactly `direction` (`None` drops it).
+    SetClassDirection {
+        class: String,
+        direction: Option<crate::types::ClassDirection>,
+    },
     /// Replace the template-owned keys of the Decision-7 `presentation`
     /// document; `doc` is the full merged document to store.
     SetPresentation {
@@ -476,6 +496,53 @@ impl fmt::Display for Action {
                     )
                 }
             }
+            Action::CreateDisplayMode { name } => write!(f, "create display mode {name}"),
+            Action::SetClassColors {
+                class,
+                text,
+                fill,
+                outline,
+            } => {
+                let set: Vec<String> = [("text", text), ("fill", fill), ("outline", outline)]
+                    .into_iter()
+                    .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
+                    .collect();
+                let shown = if set.is_empty() {
+                    "none".to_string()
+                } else {
+                    set.join(", ")
+                };
+                write!(f, "set colours of {class} (mode default): {shown}")
+            }
+            Action::SetClassDirection { class, direction } => match direction {
+                None => write!(f, "set direction of {class}: drop"),
+                Some(d) => {
+                    write!(f, "set direction of {class}: default {}", d.default.tag())?;
+                    if let Some(p) = &d.parameter {
+                        let mut values: Vec<(&str, String, &str)> = d
+                            .values
+                            .iter()
+                            .filter_map(|(v, dir)| {
+                                crate::class_direction::value_key(v)
+                                    .ok()
+                                    .map(|(k, t)| (k, t, dir.tag()))
+                            })
+                            .collect();
+                        values.sort();
+                        let shown: Vec<String> = values
+                            .iter()
+                            .map(|(k, t, dir)| {
+                                format!("{} {dir}", crate::class_direction::value_label(k, t))
+                            })
+                            .collect();
+                        match d.parameter_dimension {
+                            None => write!(f, "; {p}: {}", shown.join(", "))?,
+                            Some(k) => write!(f, "; {p} at dimension {k}: {}", shown.join(", "))?,
+                        }
+                    }
+                    Ok(())
+                }
+            },
             Action::SetPresentation { .. } => {
                 write!(f, "store parameter groups (presentation document)")
             }
@@ -720,9 +787,30 @@ pub fn plan_with(db: &Path, t: &Template, opts: &ApplyOptions) -> Result<Reconci
                         // D14: drop/merge steps carry their blast radius in
                         // the plan (delete preview against the pre-chain DB —
                         // best-effort, like the rest of the dry run).
-                        match blast_radius_note(conn, s) {
+                        let line = match blast_radius_note(conn, s) {
                             Ok(Some(note)) => format!("{} — {note}", s.describe()),
                             _ => s.describe(),
+                        };
+                        // A member rename remaps the direction rules mapping
+                        // the member (as of the span's start).
+                        match s {
+                            MigrationStep::RenameListMember {
+                                list,
+                                from,
+                                rewrite_values: true,
+                                ..
+                            } => {
+                                let classes = rules_mapping(&vocab, list, from);
+                                if classes.is_empty() {
+                                    line
+                                } else {
+                                    format!(
+                                        "{line} — remaps the direction rule of {}",
+                                        classes.join(", ")
+                                    )
+                                }
+                            }
+                            _ => line,
                         }
                     })
                     .collect(),
@@ -1350,6 +1438,63 @@ fn pending_spans(vocab: &DbVocab, t: &Template) -> Vec<Migration> {
 /// cascade would take: dependent dimension classes (B2, recursive), class-set
 /// memberships and entities of the removed classes — so the
 /// plan's diff sees the post-drop vocabulary.
+/// Forget every simulated direction rule naming parameter `pid` (a step
+/// that drops or moves the parameter closes the rules): the rule of its
+/// own class and rules of classes reading it at a dimension.
+fn drop_rules_naming(vocab: &mut DbVocab, pid: i64) {
+    for c in vocab.classes.values_mut() {
+        if c.direction
+            .as_ref()
+            .is_some_and(|d| d.parameter_id == Some(pid))
+        {
+            c.direction = None;
+        }
+    }
+}
+
+/// The classes whose direction rule maps the string `from` through a
+/// parameter bound to `list` (the class's own or an element class's), by
+/// name: what a `rename_list_member` remaps.
+fn rules_mapping(vocab: &DbVocab, list: &str, from: &str) -> Vec<String> {
+    let bound: HashSet<i64> = vocab
+        .classes
+        .values()
+        .flat_map(|c| c.params.values())
+        .filter(|p| p.value_list.as_deref().map(fold) == Some(fold(list)))
+        .map(|p| p.id)
+        .collect();
+    vocab
+        .classes
+        .values()
+        .filter(|c| {
+            c.direction.as_ref().is_some_and(|d| {
+                d.parameter_id.is_some_and(|p| bound.contains(&p))
+                    && d.values
+                        .contains_key(&("string".to_string(), from.to_string()))
+            })
+        })
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+/// The simulation of [`remap_direction_rules`]: the `from` mapping becomes a
+/// `to` mapping (an existing `to` mapping wins).
+fn simulate_remap(vocab: &mut DbVocab, list: &str, from: &str, to: &str) {
+    for name in rules_mapping(vocab, list, from) {
+        if let Some(d) = vocab
+            .classes
+            .get_mut(&fold(&name))
+            .and_then(|c| c.direction.as_mut())
+        {
+            if let Some(dir) = d.values.remove(&("string".to_string(), from.to_string())) {
+                d.values
+                    .entry(("string".to_string(), to.to_string()))
+                    .or_insert(dir);
+            }
+        }
+    }
+}
+
 fn simulate_drop_class(vocab: &mut DbVocab, class: &str) {
     let mut doomed: HashSet<String> = HashSet::new();
     doomed.insert(fold(class));
@@ -1665,30 +1810,41 @@ fn simulate_span(
                         }
                     }
                 }
+                let mut closed = None;
                 if let Some(c) = vocab.classes.get_mut(&fold(class)) {
                     if *on_collision == OnCollision::DropSource
                         && c.params.contains_key(&fold(to))
                         && fold(from) != fold(to)
                     {
                         // v28 shape: target already live ⇒ the source is the
-                        // stale row and closes (with its values) instead.
-                        c.params.remove(&fold(from));
+                        // stale row and closes (with its values) instead;
+                        // its cascade closes a rule naming it.
+                        closed = c.params.remove(&fold(from)).map(|p| p.id);
                     } else if let Some(mut p) = c.params.remove(&fold(from)) {
                         p.name = to.clone();
                         c.params.insert(fold(to), p);
                     }
                 }
+                if let Some(pid) = closed {
+                    drop_rules_naming(vocab, pid);
+                }
             }
             MigrationStep::MergeParameter {
                 class, from, to, ..
             } => {
+                let mut closed = None;
                 if let Some(c) = vocab.classes.get_mut(&fold(class)) {
                     if c.params.contains_key(&fold(to)) {
-                        c.params.remove(&fold(from)); // merge: source closes
+                        // merge: source closes (its cascade closes a rule
+                        // naming it)
+                        closed = c.params.remove(&fold(from)).map(|p| p.id);
                     } else if let Some(mut p) = c.params.remove(&fold(from)) {
                         p.name = to.clone(); // target absent: create-by-rename
                         c.params.insert(fold(to), p);
                     }
+                }
+                if let Some(pid) = closed {
+                    drop_rules_naming(vocab, pid);
                 }
             }
             MigrationStep::RenameValueList { from, to, .. } => {
@@ -1705,7 +1861,13 @@ fn simulate_span(
                     }
                 }
             }
-            MigrationStep::RenameListMember { list, from, to, .. } => {
+            MigrationStep::RenameListMember {
+                list,
+                from,
+                to,
+                rewrite_values,
+                ..
+            } => {
                 if let Some(l) = vocab.value_lists.get_mut(&fold(list)) {
                     for mem in &mut l.members {
                         if mem.value_kind == "string" {
@@ -1716,6 +1878,9 @@ fn simulate_span(
                             }
                         }
                     }
+                }
+                if *rewrite_values {
+                    simulate_remap(vocab, list, from, to);
                 }
             }
             MigrationStep::MoveParameter {
@@ -1741,6 +1906,9 @@ fn simulate_span(
                     .classes
                     .get_mut(&fold(from_class))
                     .and_then(|c| c.params.remove(&fold(name)));
+                if let Some(p) = &taken {
+                    drop_rules_naming(vocab, p.id); // the step closes them
+                }
                 if let (Some(p), Some(tc)) = (taken, vocab.classes.get_mut(&fold(to_class))) {
                     tc.params.insert(fold(name), p);
                 }
@@ -1764,11 +1932,13 @@ fn simulate_span(
                 }
             }
             MigrationStep::DropParameter { class, parameter } => {
-                if let Some(c) = vocab.classes.get_mut(&fold(class)) {
-                    if c.params.remove(&fold(parameter)).is_some() {
-                        let id = c.id;
-                        vocab.removed_parameters.remove(&(id, fold(parameter)));
-                    }
+                let removed = vocab
+                    .classes
+                    .get_mut(&fold(class))
+                    .and_then(|c| Some((c.id, c.params.remove(&fold(parameter))?.id)));
+                if let Some((id, pid)) = removed {
+                    drop_rules_naming(vocab, pid); // the cascade closes them (R6.7)
+                    vocab.removed_parameters.remove(&(id, fold(parameter)));
                 }
             }
             MigrationStep::DropClass { class } => simulate_drop_class(vocab, class),
@@ -2359,6 +2529,12 @@ fn diff(vocab: &DbVocab, chk: &Checked<'_>, recreate: bool) -> Result<ReconcileP
     // the result is a plan blocker (§5.4). ---
     relevance_actions(vocab, t, &mut p);
 
+    // --- colours and direction (Q1 of the editor requests): a declared
+    // class with a `colors:` / `direction:` key gets exactly the declared
+    // value; without the key the template has no opinion and the class's
+    // values stay; undeclared classes are untouched. ---
+    display_direction_actions(vocab, t, &mut p);
+
     // --- presentation document (groups, D8) ---
     let desired_presentation = desired_presentation(t);
     let current_sub = vocab.presentation.as_ref().map(presentation_subtree);
@@ -2704,13 +2880,99 @@ fn relevance_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
     p.actions.extend(actions);
 }
 
+/// The colour and direction actions of the plan (see `diff`): a
+/// `SetClassColors` / `SetClassDirection` per declared class whose key
+/// differs from the database, and the display mode `default` when a
+/// declared colour needs it and it is missing.
+fn display_direction_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
+    let mut need_mode = false;
+    let mut actions = Vec::new();
+    for c in &t.classes {
+        let db = vocab.classes.get(&fold(&c.name));
+        if let Some(col) = &c.colors {
+            let want = [col.text.clone(), col.fill.clone(), col.outline.clone()];
+            let have = db.map(|d| d.colors.clone()).unwrap_or_default();
+            if want != have {
+                need_mode |= want.iter().any(Option::is_some);
+                actions.push(Action::SetClassColors {
+                    class: c.name.clone(),
+                    text: col.text.clone(),
+                    fill: col.fill.clone(),
+                    outline: col.outline.clone(),
+                });
+            }
+        }
+        if let Some(d) = &c.direction {
+            let cd = d.to_class_direction();
+            let want = (!crate::class_direction::is_none_only(&cd)).then_some(cd);
+            if !same_direction(vocab, c, db, want.as_ref()) {
+                actions.push(Action::SetClassDirection {
+                    class: c.name.clone(),
+                    direction: want,
+                });
+            }
+        }
+    }
+    if need_mode && !vocab.has_default_mode {
+        p.actions.push(Action::CreateDisplayMode {
+            name: "default".into(),
+        });
+    }
+    p.actions.extend(actions);
+}
+
+/// Whether the database class `db` has exactly the rule `want` (`None` =
+/// no rule) of the template class `tc`; the parameter compares by id (in
+/// the class at `want`'s dimension when it names one), so a parameter
+/// still to be created never matches.
+fn same_direction(
+    vocab: &DbVocab,
+    tc: &super::ir::Class,
+    db: Option<&super::dbvocab::DbClass>,
+    want: Option<&crate::types::ClassDirection>,
+) -> bool {
+    let have = db.and_then(|d| d.direction.as_ref());
+    let (Some(have), Some(want)) = (have, want) else {
+        return have.is_none() && want.is_none();
+    };
+    if have.parameter_dimension != want.parameter_dimension {
+        return false;
+    }
+    let owner = match want.parameter_dimension {
+        None => db,
+        Some(k) => match tc.dimensions.get((k as usize).wrapping_sub(1)) {
+            Some(super::ir::DimRef::Class(name)) => vocab.classes.get(&fold(name)),
+            _ => None,
+        },
+    };
+    let pid = match &want.parameter {
+        None => None,
+        Some(name) => match owner.and_then(|d| d.params.get(&fold(name))) {
+            Some(p) => Some(p.id),
+            None => return false,
+        },
+    };
+    let values: std::collections::BTreeMap<(String, String), crate::types::Direction> = want
+        .values
+        .iter()
+        .filter_map(|(v, dir)| {
+            crate::class_direction::value_key(v)
+                .ok()
+                .map(|(k, t)| ((k.to_string(), t), *dir))
+        })
+        .collect();
+    have.default == want.default && have.parameter_id == pid && have.values == values
+}
+
 fn action_rank(a: &Action) -> u8 {
     match a {
         Action::CreateUnit { .. } | Action::UpdateUnit { .. } => 0,
         Action::CreateValueList { .. }
         | Action::UpdateValueList { .. }
         | Action::SyncListMembers { .. } => 1,
-        Action::CreateClass { .. } | Action::UpdateClass { .. } => 2,
+        Action::CreateClass { .. }
+        | Action::UpdateClass { .. }
+        | Action::CreateDisplayMode { .. } => 2,
         Action::CreateClassSet { .. }
         | Action::UpdateClassSet { .. }
         | Action::AddClassSetMember { .. } => 3,
@@ -2721,7 +2983,10 @@ fn action_rank(a: &Action) -> u8 {
         | Action::NarrowParameterType { .. } => 5,
         Action::SetDefault { .. } | Action::ClearDefault { .. } => 6,
         Action::CreateSeedEntity { .. } => 7,
-        Action::SetRelevanceRule { .. } => 8,
+        // After the parameters a rule names exist (R6.6).
+        Action::SetRelevanceRule { .. }
+        | Action::SetClassColors { .. }
+        | Action::SetClassDirection { .. } => 8,
         Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
         Action::StampIdentity { .. } => 10,
     }
@@ -4096,6 +4361,50 @@ fn execute_action(
                 &mut ctx.rule_drops,
             )?;
         }
+        Action::CreateDisplayMode { name } => {
+            crate::class_display::apply_create_display_mode(
+                conn,
+                c,
+                name,
+                None,
+                &mut crate::text::NameFolds::default(),
+            )?;
+        }
+        Action::SetClassColors {
+            class,
+            text,
+            fill,
+            outline,
+        } => {
+            let patch = |v: &Option<String>| match v {
+                Some(s) => crate::types::Patch::Set(s.clone()),
+                None => crate::types::Patch::Clear,
+            };
+            let (font, background, outline) = (patch(text), patch(fill), patch(outline));
+            crate::class_display::apply_set_class_display(
+                conn,
+                c,
+                "default",
+                class,
+                &crate::class_display::DisplayPatch {
+                    display_status: None,
+                    display_order: &crate::types::Patch::Keep,
+                    font_color: &font,
+                    background_color: &background,
+                    outline_color: &outline,
+                },
+                &mut crate::text::NameFolds::default(),
+            )?;
+        }
+        Action::SetClassDirection { class, direction } => {
+            crate::class_direction::apply_set_class_direction(
+                conn,
+                c,
+                class,
+                direction.as_ref(),
+                &mut crate::text::NameFolds::default(),
+            )?;
+        }
         Action::SetAuditRules { doc } => match doc {
             Some(d) => property::set_core(conn, c, "audit_rules", d)?,
             None => property::clear_core(conn, c, "audit_rules")?,
@@ -4288,6 +4597,37 @@ fn rewrite_list_bound_values(
         ));
     }
     Ok(rewritten)
+}
+
+/// The direction-rule side of `rename_list_member` (with its value
+/// rewrite): every rule mapping `from` through a parameter bound to the
+/// list maps `to` instead (versioned, by the rule writer), one note per
+/// class.
+fn remap_direction_rules(
+    conn: &Connection,
+    c: i64,
+    lid: i64,
+    list: &str,
+    from: &str,
+    to: &str,
+    fx: &mut StepEffects,
+) -> Result<(), DbError> {
+    for r in crate::class_direction::rename_mapped_string(conn, c, lid, from, to)? {
+        fx.notes.push(if r.collided {
+            format!(
+                "rename_list_member {list}: {from:?} -> {to:?}: closed the {from:?} mapping \
+                 of the direction rule of {} (it already maps {to:?})",
+                r.class
+            )
+        } else {
+            format!(
+                "rename_list_member {list}: {from:?} -> {to:?}: remapped the direction rule \
+                 of {}",
+                r.class
+            )
+        });
+    }
+    Ok(())
 }
 
 /// Current NON-SCALAR value rows (long + array tiers) of one definition —
@@ -4661,6 +5001,7 @@ fn execute_step(
                         )));
                     }
                     let rewritten = if *rewrite_values {
+                        remap_direction_rules(conn, c, lid, list, from, to, fx)?;
                         rewrite_list_bound_values(conn, c, lid, from, to, fx)?
                     } else {
                         0
@@ -4689,7 +5030,10 @@ fn execute_step(
                         // strings of every definition bound to this list — per
                         // definition, through the history protocol, which
                         // honors the definition's retain_content (VMP Part 5
-                        // stub contract; review item 5).
+                        // stub contract; review item 5). A direction rule
+                        // mapping the member follows it, so it keeps matching
+                        // the rewritten values.
+                        remap_direction_rules(conn, c, lid, list, from, to, fx)?;
                         rewrite_list_bound_values(conn, c, lid, from, to, fx)?;
                     }
                 }
@@ -4733,6 +5077,31 @@ fn execute_step(
             let mut row = read_pd_row(conn, pd_id)?;
             row.entity_class_id = to_cid;
             revise_pd_row(conn, c, &row)?;
+            // A direction rule naming the parameter (of the old class, or
+            // of a class reading it at a dimension) would name a parameter
+            // its class no longer reaches: it closes with the move.
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT k.name FROM direction_rule r \
+                 JOIN entity_class k ON k.id = r.entity_class_id AND k.valid_to_commit IS NULL \
+                 WHERE r.parameter_definition_id = ? AND r.valid_to_commit IS NULL \
+                 ORDER BY 1",
+            )?;
+            let naming: Vec<String> = stmt
+                .query_map(params![pd_id], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            for class in naming {
+                crate::class_direction::apply_set_class_direction(
+                    conn,
+                    c,
+                    &class,
+                    None,
+                    &mut crate::text::NameFolds::default(),
+                )?;
+                fx.notes.push(format!(
+                    "move_parameter {from_class}.{name}: closed the direction rule of \
+                     {class}, which named it"
+                ));
+            }
         }
         MigrationStep::MergeParameter {
             class,

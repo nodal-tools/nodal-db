@@ -60,12 +60,18 @@ use crate::types::{
 ///   - **indirect** ([`LegKey::via`]): `parameter_type_dimension` keys on
 ///     `parameter_type_id`, rendered `parameter_type_id IN (SELECT id FROM
 ///     parameter_type WHERE parameter_definition_id = ?)`;
+///   - **peers** ([`LegKey::peers`]): a set of rows that goes as a whole,
+///     `entity_class_id IN (SELECT entity_class_id FROM direction_rule WHERE
+///     parameter_definition_id = ? AND valid_to_commit IS NULL)`;
 ///   - **filtered** ([`LegKey::filtered`]): a polymorphic table where only some
 ///     rows count, `object_id = ? AND object_type = 'parameter_definition'`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LegKey {
     column: &'static str,
     via: Option<(&'static str, &'static str)>,
+    /// Peers ([`LegKey::peers`]): `(table, key)`, every row whose `column`
+    /// equals that of a current row of `table` matching on `key`.
+    peers: Option<(&'static str, &'static str)>,
     filter: Option<&'static str>,
 }
 
@@ -102,6 +108,7 @@ impl LegKey {
         LegKey {
             column,
             via: None,
+            peers: None,
             filter: None,
         }
     }
@@ -109,6 +116,7 @@ impl LegKey {
         LegKey {
             column,
             via: Some((table, key)),
+            peers: None,
             filter: None,
         }
     }
@@ -116,21 +124,41 @@ impl LegKey {
         LegKey {
             column,
             via: None,
+            peers: None,
             filter: Some(filter),
+        }
+    }
+    /// The rows of `table` that share `column` with a current row whose
+    /// `key` matches: `direction_rule`'s parameter leg selects the WHOLE
+    /// rule of every class whose current rule names the parameter, rows
+    /// without the parameter id included.
+    const fn peers(column: &'static str, table: &'static str, key: &'static str) -> Self {
+        LegKey {
+            column,
+            via: None,
+            peers: Some((table, key)),
+            filter: None,
         }
     }
 
     /// The match predicate against `ids`.
     pub(crate) fn render(&self, ids: IdSet<'_>) -> String {
         let ids = ids.render();
-        let mut out = match self.via {
-            None => format!("{} {ids}", self.column),
-            Some((table, key)) => {
+        let mut out = match (self.via, self.peers) {
+            (Some((table, key)), _) => {
                 format!(
                     "{} IN (SELECT id FROM {table} WHERE {key} {ids})",
                     self.column
                 )
             }
+            (None, Some((table, key))) => {
+                format!(
+                    "{c} IN (SELECT {c} FROM {table} WHERE {key} {ids} \
+                     AND valid_to_commit IS NULL)",
+                    c = self.column
+                )
+            }
+            (None, None) => format!("{} {ids}", self.column),
         };
         if let Some(f) = self.filter {
             out.push_str(" AND ");
@@ -205,6 +233,12 @@ pub(crate) struct DepLeg {
     erase: bool,
     /// The purge's survivor grain for this leg ([`Grain`]).
     pub(crate) grain: Grain,
+    /// Does a live row of this leg block a `cascade:false` delete
+    /// ([`DepLeg::blocks`])? A property of the leg, not of its table: one
+    /// table can be a blocking leg of one kind and a non-blocking one of
+    /// another (`direction_rule`). Read for dependent legs only; identity
+    /// and erase-only legs say `false` (they never block).
+    blocks: bool,
 }
 
 impl DepLeg {
@@ -218,12 +252,17 @@ impl DepLeg {
         }
     }
 
-    /// Does a live row of this leg block a `cascade:false` delete? Every
-    /// leg but the metadata links: links close with their object, counted,
-    /// and never block; erasure still removes
-    /// them through the same legs.
+    /// Does a live row of this leg block a `cascade:false` delete? A
+    /// non-blocking leg's rows close with their object, counted in the
+    /// outcome's `closed_out.per_table` and the preview's
+    /// `cascade.per_table`, never in `blockers`: the metadata links, and
+    /// the presentation an object carries (an entity's location and layout,
+    /// a class's display-mode rows and direction rule;
+    /// specs/editor_core_requests R7). Every other leg blocks. The one
+    /// rule for the object delete, its preview and `delete_dependents`;
+    /// erasure still removes non-blocking rows through the same legs.
     pub(crate) fn blocks(&self) -> bool {
-        !matches!(self.table, "object_metadata_link" | "value_metadata_link")
+        self.blocks
     }
 
     /// The per-id match predicate (one `?`).
@@ -245,7 +284,8 @@ impl DepLeg {
 ///     entity's `entity_element` tuple, a parameter's `parameter_type`). Empty
 ///     for an alternative.
 ///   - `dependent` legs are external references: cascade closes them, and a
-///     `cascade:false` delete blocks on any that are live.
+///     `cascade:false` delete blocks on any live row of a blocking leg
+///     ([`DepLeg::blocks`]) and closes the non-blocking ones.
 ///   - `erase_extra` legs exist ONLY
 ///     for the erase execution arm — for an alternative, exactly the
 ///     `value_array_hist` twin, whose rows are already closed (hist rows have
@@ -280,6 +320,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',pd=' || parameter_definition_id",
                     erase: true,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_long",
@@ -289,6 +330,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',pd=' || parameter_definition_id",
                     erase: true,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_array",
@@ -298,6 +340,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',pd=' || parameter_definition_id",
                     erase: true,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "entity_alternative",
@@ -307,6 +350,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id",
                     erase: true,
                     grain: Grain::Activation,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "scenario_alternative",
@@ -316,6 +360,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'scenario=' || scenario_id || ',rank=' || rank",
                     erase: true,
                     grain: Grain::Ranking,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_metadata_link",
@@ -325,6 +370,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',pd=' || parameter_definition_id",
                     erase: true,
                     grain: Grain::ValueMeta,
+                    blocks: false,
                 },
                 // Metadata links of the alternative (never a blocker, OD2).
                 DepLeg {
@@ -335,6 +381,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "target_kind || '=' || target_id",
                     erase: true,
                     grain: Grain::Attached,
+                    blocks: false,
                 },
             ],
             // The one leg erase adds beyond the delete dependents (critique
@@ -349,6 +396,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                 sample_expr: "'entity=' || entity_id || ',pd=' || parameter_definition_id",
                 erase: true,
                 grain: Grain::Value,
+                blocks: false,
             }],
         }),
         // §4d — parameter, target `parameter_definition` row by id.
@@ -366,6 +414,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'type=' || id",
                     erase: false,
                     grain: Grain::Plain,
+                    blocks: false,
                 },
                 // Named index dimensions — keyed INDIRECTLY via the definition's
                 // parameter_type rows (§4d amended: this is an identity leg with
@@ -382,6 +431,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'dim=' || dimension_name",
                     erase: false,
                     grain: Grain::Plain,
+                    blocks: false,
                 },
                 // The definition's OWN default/prefill content (mirrors). §4d
                 // amended: these are IDENTITY, not dependents — a param whose
@@ -396,6 +446,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'slot=' || slot",
                     erase: false,
                     grain: Grain::Plain,
+                    blocks: false,
                 },
                 DepLeg {
                     table: "definition_value_long",
@@ -405,6 +456,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'slot=' || slot",
                     erase: false,
                     grain: Grain::Plain,
+                    blocks: false,
                 },
                 DepLeg {
                     table: "definition_value_array",
@@ -414,6 +466,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'slot=' || slot",
                     erase: false,
                     grain: Grain::Plain,
+                    blocks: false,
                 },
             ],
             dependents: vec![
@@ -425,6 +478,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_long",
@@ -434,6 +488,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_array",
@@ -443,6 +498,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "entity_parameter_unit",
@@ -452,6 +508,29 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',unit=' || unit_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
+                },
+                // The direction rule that maps this parameter's values: the
+                // WHOLE rule (every current row, its default row too) of every
+                // class whose current rule names the parameter closes with
+                // it, whether or not each row carries the parameter id. A
+                // real reference: it blocks a cascade: false delete (owner,
+                // Q2 of specs/editor_core_requests, 2026-12-27; flip `blocks`
+                // here to change it).
+                DepLeg {
+                    table: "direction_rule",
+                    column: "parameter_definition_id",
+                    key: LegKey::peers(
+                        "entity_class_id",
+                        "direction_rule",
+                        "parameter_definition_id",
+                    ),
+                    array: false,
+                    sample_expr:
+                        "'class=' || entity_class_id || ',' || value_kind || '=' || value_text",
+                    erase: false,
+                    grain: Grain::Attached,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_metadata_link",
@@ -461,6 +540,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'entity=' || entity_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::ValueMeta,
+                    blocks: false,
                 },
                 // Metadata links of the parameter definition (never a blocker, OD2).
                 DepLeg {
@@ -471,6 +551,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "target_kind || '=' || target_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
                 },
                 // Polymorphic annotation table — FILTERED to the
                 // parameter_definition rows (object_type discriminator).
@@ -482,6 +563,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'term=' || term_iri",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
             ],
             erase_extra: Vec::new(),
@@ -502,6 +584,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                 sample_expr: "'pos=' || position || ',elem=' || element_entity_id",
                 erase: false,
                 grain: Grain::Plain,
+                blocks: false,
             }],
             dependents: vec![
                 DepLeg {
@@ -512,6 +595,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'pd=' || parameter_definition_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_long",
@@ -521,6 +605,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'pd=' || parameter_definition_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "value_array",
@@ -530,7 +615,10 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'pd=' || parameter_definition_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Value,
+                    blocks: true,
                 },
+                // Presentation the entity carries: closes with it, never
+                // blocks (R7).
                 DepLeg {
                     table: "entity_location",
                     column: "entity_id",
@@ -539,6 +627,17 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'loc=' || entity_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
+                },
+                DepLeg {
+                    table: "entity_layout",
+                    column: "entity_id",
+                    key: LegKey::col("entity_id"),
+                    array: false,
+                    sample_expr: "'layout=' || entity_id",
+                    erase: false,
+                    grain: Grain::Attached,
+                    blocks: false,
                 },
                 DepLeg {
                     table: "entity_alternative",
@@ -548,6 +647,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'alt=' || alternative_id",
                     erase: false,
                     grain: Grain::Activation,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "entity_parameter_unit",
@@ -557,6 +657,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'pd=' || parameter_definition_id || ',unit=' || unit_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "object_metadata_link",
@@ -566,6 +667,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "target_kind || '=' || target_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
                 },
                 DepLeg {
                     table: "value_metadata_link",
@@ -575,6 +677,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'pd=' || parameter_definition_id || ',alt=' || alternative_id",
                     erase: false,
                     grain: Grain::ValueMeta,
+                    blocks: false,
                 },
                 // Polymorphic annotation table — FILTERED to entity rows.
                 DepLeg {
@@ -585,6 +688,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'term=' || term_iri",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
                 // EXCLUDED: run.tool_entity_id — immutable append-only leg (§10
                 // ruling 2), like run.result_alternative_id for alternatives.
@@ -606,6 +710,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                 sample_expr: "'pos=' || position",
                 erase: false,
                 grain: Grain::Plain,
+                blocks: false,
             }],
             dependents: vec![
                 // The class as a member of a named class-set.
@@ -617,7 +722,11 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'set=' || class_set_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
+                // Presentation the class carries (its colours per display
+                // mode, its direction rule): closes with it, never blocks
+                // (R7).
                 DepLeg {
                     table: "entity_class_display_mode",
                     column: "entity_class_id",
@@ -626,6 +735,17 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'mode=' || display_mode_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
+                },
+                DepLeg {
+                    table: "direction_rule",
+                    column: "entity_class_id",
+                    key: LegKey::col("entity_class_id"),
+                    array: false,
+                    sample_expr: "value_kind || '=' || value_text || ':' || direction",
+                    erase: false,
+                    grain: Grain::Attached,
+                    blocks: false,
                 },
                 // The relevance rules of the class (specs/membership_roles
                 // §5.3: they go with it) and the sources that name it as a
@@ -638,6 +758,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'positions=' || positions || ',target=' || target_class_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
                 DepLeg {
                     table: "relevance_rule",
@@ -647,6 +768,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'class=' || entity_class_id || ',positions=' || positions",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
                 // Metadata links of the entity class (never a blocker, OD2).
                 DepLeg {
@@ -657,6 +779,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "target_kind || '=' || target_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
                 },
                 // Polymorphic annotation table — FILTERED to entity_class rows.
                 DepLeg {
@@ -667,6 +790,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'term=' || term_iri",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
                 // C7 — class-dimension annotations (object_id = the class id,
                 // object_subkey = position). Deliberately EXCLUDED from
@@ -680,6 +804,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'term=' || term_iri",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: true,
                 },
             ],
             erase_extra: Vec::new(),
@@ -702,6 +827,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "'alternative=' || alternative_id || ',rank=' || rank",
                     erase: false,
                     grain: Grain::Ranking, // scenario erase grain is undesigned
+                    blocks: true,
                 },
                 // Metadata links of the scenario (never a blocker, OD2).
                 DepLeg {
@@ -712,6 +838,7 @@ pub(crate) fn object_legs(kind: ObjectKind) -> Option<ObjectLegSet> {
                     sample_expr: "target_kind || '=' || target_id",
                     erase: false,
                     grain: Grain::Attached,
+                    blocks: false,
                 },
             ],
             erase_extra: Vec::new(),
@@ -1712,7 +1839,8 @@ fn apply_one(
         }
         // No blocking dependents / containers ⇒ delete of the object row,
         // its own identity rows and its non-blocking dependents (metadata
-        // links, OD2), all guarded. RESTRICT never recurses.
+        // links, OD2; an entity's location and layout, a class's display
+        // and direction rows, R7), all guarded. RESTRICT never recurses.
         let object_rows = close_object_and_identity(conn, &legs, commit_id, target.id)?;
         if object_rows == 0 {
             // Same-commit-created target (guard matched nothing) ⇒ NotFound (§2).
@@ -1829,6 +1957,18 @@ pub(crate) fn cascade_scope(
         return Ok(Some(vec![(key.kind, target.id)]));
     }
     cascade_closure(conn, key.kind, target.id).map(Some)
+}
+
+/// The parameter id a `Parameter` object delete targets (`None` for another
+/// kind, or a target that does not resolve). A scope probe: nothing is noted.
+pub(crate) fn deleted_parameter_id(
+    conn: &Connection,
+    key: &ObjectDeleteKey,
+) -> Result<Option<i64>, DbError> {
+    if key.kind != ObjectKind::Parameter {
+        return Ok(None);
+    }
+    Ok(resolve_target(conn, key, &mut NameFolds::default())?.map(|t| t.id))
 }
 
 /// The first object in `created` (objects a structural change of this
@@ -2235,6 +2375,60 @@ mod tests {
         sql.matches('?').count()
     }
 
+    /// The non-blocking dependent legs, exactly: the metadata links and the
+    /// presentation an object carries (editor R7). The direction rule's
+    /// parameter leg blocks (owner, Q2); its class leg does not.
+    #[test]
+    fn only_links_and_presentation_do_not_block() {
+        let mut open: Vec<(ObjectKind, &'static str, &'static str)> = Vec::new();
+        for kind in KINDS {
+            let set = object_legs(kind).unwrap();
+            for l in set.dependents.iter().filter(|l| !l.blocks()) {
+                open.push((kind, l.table, l.key_column()));
+            }
+        }
+        let mut want = vec![
+            (ObjectKind::Entity, "entity_location", "entity_id"),
+            (ObjectKind::Entity, "entity_layout", "entity_id"),
+            (
+                ObjectKind::Class,
+                "entity_class_display_mode",
+                "entity_class_id",
+            ),
+            (ObjectKind::Class, "direction_rule", "entity_class_id"),
+        ];
+        for kind in KINDS {
+            want.push((kind, "object_metadata_link", "object_id"));
+        }
+        for kind in [
+            ObjectKind::Entity,
+            ObjectKind::Parameter,
+            ObjectKind::Alternative,
+        ] {
+            let col = match kind {
+                ObjectKind::Entity => "entity_id",
+                ObjectKind::Parameter => "parameter_definition_id",
+                _ => "alternative_id",
+            };
+            want.push((kind, "value_metadata_link", col));
+        }
+        fn key(
+            x: &(ObjectKind, &'static str, &'static str),
+        ) -> (&'static str, &'static str, &'static str) {
+            (x.0.tag(), x.1, x.2)
+        }
+        open.sort_by_key(key);
+        want.sort_by_key(key);
+        assert_eq!(open, want);
+        let pd = object_legs(ObjectKind::Parameter).unwrap();
+        let rule = pd
+            .dependents
+            .iter()
+            .find(|l| l.table == "direction_rule")
+            .unwrap();
+        assert!(rule.blocks());
+    }
+
     /// Every leg and cascade edge renders in the per-id form with exactly
     /// one bind, in the bound-list set form with exactly one bind and in the
     /// table set form with none, and every form
@@ -2284,7 +2478,7 @@ mod tests {
                 conn.prepare(&edge.select_ids(IdSet::Table("ids"))).unwrap();
             }
         }
-        assert!(legs >= 37, "{legs} legs");
+        assert!(legs >= 42, "{legs} legs");
         // The per-id forms are the predicates the object delete has always
         // run (indirect and filtered legs included).
         let pd = object_legs(ObjectKind::Parameter).unwrap();

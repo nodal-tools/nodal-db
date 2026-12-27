@@ -1099,6 +1099,254 @@ pub enum StructuralChange {
         positions: Vec<u32>,
         within: Vec<RelevanceSource>,
     },
+    /// Patch the geographic location of one entity (0-D or N-D) of
+    /// `class`: the `entity_location` row. Each field is a [`Patch`]:
+    /// `Keep` leaves the stored field, `Clear` empties it, `Set` writes it.
+    /// The resulting row must have `lat` and `lon` both set or both empty,
+    /// and `alt` only with them; numbers must be finite, `lat` in
+    /// [-90, 90] and `lon` in [-180, 180] (decimal degrees, WGS 84), and
+    /// -0.0 is stored as 0.0. `shape` (a geometry document, e.g. GeoJSON)
+    /// is stored byte for byte, never parsed; it may stand alone. A row
+    /// left with all four fields empty is closed. Strict names: the class
+    /// and the entity must exist (an entity created earlier in the call
+    /// counts; after a rename of this call, address it by its new name).
+    /// Outcome [`StructuralKind::Location`] with the entity id: `Created`,
+    /// `Updated`, `Cleared` or `NoOp`.
+    SetEntityLocation {
+        class: String,
+        entity: String,
+        #[serde(default)]
+        lat: Patch<f64>,
+        #[serde(default)]
+        lon: Patch<f64>,
+        #[serde(default)]
+        alt: Patch<f64>,
+        #[serde(default)]
+        shape: Patch<String>,
+    },
+    /// Set (`Some((graph_x, graph_y))`) or clear (`None`) the shared
+    /// graph-layout position of one entity (0-D or N-D) of `class`: the
+    /// `entity_layout` row, in abstract layout units (x right, y down; no
+    /// range limit), not per alternative. Numbers must be finite; -0.0 is
+    /// stored as 0.0. Never touches the entity or its location. Strict
+    /// names, as [`StructuralChange::SetEntityLocation`]. Outcome
+    /// [`StructuralKind::Layout`] with the entity id: `Created`, `Updated`,
+    /// `Cleared` or `NoOp`.
+    SetEntityLayout {
+        class: String,
+        entity: String,
+        /// Required in the serialized form too: a missing key is an error,
+        /// never a silent clear (as the Python op).
+        #[serde(deserialize_with = "required_option")]
+        position: Option<(f64, f64)>,
+    },
+    /// Idempotent create of a display mode (a named set of per-class
+    /// presentation, read by `entity_class_display(mode_name)`; the
+    /// editor's colours live in the mode `default`). As
+    /// [`StructuralChange::CreateAlternative`]: an existing (folded) name
+    /// is a `NoOp` with its id; `description` applies on create only.
+    /// Outcome [`StructuralKind::DisplayMode`] with the mode id.
+    CreateDisplayMode {
+        name: String,
+        description: Option<String>,
+    },
+    /// Patch the presentation of `class` in display mode `mode`: the
+    /// `entity_class_display_mode` row. `display_status` `None` keeps the
+    /// stored status (`Visible` when there is no row); the other fields are
+    /// [`Patch`]es. Colours are `RRGGBB` or `#RRGGBB` in any case, stored
+    /// as `#rrggbb` (the same colour in another spelling is a `NoOp`);
+    /// `font_color` is the text colour, `background_color` the fill,
+    /// `outline_color` the outline. `display_order` must fit an INTEGER. A
+    /// row left visible, with no order and no colour, is closed. Strict
+    /// names: the mode and the class must exist (created earlier in the
+    /// call counts; after a rename of this call, address the class by its
+    /// new name); the mode is never created here. Outcome
+    /// [`StructuralKind::ClassDisplay`] with the class id: `Created`,
+    /// `Updated`, `Cleared` or `NoOp`.
+    SetClassDisplay {
+        mode: String,
+        class: String,
+        #[serde(default)]
+        display_status: Option<DisplayStatus>,
+        #[serde(default)]
+        display_order: Patch<i64>,
+        #[serde(default)]
+        font_color: Patch<String>,
+        #[serde(default)]
+        background_color: Patch<String>,
+        #[serde(default)]
+        outline_color: Patch<String>,
+    },
+    /// Declarative: the arc direction rule of `class` is exactly
+    /// `direction` (`None` = no rule; a class without a rule is
+    /// [`Direction::None`]). The rule is the `direction_rule` rows of the
+    /// class: one `default` row and one row per mapped value, every row
+    /// carrying the parameter (NULL for a fixed direction). An entity's
+    /// direction is the one mapped to its value of the parameter; with no
+    /// value, a cleared value or an unmapped value it is the rule's default
+    /// (the parameter's own default value is not used). The core computes
+    /// no direction itself.
+    ///
+    /// Refused: a rule that stores rows on a class with fewer than two
+    /// dimensions (a drop, or a rule of only `none`, on such a class is a
+    /// `NoOp`); an unknown parameter (of `class`, or with
+    /// `parameter_dimension` of the class at that dimension); `values`
+    /// without `parameter`; a `parameter`
+    /// without `values`; a value whose kind the parameter does not declare
+    /// as a scalar (rank-0) type; a value outside the parameter's value
+    /// list; the same value twice; a float, date-time or duration value.
+    /// String values are data: compared and stored byte for byte (no
+    /// fold, no NFC). A rule of only `none` (default `none`, no parameter)
+    /// is no rule. Rows that do not change stay; a changed row is closed
+    /// and succeeded (version + 1). Strict names (created or renamed
+    /// earlier in the call counts). Outcome [`StructuralKind::ClassDirection`]
+    /// with the class id: `Created`, `Updated`, `Cleared` or `NoOp`.
+    SetClassDirection {
+        class: String,
+        /// Required in the serialized form too: a missing key is an error,
+        /// never a silent drop (`null` drops).
+        #[serde(deserialize_with = "required_option")]
+        direction: Option<ClassDirection>,
+    },
+}
+
+/// The direction of an arc (an N-D entity) as a client draws it
+/// (`direction_rule.direction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    /// An arc with no direction mark (a class without a rule).
+    #[default]
+    None,
+    /// From the lower to the higher element position.
+    Forward,
+    /// From the higher to the lower element position.
+    Reverse,
+    /// Two-way.
+    Both,
+}
+
+impl Direction {
+    /// The stored tag (`'none'`, `'forward'`, `'reverse'`, `'both'`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Direction::None => "none",
+            Direction::Forward => "forward",
+            Direction::Reverse => "reverse",
+            Direction::Both => "both",
+        }
+    }
+
+    /// Parse a stored or user-given tag (case-insensitive).
+    pub fn parse(s: &str) -> Option<Direction> {
+        match fold(s.trim()).as_str() {
+            "none" => Some(Direction::None),
+            "forward" => Some(Direction::Forward),
+            "reverse" => Some(Direction::Reverse),
+            "both" => Some(Direction::Both),
+            _ => None,
+        }
+    }
+}
+
+/// The direction rule of a class ([`StructuralChange::SetClassDirection`]):
+/// the `default` direction, and the directions mapped to values of
+/// `parameter` (a parameter of the class, or of the class at dimension
+/// `parameter_dimension`). `values` are [`ScalarValue::Str`],
+/// [`ScalarValue::Bool`] or [`ScalarValue::Int`]; their order does not
+/// matter. No parameter and no values: a fixed direction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClassDirection {
+    pub default: Direction,
+    #[serde(default)]
+    pub parameter: Option<String>,
+    /// `None`: `parameter` is the class's own. `Some(k)` (1-based): it is
+    /// a parameter of the class at dimension `k` (a class, not a class
+    /// set), read from the entity's element there — e.g.
+    /// `connection__node__node` reading `connection.transfer_method` at
+    /// dimension 1.
+    #[serde(default)]
+    pub parameter_dimension: Option<u32>,
+    #[serde(default)]
+    pub values: Vec<(ScalarValue, Direction)>,
+}
+
+/// The visibility of a class in a display mode
+/// (`entity_class_display_mode.display_status`): shown, hidden, or shown
+/// greyed out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayStatus {
+    /// Shown (the default of a class without a row).
+    #[default]
+    Visible,
+    /// Not shown.
+    Hidden,
+    /// Shown greyed out.
+    GreyedOut,
+}
+
+impl DisplayStatus {
+    /// The stored tag (`'visible'`, `'hidden'`, `'greyed_out'`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            DisplayStatus::Visible => "visible",
+            DisplayStatus::Hidden => "hidden",
+            DisplayStatus::GreyedOut => "greyed_out",
+        }
+    }
+
+    /// Parse a stored or user-given tag (case-insensitive).
+    pub fn parse(s: &str) -> Option<DisplayStatus> {
+        match fold(s.trim()).as_str() {
+            "visible" => Some(DisplayStatus::Visible),
+            "hidden" => Some(DisplayStatus::Hidden),
+            "greyed_out" => Some(DisplayStatus::GreyedOut),
+            _ => None,
+        }
+    }
+}
+
+/// Deserialize an `Option` field that must be present (`null` = `None`):
+/// a `deserialize_with` field gets no implicit default, unlike a plain
+/// `Option`.
+fn required_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
+
+/// One field of a patch: leave the stored value alone (`Keep`, the
+/// default), remove it (`Clear`), or write this value (`Set`). In the
+/// Python skin a key that is absent is `Keep` and `None` is `Clear`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Patch<T> {
+    #[default]
+    Keep,
+    Clear,
+    Set(T),
+}
+
+impl<T> Patch<T> {
+    /// The field after the patch, given the stored one.
+    pub fn apply(self, current: Option<T>) -> Option<T> {
+        match self {
+            Patch::Keep => current,
+            Patch::Clear => None,
+            Patch::Set(v) => Some(v),
+        }
+    }
+
+    /// The value a `Set` writes.
+    pub fn set_value(&self) -> Option<&T> {
+        match self {
+            Patch::Set(v) => Some(v),
+            _ => None,
+        }
+    }
 }
 
 /// One source of a relevance rule ([`StructuralChange::SetRelevanceRule`]):
@@ -1262,6 +1510,20 @@ pub enum StructuralKind {
     Parameter,
     /// A relevance rule; the outcome id is the ruled class's id.
     RelevanceRule,
+    /// An entity's geographic location (`entity_location`); the outcome id
+    /// is the entity's id.
+    Location,
+    /// An entity's graph-layout position (`entity_layout`); the outcome id
+    /// is the entity's id.
+    Layout,
+    /// A display mode (`display_mode`); the outcome id is the mode's id.
+    DisplayMode,
+    /// A class's presentation in a display mode
+    /// (`entity_class_display_mode`); the outcome id is the class's id.
+    ClassDisplay,
+    /// A class's arc direction rule (`direction_rule`); the outcome id is
+    /// the class's id.
+    ClassDirection,
 }
 
 impl StructuralKind {
@@ -1277,6 +1539,11 @@ impl StructuralKind {
             StructuralKind::Class => "class",
             StructuralKind::Parameter => "parameter",
             StructuralKind::RelevanceRule => "relevance_rule",
+            StructuralKind::Location => "location",
+            StructuralKind::Layout => "layout",
+            StructuralKind::DisplayMode => "display_mode",
+            StructuralKind::ClassDisplay => "class_display",
+            StructuralKind::ClassDirection => "class_direction",
         }
     }
 }
@@ -1360,7 +1627,7 @@ pub enum PurgeScope {
         alternative: Option<String>,
     },
     /// Entities of one class (or all), with the full entity cascade: their
-    /// values, activations, locations, units, metadata and
+    /// values, activations, locations, graph positions, units, metadata and
     /// annotations, and the N-D entities that use them as elements.
     Entities { class: Option<String> },
     /// Activation rows, of one class's entities (or all) and one
@@ -1378,15 +1645,16 @@ pub enum PurgeScope {
     /// Every scenario with its ranking.
     Scenarios,
     /// Every entity class except those named, with the full class cascade
-    /// (entities, parameters, dimensions, display modes, class-set
-    /// membership, annotations, and the classes that use a purged class as
-    /// a dimension).
+    /// (entities, parameters, dimensions, display modes, direction rules,
+    /// class-set membership, annotations, and the classes that use a purged
+    /// class as a dimension).
     Classes {
         #[serde(default)]
         except: Vec<String>,
     },
     /// Every parameter definition (of one class, or all) with its types,
-    /// defaults, values, units, value metadata and annotations.
+    /// defaults, values, units, value metadata, annotations and the
+    /// direction rules that map its values.
     Parameters { class: Option<String> },
     /// Every value list except those named, with its members and
     /// annotations.
@@ -1865,6 +2133,49 @@ mod tests {
         assert_eq!(K::Class.tag(), super::ObjectKind::Class.tag());
         assert_eq!(K::Parameter.tag(), super::ObjectKind::Parameter.tag());
         assert_eq!(json(serde_json::to_value(K::Class).unwrap()), "class");
+    }
+
+    #[test]
+    fn new_kind_tags_match_serde() {
+        use super::StructuralKind as K;
+        for k in [
+            K::Location,
+            K::Layout,
+            K::DisplayMode,
+            K::ClassDisplay,
+            K::ClassDirection,
+        ] {
+            assert_eq!(serde_json::to_value(k).unwrap(), k.tag());
+        }
+    }
+
+    /// A serialized `SetEntityLayout` must carry `position`: a missing key
+    /// is an error, never a clear; `null` is the clear.
+    #[test]
+    fn set_entity_layout_position_is_required_in_serde() {
+        use super::StructuralChange as SC;
+        let missing = r#"{"SetEntityLayout": {"class": "node", "entity": "n1"}}"#;
+        let err = serde_json::from_str::<SC>(missing).unwrap_err();
+        assert!(err.to_string().contains("position"), "{err}");
+        let clear = r#"{"SetEntityLayout": {"class": "node", "entity": "n1", "position": null}}"#;
+        assert_eq!(
+            serde_json::from_str::<SC>(clear).unwrap(),
+            SC::SetEntityLayout {
+                class: "node".into(),
+                entity: "n1".into(),
+                position: None
+            }
+        );
+        let set =
+            r#"{"SetEntityLayout": {"class": "node", "entity": "n1", "position": [1.5, -2.0]}}"#;
+        let v = serde_json::from_str::<SC>(set).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SC>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        assert!(
+            matches!(v, SC::SetEntityLayout { position: Some((x, y)), .. } if x == 1.5 && y == -2.0)
+        );
     }
 
     #[test]

@@ -85,8 +85,20 @@ pub mod object_delete;
 #[doc(hidden)]
 pub mod entity_tuple;
 
+// The writers of entity locations and graph-layout positions.
+mod entity_position;
+
+// The writers of display modes and class presentation (colours).
+mod class_display;
+
+// The writer of arc direction rules.
+mod class_direction;
+
 #[doc(hidden)]
 pub mod entity_rename_set;
+
+#[doc(hidden)]
+pub mod entity_layout_set;
 
 pub mod purge;
 

@@ -319,6 +319,85 @@ fn apply_one(
             }
             (StructuralKind::RelevanceRule, id, e)
         }
+        StructuralChange::SetEntityLocation {
+            class,
+            entity,
+            lat,
+            lon,
+            alt,
+            shape,
+        } => {
+            let (id, e) = crate::entity_position::apply_set_entity_location(
+                conn, c, class, entity, lat, lon, alt, shape, folds,
+            )?;
+            (StructuralKind::Location, id, e)
+        }
+        StructuralChange::SetEntityLayout {
+            class,
+            entity,
+            position,
+        } => {
+            let (id, e) = crate::entity_position::apply_set_entity_layout(
+                conn, c, class, entity, *position, folds,
+            )?;
+            (StructuralKind::Layout, id, e)
+        }
+        StructuralChange::CreateDisplayMode { name, description } => {
+            let (id, e) = crate::class_display::apply_create_display_mode(
+                conn,
+                c,
+                name,
+                description.as_deref(),
+                folds,
+            )?;
+            (StructuralKind::DisplayMode, id, e)
+        }
+        StructuralChange::SetClassDisplay {
+            mode,
+            class,
+            display_status,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
+        } => {
+            let patch = crate::class_display::DisplayPatch {
+                display_status: *display_status,
+                display_order,
+                font_color,
+                background_color,
+                outline_color,
+            };
+            let (id, e) =
+                crate::class_display::apply_set_class_display(conn, c, mode, class, &patch, folds)?;
+            (StructuralKind::ClassDisplay, id, e)
+        }
+        StructuralChange::SetClassDirection { class, direction } => {
+            let (id, e, pid) = crate::class_direction::apply_set_class_direction(
+                conn,
+                c,
+                class,
+                direction.as_ref(),
+                folds,
+            )?;
+            // The rule's rows reference the class and the parameter: a
+            // purge spares both (a NoOp included), and an object delete of
+            // this call may not reach them while a row of this call is live
+            // (`note_row_refs` records the class). A delete of the parameter
+            // the rule reads is refused even for a NoOp (the rule the call
+            // declares would close with it), the class's own parameter and
+            // an element class's alike (`rule_params`).
+            if let Some(p) = pid {
+                touches.rule_params.insert(p);
+                if touches.enabled {
+                    touches.parameters.insert(p);
+                }
+                if !matches!(e, StructuralEffect::NoOp | StructuralEffect::Cleared) {
+                    touches.row_refs.insert((ObjectKind::Parameter, p));
+                }
+            }
+            (StructuralKind::ClassDirection, id, e)
+        }
     };
     touches.note(conn, change, object_id)?;
     touches.note_row_refs(conn, change, object_id, effect)?;
@@ -329,6 +408,15 @@ fn apply_one(
         effect,
     });
     Ok(())
+}
+
+/// The refusal of an object named by a structural change and deleted by an
+/// object delete of the same call.
+pub(crate) fn orphan_error(kind: &str, name: &str) -> DbError {
+    DbError::Api(format!(
+        "structural: {kind} {name:?} is both structurally referenced and object-deleted in \
+         one commit — the same-commit guard would leave a live orphan"
+    ))
 }
 
 /// What the structural items of one `commit` attempt name or
@@ -358,6 +446,11 @@ pub(crate) struct CallTouches {
     /// pointing at a closed object). The outcomes cannot say this: an
     /// activation outcome carries only the entity.
     pub(crate) row_refs: HashSet<(ObjectKind, i64)>,
+    /// The parameters a `SetClassDirection` of this call reads (a `NoOp`
+    /// included; the class's own or an element class's). Always filled: an
+    /// object delete of one of them in the same call is refused
+    /// ([`orphan_error`]), whatever its `cascade`.
+    pub(crate) rule_params: HashSet<i64>,
     /// The relevance-rule rows a `SetRelevanceRule` of this call closed.
     /// Always filled: the save's data check reads the rules as they stand
     /// at its end ([`crate::relevance::RuleDrops`]).
@@ -400,6 +493,18 @@ impl CallTouches {
                     self.row_refs.insert((ObjectKind::Alternative, a));
                 }
             }
+            // The location or layout row points at its entity.
+            StructuralChange::SetEntityLocation { .. }
+            | StructuralChange::SetEntityLayout { .. } => {
+                self.row_refs.insert((ObjectKind::Entity, object_id));
+            }
+            // The display row points at its class (and at its mode, which
+            // no delete reaches); a direction rule at its class (its
+            // parameter is recorded by the applier, which resolved it).
+            StructuralChange::SetClassDisplay { .. }
+            | StructuralChange::SetClassDirection { .. } => {
+                self.row_refs.insert((ObjectKind::Class, object_id));
+            }
             _ => {}
         }
         Ok(())
@@ -441,15 +546,22 @@ impl CallTouches {
                     self.activations.insert((object_id, a));
                 }
             }
-            StructuralChange::CreateEntity { .. } | StructuralChange::RenameEntity { .. } => {
+            StructuralChange::CreateEntity { .. }
+            | StructuralChange::RenameEntity { .. }
+            | StructuralChange::SetEntityLocation { .. }
+            | StructuralChange::SetEntityLayout { .. } => {
                 self.entities.insert(object_id);
             }
             StructuralChange::CreateClass { .. }
             | StructuralChange::RenameClass { .. }
             | StructuralChange::SetClassRole { .. }
-            | StructuralChange::SetRelevanceRule { .. } => {
+            | StructuralChange::SetRelevanceRule { .. }
+            | StructuralChange::SetClassDisplay { .. }
+            | StructuralChange::SetClassDirection { .. } => {
                 self.classes.insert(object_id);
             }
+            // No purge scope reaches a display mode.
+            StructuralChange::CreateDisplayMode { .. } => {}
             StructuralChange::CreateParameter { .. } | StructuralChange::RenameParameter { .. } => {
                 self.parameters.insert(object_id);
             }
@@ -624,7 +736,9 @@ impl CallRenames {
             Ok(())
         };
         match change {
-            StructuralChange::SetEntityActivation { class, entity, .. } => by_class(class, entity)?,
+            StructuralChange::SetEntityActivation { class, entity, .. }
+            | StructuralChange::SetEntityLocation { class, entity, .. }
+            | StructuralChange::SetEntityLayout { class, entity, .. } => by_class(class, entity)?,
             StructuralChange::RenameEntity { class, current, .. } => by_class(class, current)?,
             StructuralChange::CreateEntity {
                 class, elements, ..
@@ -2669,12 +2783,7 @@ pub(crate) fn prepare_structural(
     let clash_scen = |name: &str| del_scens.contains(&fold(name));
     let clash_entity = |class: &str, name: &str| del_entities.contains(&(fold(class), fold(name)));
     let clash_class = |name: &str| del_classes.contains(&fold(name));
-    let orphan = |kind: &str, name: &str| {
-        DbError::Api(format!(
-            "structural: {kind} {name:?} is both structurally referenced and object-deleted in \
-             one commit — the same-commit guard would leave a live orphan"
-        ))
-    };
+    let orphan = orphan_error;
     for ch in changes {
         match ch {
             StructuralChange::SetScenarioAlternatives {
@@ -2758,6 +2867,33 @@ pub(crate) fn prepare_structural(
             }
             StructuralChange::SetClassRole { class, .. } if clash_class(class) => {
                 return Err(orphan("class", class));
+            }
+            // A display row of a class deleted in the same call by name, a
+            // clear included, as for activations.
+            StructuralChange::SetClassDisplay { class, .. } if clash_class(class) => {
+                return Err(orphan("class", class));
+            }
+            // A direction rule of a class deleted in the same call by name
+            // (a drop included, as for colours). A delete of the parameter
+            // the rule reads (the class's own or an element class's, which
+            // this pure check cannot name) is refused by resolved id in
+            // `api::commit` (`CallTouches::rule_params`), one path for both.
+            StructuralChange::SetClassDirection { class, .. } => {
+                if clash_class(class) {
+                    return Err(orphan("class", class));
+                }
+            }
+            // A location or layout row of an entity deleted in the same
+            // call (by name, or with its class), a clear included, as for
+            // activations.
+            StructuralChange::SetEntityLocation { class, entity, .. }
+            | StructuralChange::SetEntityLayout { class, entity, .. } => {
+                if clash_class(class) {
+                    return Err(orphan("class", class));
+                }
+                if clash_entity(class, entity) {
+                    return Err(orphan("entity", entity));
+                }
             }
             StructuralChange::CreateClass { name, dims, .. } => {
                 if clash_class(name) {
@@ -2867,6 +3003,56 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             Ok(())
         }
         StructuralChange::SetClassRole { class, .. } => require_nonempty("class", class),
+        StructuralChange::SetEntityLocation {
+            class,
+            entity,
+            lat,
+            lon,
+            alt,
+            ..
+        } => {
+            require_nonempty("class", class)?;
+            require_nonempty("entity", entity)?;
+            crate::entity_position::validate_location(class, entity, lat, lon, alt)
+        }
+        StructuralChange::SetEntityLayout {
+            class,
+            entity,
+            position,
+        } => {
+            require_nonempty("class", class)?;
+            require_nonempty("entity", entity)?;
+            crate::entity_position::validate_layout(class, entity, *position)
+        }
+        StructuralChange::CreateDisplayMode { name, .. } => require_nonempty("display mode", name),
+        StructuralChange::SetClassDisplay {
+            mode,
+            class,
+            display_order,
+            font_color,
+            background_color,
+            outline_color,
+            ..
+        } => {
+            require_nonempty("display mode", mode)?;
+            require_nonempty("class", class)?;
+            crate::class_display::validate_display(
+                class,
+                display_order,
+                [
+                    ("font_color", font_color),
+                    ("background_color", background_color),
+                    ("outline_color", outline_color),
+                ],
+            )
+        }
+        StructuralChange::SetClassDirection { class, direction } => {
+            require_nonempty("class", class)?;
+            match direction {
+                Some(d) => crate::class_direction::validate_direction(class, d),
+                None => Ok(()),
+            }
+        }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             require_nonempty("class", class)?;
             within

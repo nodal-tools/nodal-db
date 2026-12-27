@@ -20,13 +20,13 @@ use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
-    Action, Blocker, CascadeCounts, ClassRole, CoveredWrites, CoveringDelete, LicenseFields,
-    LinkSpec, MetadataChange, MetadataEffect, MetadataKind, MetadataOutcome, ObjectDeleteKey,
-    ObjectDeleteOpts, ObjectDeleteOutcome, ObjectDeletePreview, ObjectDeleteResult, ObjectKind,
-    ObjectRef, PairRef, PurgeOutcome, PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource,
-    RoleSel, Scope, SourceFields, StructuralChange, StructuralEffect, StructuralKind,
-    StructuralOutcome, Subject, TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning,
-    WarningKind, WriteReport,
+    Action, Blocker, CascadeCounts, ClassDirection, ClassRole, CoveredWrites, CoveringDelete,
+    Direction, DisplayStatus, LicenseFields, LinkSpec, MetadataChange, MetadataEffect,
+    MetadataKind, MetadataOutcome, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteOutcome,
+    ObjectDeletePreview, ObjectDeleteResult, ObjectKind, ObjectRef, PairRef, Patch, PurgeOutcome,
+    PurgePreview, PurgeRequest, PurgeScope, Ref, RelevanceSource, RoleSel, ScalarValue, Scope,
+    SourceFields, StructuralChange, StructuralEffect, StructuralKind, StructuralOutcome, Subject,
+    TableCount, Target, Tier, ValueAddr, ValueLinkCounts, Warning, WarningKind, WriteReport,
 };
 
 use crate::{
@@ -650,6 +650,154 @@ fn opt_bool(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Option<bool>> {
     }
 }
 
+/// A [`Patch`] field: key absent = `Keep`, `None` = `Clear`, a value =
+/// `Set`.
+fn patch_of<T>(
+    obj: &Bound<'_, PyAny>,
+    key: &str,
+    extract: impl Fn(&Bound<'_, PyAny>) -> PyResult<T>,
+) -> PyResult<Patch<T>> {
+    match obj.get_item(key) {
+        Ok(v) if v.is_none() => Ok(Patch::Clear),
+        Ok(v) => Ok(Patch::Set(extract(&v)?)),
+        Err(_) => Ok(Patch::Keep),
+    }
+}
+
+pub(crate) fn patch_f64(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<f64>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+pub(crate) fn patch_str(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<String>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+pub(crate) fn patch_i64(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Patch<i64>> {
+    patch_of(obj, key, |v| v.extract())
+}
+
+/// A display status tag: `"visible"`, `"hidden"` or `"greyed_out"`.
+pub(crate) fn display_status_from_str(s: &str) -> PyResult<DisplayStatus> {
+    DisplayStatus::parse(s).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "display_status must be \"visible\", \"hidden\" or \"greyed_out\", got {s:?}"
+        ))
+    })
+}
+
+/// The `display_status` key of a display change: absent or `None` keeps
+/// the stored status.
+pub(crate) fn opt_display_status(
+    obj: &Bound<'_, PyAny>,
+    key: &str,
+) -> PyResult<Option<DisplayStatus>> {
+    opt_str(obj, key)?
+        .map(|s| display_status_from_str(&s))
+        .transpose()
+}
+
+/// A direction tag: `"none"`, `"forward"`, `"reverse"` or `"both"`.
+pub(crate) fn direction_from_str(s: &str) -> PyResult<Direction> {
+    Direction::parse(s).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "direction must be \"none\", \"forward\", \"reverse\" or \"both\", got {s:?}"
+        ))
+    })
+}
+
+/// A direction rule: `None` (drop the rule) or a dict `{"default": ...,
+/// "parameter": ... (optional), "dimension": k (optional: the parameter is
+/// of the class at dimension k), "values": [{"value": ..., "direction":
+/// ...}, ...] (optional)}`. Values are str, bool or int (a float is passed
+/// on for the core to refuse); any other key is refused.
+pub(crate) fn class_direction_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<ClassDirection>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    let d = v.cast::<PyDict>().map_err(|_| {
+        ApiError::new_err(
+            "direction must be None or a dict {\"default\", \"parameter\", \"dimension\", \
+             \"values\"}",
+        )
+    })?;
+    for k in d.keys() {
+        let k: String = k.extract()?;
+        if !["default", "parameter", "dimension", "values"].contains(&k.as_str()) {
+            return Err(ApiError::new_err(format!(
+                "direction: unknown key {k:?} (default, parameter, dimension, values)"
+            )));
+        }
+    }
+    let default = direction_from_str(&req_str(d.as_any(), "direction", "default")?)?;
+    let parameter = opt_str(d.as_any(), "parameter")?;
+    let parameter_dimension = match d.get_item("dimension")?.filter(|k| !k.is_none()) {
+        None => None,
+        Some(k) => Some(k.extract::<u32>().map_err(|_| {
+            ApiError::new_err(format!(
+                "direction: dimension must be a positive int, got {}",
+                k.repr().map(|r| r.to_string()).unwrap_or_default()
+            ))
+        })?),
+    };
+    let mut values = Vec::new();
+    if let Some(list) = d.get_item("values")?.filter(|l| !l.is_none()) {
+        for item in list.try_iter()? {
+            let item = item?;
+            let value = item.get_item("value").map_err(|_| {
+                ApiError::new_err("direction: each of values needs \"value\" and \"direction\"")
+            })?;
+            let dir = item.get_item("direction").map_err(|_| {
+                ApiError::new_err("direction: each of values needs \"value\" and \"direction\"")
+            })?;
+            values.push((
+                direction_value_from_py(&value)?,
+                direction_from_str(&dir.extract::<String>()?)?,
+            ));
+        }
+    }
+    Ok(Some(ClassDirection {
+        default,
+        parameter,
+        parameter_dimension,
+        values,
+    }))
+}
+
+/// A mapped parameter value: bool, int, str (or float, refused by the
+/// core).
+fn direction_value_from_py(v: &Bound<'_, PyAny>) -> PyResult<ScalarValue> {
+    if v.is_instance_of::<pyo3::types::PyBool>() {
+        Ok(ScalarValue::Bool(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyInt>() {
+        Ok(ScalarValue::Int(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyString>() {
+        Ok(ScalarValue::Str(v.extract()?))
+    } else if v.is_instance_of::<pyo3::types::PyFloat>() {
+        Ok(ScalarValue::Float(v.extract()?))
+    } else {
+        Err(ApiError::new_err(format!(
+            "direction: a value must be a str, bool or int, got {}",
+            v.get_type().name()?
+        )))
+    }
+}
+
+/// A graph position: `None` (clear) or two numbers `(x, y)` (any
+/// sequence).
+pub(crate) fn position_from_py(v: &Bound<'_, PyAny>) -> PyResult<Option<(f64, f64)>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    let xy: Vec<f64> = v.extract()?;
+    match xy[..] {
+        [x, y] => Ok(Some((x, y))),
+        _ => Err(ApiError::new_err(format!(
+            "position must be None or two numbers (x, y), got {} numbers",
+            xy.len()
+        ))),
+    }
+}
+
 fn str_list(obj: &Bound<'_, PyAny>, key: &str) -> PyResult<Vec<String>> {
     match obj.get_item(key) {
         Ok(v) if !v.is_none() => Ok(v.extract()?),
@@ -875,6 +1023,40 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
                 Ok(w) if !w.is_none() => relevance_sources_from_py(&w)?,
                 _ => Vec::new(),
             },
+        },
+        "set_entity_location" => StructuralChange::SetEntityLocation {
+            class: req_str(obj, &op, "class")?,
+            entity: req_str(obj, &op, "entity")?,
+            lat: patch_f64(obj, "lat")?,
+            lon: patch_f64(obj, "lon")?,
+            alt: patch_f64(obj, "alt")?,
+            shape: patch_str(obj, "shape")?,
+        },
+        "set_entity_layout" => StructuralChange::SetEntityLayout {
+            class: req_str(obj, &op, "class")?,
+            entity: req_str(obj, &op, "entity")?,
+            position: position_from_py(&obj.get_item("position").map_err(|_| {
+                ApiError::new_err(format!("structural {op:?} is missing key \"position\""))
+            })?)?,
+        },
+        "create_display_mode" => StructuralChange::CreateDisplayMode {
+            name: req_str(obj, &op, "name")?,
+            description: opt_str(obj, "description")?,
+        },
+        "set_class_display" => StructuralChange::SetClassDisplay {
+            mode: req_str(obj, &op, "mode")?,
+            class: req_str(obj, &op, "class")?,
+            display_status: opt_display_status(obj, "display_status")?,
+            display_order: patch_i64(obj, "display_order")?,
+            font_color: patch_str(obj, "font_color")?,
+            background_color: patch_str(obj, "background_color")?,
+            outline_color: patch_str(obj, "outline_color")?,
+        },
+        "set_class_direction" => StructuralChange::SetClassDirection {
+            class: req_str(obj, &op, "class")?,
+            direction: class_direction_from_py(&obj.get_item("direction").map_err(|_| {
+                ApiError::new_err(format!("structural {op:?} is missing key \"direction\""))
+            })?)?,
         },
         "rename_class" => StructuralChange::RenameClass {
             current: req_str(obj, &op, "current")?,

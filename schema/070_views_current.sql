@@ -67,6 +67,9 @@ CREATE VIEW entity_element_current AS
 CREATE VIEW entity_location_current AS
   SELECT * EXCLUDE (cur_e) FROM entity_location WHERE valid_to_commit IS NULL;
 -- @surface: mirror
+CREATE VIEW entity_layout_current AS
+  SELECT * EXCLUDE (cur_e) FROM entity_layout WHERE valid_to_commit IS NULL;
+-- @surface: mirror
 CREATE VIEW alternative_current AS
   SELECT * EXCLUDE (cur_id, cur_name) FROM alternative WHERE valid_to_commit IS NULL;
 -- @surface: mirror
@@ -105,6 +108,9 @@ CREATE VIEW display_mode_current AS
 -- @surface: mirror
 CREATE VIEW entity_class_display_mode_current AS
   SELECT * EXCLUDE (cur_dm, cur_ec) FROM entity_class_display_mode WHERE valid_to_commit IS NULL;
+-- @surface: mirror
+CREATE VIEW direction_rule_current AS
+  SELECT * EXCLUDE (cur_c, cur_k, cur_v) FROM direction_rule WHERE valid_to_commit IS NULL;
 -- @surface: mirror
 CREATE VIEW semantic_annotation_current AS
   SELECT * EXCLUDE (cur_id) FROM semantic_annotation WHERE valid_to_commit IS NULL;

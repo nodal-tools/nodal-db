@@ -126,6 +126,7 @@ const DERIVED_VIEWS: &[&str] = &[
     "excludes_edge",
     "group_member",
     "class_relevance",
+    "class_direction",
     "entity_activation_own",
     "deact_edge",
     "entity_activation_resolved",

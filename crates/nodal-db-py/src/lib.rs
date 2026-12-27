@@ -646,7 +646,11 @@ impl Database {
     ///   `allow_on_template`?), `set_class_role` (`class`, `role`,
     ///   `allow_role_mismatch`?), `set_relevance_rule` (`class`,
     ///   `positions`, `within`: list of `{"class", "positions"}`; an empty
-    ///   `within` drops the rule). `create_class` takes `role`? (`"plain"`,
+    ///   `within` drops the rule), `set_entity_location` (`class`,
+    ///   `entity`, `lat`?, `lon`?, `alt`?, `shape`?: a key left out keeps
+    ///   the stored field, `None` clears it), `set_entity_layout` (`class`,
+    ///   `entity`, `position`: `(x, y)` or `None` to clear; outcome kinds
+    ///   `"location"` and `"layout"`). `create_class` takes `role`? (`"plain"`,
     ///   `"group"`, `"requires"`, `"excludes"`, `"membership"`,
     ///   `"membership_param"`). A rename keeps the id;
     ///   `new_name == current` with a `description` revises only the
@@ -1270,6 +1274,185 @@ impl Database {
         })
         .map_err(db_err)
         .and_then(|v| with_notices(py, v))
+    }
+
+    /// Patch the geographic location of entity `entity` of `class_name`
+    /// (0-D or N-D): keyword arguments `lat`, `lon`, `alt` (numbers;
+    /// decimal degrees WGS 84, metres) and `shape` (a geometry document,
+    /// e.g. GeoJSON, stored byte for byte). A keyword left out keeps the
+    /// stored field; `None` clears it. The result must have `lat` and
+    /// `lon` together, `alt` only with them, finite numbers, `lat` in
+    /// [-90, 90] and `lon` in [-180, 180]; -0.0 is stored as 0.0. Clearing
+    /// the last field removes the location. Read it from `entity_details`.
+    /// Idempotent (no commit when nothing changes). The structural op is
+    /// `set_entity_location`.
+    #[pyo3(signature = (class_name, entity, *, user, **fields))]
+    fn set_entity_location(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        entity: String,
+        user: String,
+        fields: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        let empty = PyDict::new(py);
+        let fields = fields.unwrap_or(&empty);
+        for k in fields.keys() {
+            let k: String = k.extract()?;
+            if !["lat", "lon", "alt", "shape"].contains(&k.as_str()) {
+                return Err(PyTypeError::new_err(format!(
+                    "set_entity_location() got an unexpected keyword argument {k:?} \
+                     (lat, lon, alt, shape)"
+                )));
+            }
+        }
+        let lat = convert::patch_f64(fields.as_any(), "lat")?;
+        let lon = convert::patch_f64(fields.as_any(), "lon")?;
+        let alt = convert::patch_f64(fields.as_any(), "alt")?;
+        let shape = convert::patch_str(fields.as_any(), "shape")?;
+        let path = self.path.clone();
+        py.detach(move || {
+            verbs::set_entity_location(&path, &class_name, &entity, lat, lon, alt, shape, &user)
+        })
+        .map_err(db_err)
+        .and_then(|v| with_notices(py, v))
+    }
+
+    /// Set the graph-layout position of entity `entity` of `class_name`
+    /// (0-D or N-D) to `position`, an `(x, y)` pair in abstract layout
+    /// units (x right, y down; finite, no range limit), or clear it with
+    /// `None`. Shared by every alternative; never touches the entity or its
+    /// location. Read it from `entity_details` (`graph_x`, `graph_y`).
+    /// Idempotent (no commit when nothing changes). The structural op is
+    /// `set_entity_layout`.
+    #[pyo3(signature = (class_name, entity, position, *, user))]
+    fn set_entity_layout(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        entity: String,
+        position: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let position = convert::position_from_py(position)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_entity_layout(&path, &class_name, &entity, position, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
+    }
+
+    /// Idempotent display-mode creation: create the mode `name` when absent
+    /// (with `description`), return the existing mode's id otherwise (names
+    /// compare case-insensitively; the description applies on creation
+    /// only). The editor's class colours live in the mode `"default"`. No
+    /// commit when the mode exists. The structural op is
+    /// `create_display_mode`.
+    #[pyo3(signature = (name, *, description = None, user))]
+    fn create_display_mode(
+        &self,
+        py: Python<'_>,
+        name: String,
+        description: Option<String>,
+        user: String,
+    ) -> PyResult<i64> {
+        let path = self.path.clone();
+        py.detach(move || verbs::create_display_mode(&path, &name, description.as_deref(), &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
+    }
+
+    /// Patch the presentation of class `class_name` in display mode `mode`
+    /// (which must exist; see `create_display_mode`): keyword arguments
+    /// `display_status` (`"visible"`, `"hidden"` or `"greyed_out"`; `None`
+    /// or left out keeps it), `display_order` (an int), and the colours
+    /// `font_color` (text), `background_color` (fill) and `outline_color`
+    /// (`"RRGGBB"` or `"#RRGGBB"`, any case, stored as `"#rrggbb"`). For the
+    /// order and the colours a keyword left out keeps the stored field and
+    /// `None` clears it. A row left visible with no order and no colour is
+    /// removed. Read it from `entity_class_display(mode_name)`. Idempotent
+    /// (no commit when nothing changes). The structural op is
+    /// `set_class_display`.
+    #[pyo3(signature = (mode, class_name, *, user, **fields))]
+    fn set_class_display(
+        &self,
+        py: Python<'_>,
+        mode: String,
+        class_name: String,
+        user: String,
+        fields: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        const KEYS: [&str; 5] = [
+            "display_status",
+            "display_order",
+            "font_color",
+            "background_color",
+            "outline_color",
+        ];
+        let empty = PyDict::new(py);
+        let fields = fields.unwrap_or(&empty);
+        for k in fields.keys() {
+            let k: String = k.extract()?;
+            if !KEYS.contains(&k.as_str()) {
+                return Err(PyTypeError::new_err(format!(
+                    "set_class_display() got an unexpected keyword argument {k:?} \
+                     (display_status, display_order, font_color, background_color, \
+                     outline_color)"
+                )));
+            }
+        }
+        let f = fields.as_any();
+        let display_status = convert::opt_display_status(f, "display_status")?;
+        let display_order = convert::patch_i64(f, "display_order")?;
+        let font_color = convert::patch_str(f, "font_color")?;
+        let background_color = convert::patch_str(f, "background_color")?;
+        let outline_color = convert::patch_str(f, "outline_color")?;
+        let path = self.path.clone();
+        py.detach(move || {
+            verbs::set_class_display(
+                &path,
+                &mode,
+                &class_name,
+                display_status,
+                display_order,
+                font_color,
+                background_color,
+                outline_color,
+                &user,
+            )
+        })
+        .map_err(db_err)
+        .and_then(|v| with_notices(py, v))
+    }
+
+    /// Declare the arc direction rule of class `class_name` (two or more
+    /// dimensions): `direction` is `None` (no rule: every arc is
+    /// `"none"`) or a dict `{"default": d, "parameter": p, "dimension": k,
+    /// "values": [{"value": v, "direction": d}, ...]}` with directions
+    /// `"none"`, `"forward"`, `"reverse"` or `"both"`. Without `parameter`
+    /// and `values` the direction is fixed; with them, an entity whose value
+    /// of parameter `p` is `v` gets that direction, any other entity the
+    /// default. `p` is a parameter of the class; with `"dimension": k`
+    /// (1-based) it is a parameter of the class at dimension k, read from
+    /// the entity's element there (FlexTool: `connection__node__node` reads
+    /// `connection`'s `transfer_method` at dimension 1). Values are str (compared byte for
+    /// byte), bool or int, of a kind `p` declares and in its value list.
+    /// The rule replaces the class's rule as a whole; a rule of only
+    /// `"none"` is no rule. Read it from `class_direction`. Idempotent (no
+    /// commit when nothing changes). The structural op is
+    /// `set_class_direction`.
+    #[pyo3(signature = (class_name, direction, *, user))]
+    fn set_class_direction(
+        &self,
+        py: Python<'_>,
+        class_name: String,
+        direction: &Bound<'_, PyAny>,
+        user: String,
+    ) -> PyResult<()> {
+        let direction = convert::class_direction_from_py(direction)?;
+        let path = self.path.clone();
+        py.detach(move || verbs::set_class_direction(&path, &class_name, direction, &user))
+            .map_err(db_err)
+            .and_then(|v| with_notices(py, v))
     }
 
     /// Set the relevance rule of `class_name` on `positions` (1-based

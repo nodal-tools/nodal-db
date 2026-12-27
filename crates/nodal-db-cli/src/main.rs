@@ -303,7 +303,7 @@ enum Command {
         #[arg(long, default_value = "")]
         message: String,
     },
-    /// Class roles.
+    /// Class roles, relevance rules and colours.
     Class {
         #[command(subcommand)]
         command: ClassCommand,
@@ -320,6 +320,8 @@ enum Command {
     },
 }
 
+// The commands are `class set-…`: the prefix is the CLI's wording.
+#[allow(clippy::enum_variant_names)]
 #[derive(Subcommand)]
 enum ClassCommand {
     /// Set a class's role: plain, group, requires, excludes, membership or
@@ -376,6 +378,87 @@ enum ClassCommand {
         /// A source: CLASS:POSITIONS (e.g. unit__inputNode:1,2); repeatable.
         #[arg(long = "within")]
         within: Vec<String>,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Set a class's colours, visibility and order in a display mode.
+    ///
+    /// Colours are RRGGBB or #RRGGBB (any case), stored as #rrggbb:
+    /// --font-color is the text, --background-color the fill,
+    /// --outline-color the outline. An option left out keeps the stored
+    /// value; "none" clears a colour or the order. A class left visible,
+    /// with no order and no colour, has no row. The mode (default:
+    /// "default", the editor's colours) must exist; --create-mode creates
+    /// it in the same commit. Read the result with
+    /// entity_class_display('default'). Makes no commit when nothing
+    /// changes.
+    SetDisplay {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// The display mode (name; case-insensitive).
+        #[arg(long, default_value = "default")]
+        mode: String,
+        /// Create the display mode when it does not exist.
+        #[arg(long)]
+        create_mode: bool,
+        /// visible, hidden or greyed_out.
+        #[arg(long)]
+        display_status: Option<String>,
+        /// The class's order in this mode (an integer), or none.
+        #[arg(long)]
+        display_order: Option<String>,
+        /// Text colour (RRGGBB or #RRGGBB), or none.
+        #[arg(long)]
+        font_color: Option<String>,
+        /// Fill colour (RRGGBB or #RRGGBB), or none.
+        #[arg(long)]
+        background_color: Option<String>,
+        /// Outline colour (RRGGBB or #RRGGBB), or none.
+        #[arg(long)]
+        outline_color: Option<String>,
+        /// Commit author; defaults to the OS username.
+        #[arg(long)]
+        user: Option<String>,
+    },
+    /// Declare a class's arc direction: fixed, or mapped from a parameter.
+    ///
+    /// The rule replaces the class's rule as a whole. A fixed direction:
+    /// --default only (e.g. --default reverse for unit__inputNode, whose
+    /// flow runs from node to unit). Mapped: --parameter P (a parameter of
+    /// the class, or with --dimension K of the class at dimension K) and one
+    /// --map KIND:VALUE=DIRECTION per value, KIND string, bool or int (e.g.
+    /// --map string:one_way=forward --map bool:true=both); an entity whose
+    /// value of P is not mapped (or has none) gets --default. FlexTool:
+    /// `connection__node__node --default both --parameter transfer_method
+    /// --dimension 1 --map string:unidirectional=forward`. Directions: none, forward (from the lower to the higher
+    /// element position), reverse, both. The class needs two or more
+    /// dimensions; each value must be of a kind the parameter declares and
+    /// in its value list. With --default none (the default) and no
+    /// --parameter the class has no rule. Read the rule from
+    /// class_direction. Makes no commit when nothing changes.
+    SetDirection {
+        /// Target DuckDB file.
+        db: PathBuf,
+        /// The class (name; case-insensitive).
+        class: String,
+        /// The direction of an unmapped value, or the fixed direction: none,
+        /// forward, reverse or both.
+        #[arg(long, default_value = "none")]
+        default: String,
+        /// The parameter whose values map to directions.
+        #[arg(long)]
+        parameter: Option<String>,
+        /// The parameter is of the class at this dimension (1-based), read
+        /// from the entity's element there; without it, of the class itself.
+        #[arg(long)]
+        dimension: Option<u32>,
+        /// A mapped value: KIND:VALUE=DIRECTION (KIND string, bool or int);
+        /// repeatable.
+        #[arg(long = "map")]
+        map: Vec<String>,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
         user: Option<String>,
@@ -1087,6 +1170,148 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 say!("class '{class}': relevance rule set on positions {positions:?}");
             }
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetDisplay {
+                    db,
+                    class,
+                    mode,
+                    create_mode,
+                    display_status,
+                    display_order,
+                    font_color,
+                    background_color,
+                    outline_color,
+                    user,
+                },
+        } => {
+            use nodal_db_core::types::{
+                DisplayStatus, Patch, StructuralChange, StructuralEffect, WriteOptions,
+            };
+            let display_status = display_status
+                .map(|s| {
+                    DisplayStatus::parse(&s).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--display-status must be visible, hidden or greyed_out, got {s:?}"
+                        )
+                    })
+                })
+                .transpose()?;
+            // Left out keeps, "none" clears.
+            let patch = |v: Option<String>| match v {
+                None => Patch::Keep,
+                Some(s) if s == "none" => Patch::Clear,
+                Some(s) => Patch::Set(s),
+            };
+            let display_order = match patch(display_order) {
+                Patch::Set(s) => Patch::Set(s.trim().parse::<i64>().map_err(|_| {
+                    anyhow::anyhow!("--display-order must be an integer or none, got {s:?}")
+                })?),
+                Patch::Clear => Patch::Clear,
+                Patch::Keep => Patch::Keep,
+            };
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            let mut changes = Vec::new();
+            if create_mode {
+                changes.push(StructuralChange::CreateDisplayMode {
+                    name: mode.clone(),
+                    description: None,
+                });
+            }
+            changes.push(StructuralChange::SetClassDisplay {
+                mode: mode.clone(),
+                class: class.clone(),
+                display_status,
+                display_order,
+                font_color: patch(font_color),
+                background_color: patch(background_color),
+                outline_color: patch(outline_color),
+            });
+            let r = nodal_db_core::api::commit_structural(
+                &db,
+                changes,
+                &user,
+                &format!("set_class_display {mode}/{class}"),
+                WriteOptions::default(),
+            )?;
+            let what = match r.structural.last().map(|o| o.effect) {
+                Some(StructuralEffect::Created | StructuralEffect::Updated) => "set",
+                Some(StructuralEffect::Cleared) => "cleared",
+                _ => "unchanged",
+            };
+            say!("class '{class}' in display mode '{mode}': {what}");
+            Ok(())
+        }
+        Command::Class {
+            command:
+                ClassCommand::SetDirection {
+                    db,
+                    class,
+                    default,
+                    parameter,
+                    dimension,
+                    map,
+                    user,
+                },
+        } => {
+            use nodal_db_core::types::{
+                ClassDirection, Direction, ScalarValue, StructuralChange, StructuralEffect,
+                WriteOptions,
+            };
+            let dir = |s: &str, what: &str| {
+                Direction::parse(s).ok_or_else(|| {
+                    anyhow::anyhow!("{what} must be none, forward, reverse or both, got {s:?}")
+                })
+            };
+            let default = dir(&default, "--default")?;
+            let values = map
+                .iter()
+                .map(|m| {
+                    // KIND before the FIRST colon, DIRECTION after the LAST
+                    // '=': a string value may contain both.
+                    let bad = || {
+                        anyhow::anyhow!(
+                            "--map {m:?}: expected KIND:VALUE=DIRECTION with KIND string, \
+                             bool or int, e.g. string:one_way=forward"
+                        )
+                    };
+                    let (kind, rest) = m.split_once(':').ok_or_else(bad)?;
+                    let (value, d) = rest.rsplit_once('=').ok_or_else(bad)?;
+                    let value = match kind {
+                        "string" => ScalarValue::Str(value.to_string()),
+                        "bool" => ScalarValue::Bool(value.parse().map_err(|_| bad())?),
+                        "int" => ScalarValue::Int(value.parse().map_err(|_| bad())?),
+                        _ => return Err(bad()),
+                    };
+                    Ok((value, dir(d, &format!("--map {m:?}: the direction"))?))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            import::require_db(&db)?;
+            let user = import::resolve_user_from(user.as_deref())?;
+            let r = nodal_db_core::api::commit_structural(
+                &db,
+                vec![StructuralChange::SetClassDirection {
+                    class: class.clone(),
+                    direction: Some(ClassDirection {
+                        default,
+                        parameter,
+                        parameter_dimension: dimension,
+                        values,
+                    }),
+                }],
+                &user,
+                &format!("set_class_direction {class}"),
+                WriteOptions::default(),
+            )?;
+            let what = match r.structural.last().map(|o| o.effect) {
+                Some(StructuralEffect::Created | StructuralEffect::Updated) => "set",
+                Some(StructuralEffect::Cleared) => "cleared",
+                _ => "unchanged",
+            };
+            say!("class '{class}': direction {what}");
             Ok(())
         }
         Command::Template { command } => template::run(command),

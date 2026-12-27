@@ -585,6 +585,23 @@ pub fn commit(
                 i += n;
                 continue;
             }
+            // A run of SetEntityLayout items (a moved selection) likewise.
+            if crate::entity_layout_set::takes_set_path(&structural[i..]) {
+                let n = crate::entity_layout_set::layout_run_len(&structural[i..]);
+                crate::entity_layout_set::apply_layout_run(
+                    conn,
+                    commit_id,
+                    i,
+                    &structural[i..i + n],
+                    &mut report,
+                    &mut structural_folds,
+                    &mut calls,
+                    &mut touches,
+                    &mut tuples,
+                )?;
+                i += n;
+                continue;
+            }
             apply_structural(
                 conn,
                 commit_id,
@@ -642,6 +659,22 @@ pub fn commit(
         // element entity cascading into its N-D container, a delete by
         // element tuple) would leave that row live over a closed object.
         revised.extend(touches.row_refs.iter().copied());
+        // A delete of the parameter a direction rule of this call reads
+        // (a `NoOp` included): the rule the call declares would close with
+        // it. One guard for the class's own parameter and an element
+        // class's.
+        if !touches.rule_params.is_empty() {
+            for p in &prepared_object_deletes {
+                if let Some(pid) = crate::object_delete::deleted_parameter_id(conn, &p.key)? {
+                    if touches.rule_params.contains(&pid) {
+                        return Err(crate::structural::orphan_error(
+                            "parameter",
+                            &object_target_label(&p.key),
+                        ));
+                    }
+                }
+            }
+        }
         for p in &prepared_object_deletes {
             if let Some((kind, id)) = reaches_created(conn, &p.key, &revised)? {
                 return Err(DbError::Api(format!(
@@ -985,7 +1018,20 @@ pub fn commit(
 fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
     match ch {
         StructuralChange::CreateAlternative { name, .. }
-        | StructuralChange::CreateScenario { name, .. } => n.nfc_in_place(name),
+        | StructuralChange::CreateScenario { name, .. }
+        | StructuralChange::CreateDisplayMode { name, .. } => n.nfc_in_place(name),
+        // Colours are checked against an ASCII form, not normalized.
+        StructuralChange::SetClassDisplay { mode, class, .. } => {
+            n.nfc_in_place(mode);
+            n.nfc_in_place(class);
+        }
+        // Mapped string values are data: stored byte for byte.
+        StructuralChange::SetClassDirection { class, direction } => {
+            n.nfc_in_place(class);
+            if let Some(p) = direction.as_mut().and_then(|d| d.parameter.as_mut()) {
+                n.nfc_in_place(p);
+            }
+        }
         StructuralChange::RenameAlternative {
             current, new_name, ..
         }
@@ -1029,6 +1075,12 @@ fn nfc_structural_names(ch: &mut StructuralChange, n: &mut Normalized) {
             dims.iter_mut().for_each(|d| n.nfc_in_place(d));
         }
         StructuralChange::SetClassRole { class, .. } => n.nfc_in_place(class),
+        // `shape` is a document, not a name: stored byte for byte.
+        StructuralChange::SetEntityLocation { class, entity, .. }
+        | StructuralChange::SetEntityLayout { class, entity, .. } => {
+            n.nfc_in_place(class);
+            n.nfc_in_place(entity);
+        }
         StructuralChange::SetRelevanceRule { class, within, .. } => {
             n.nfc_in_place(class);
             within.iter_mut().for_each(|w| n.nfc_in_place(&mut w.class));

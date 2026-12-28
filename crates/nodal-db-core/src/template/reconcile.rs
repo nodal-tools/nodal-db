@@ -4392,6 +4392,8 @@ fn execute_action(
                     font_color: &font,
                     background_color: &background,
                     outline_color: &outline,
+                    shape: &crate::types::Patch::Keep,
+                    size: &crate::types::Patch::Keep,
                 },
                 &mut crate::text::NameFolds::default(),
             )?;

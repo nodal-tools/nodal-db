@@ -6,7 +6,7 @@ different question:
 | Version | Where to see it | What it tells you |
 |---|---|---|
 | **Package version** (semver, `0.1.0`) | `nodal-db --version`, `nodal_db.__version__`, the crates' `Cargo.toml` | Which release of the software you run. The Rust crates, the `nodal-db` CLI and the `nodal-db` Python package share one version. |
-| **Schema version** (an integer, `11`) | `SELECT value FROM database_property_current WHERE key = 'schema_version'` | The layout of the tables in a database file. |
+| **Schema version** (an integer, `12`) | `SELECT value FROM database_property_current WHERE key = 'schema_version'` | The layout of the tables in a database file. |
 | **Read-surface contract** (`contract_major`, `revision`) | `SELECT * FROM nodal_read_surface()` | The version of the public views and macros a file carries. |
 | **Bulk format version** (`1.0`) | the `nodal:format_version` key of an import file | The Arrow-IPC import format of `nodal-db import`. |
 

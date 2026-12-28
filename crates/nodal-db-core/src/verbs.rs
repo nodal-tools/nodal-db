@@ -458,10 +458,12 @@ pub fn create_display_mode(
 /// Patch the presentation of `class` in display mode `mode` in its own
 /// commit: the own-commit form of [`StructuralChange::SetClassDisplay`]
 /// (one applier), with its checks (colours `RRGGBB` or `#RRGGBB`, stored
-/// as `#rrggbb`; `display_order` fits an INTEGER; the mode and the class
-/// must exist). `display_status` `None` keeps the stored status; the other
-/// fields are [`Patch`]es. A row left visible with no order and no colour
-/// is closed. Idempotent: an equal row burns no commit.
+/// as `#rrggbb`; `shape` a word of [`crate::types::CLASS_SHAPES`], stored
+/// in lower case; `size` a word of [`crate::types::CLASS_SIZES`], the
+/// same; `display_order` fits an INTEGER; the mode and the class must
+/// exist). `display_status` `None` keeps the stored status; the other
+/// fields are [`Patch`]es. A row left visible with no order, no colour, no
+/// shape and no size is closed. Idempotent: an equal row burns no commit.
 ///
 /// [`StructuralChange::SetClassDisplay`]: crate::types::StructuralChange::SetClassDisplay
 #[allow(clippy::too_many_arguments)]
@@ -474,6 +476,8 @@ pub fn set_class_display(
     font_color: Patch<String>,
     background_color: Patch<String>,
     outline_color: Patch<String>,
+    shape: Patch<String>,
+    size: Patch<String>,
     user: &str,
 ) -> Result<(), DbError> {
     require_user(user)?;
@@ -488,6 +492,8 @@ pub fn set_class_display(
             font_color,
             background_color,
             outline_color,
+            shape,
+            size,
         }],
         user,
         &msg,

@@ -1156,8 +1156,14 @@ pub enum StructuralChange {
     /// [`Patch`]es. Colours are `RRGGBB` or `#RRGGBB` in any case, stored
     /// as `#rrggbb` (the same colour in another spelling is a `NoOp`);
     /// `font_color` is the text colour, `background_color` the fill,
-    /// `outline_color` the outline. `display_order` must fit an INTEGER. A
-    /// row left visible, with no order and no colour, is closed. Strict
+    /// `outline_color` the outline. `display_order` must fit an INTEGER.
+    /// `shape` is how a graph draws the class's entities: a word of
+    /// [`CLASS_SHAPES`] in any case, stored in lower case (any other word,
+    /// `none` and `""` included, is refused); not declared = the client's
+    /// default. `size` is how large a graph draws them: a word of
+    /// [`CLASS_SIZES`], the same way; not declared = `normal` (the
+    /// client's default). Shape and size are independent. A row left
+    /// visible, with no order, no colour, no shape and no size, is closed. Strict
     /// names: the mode and the class must exist (created earlier in the
     /// call counts; after a rename of this call, address the class by its
     /// new name); the mode is never created here. Outcome
@@ -1176,6 +1182,10 @@ pub enum StructuralChange {
         background_color: Patch<String>,
         #[serde(default)]
         outline_color: Patch<String>,
+        #[serde(default)]
+        shape: Patch<String>,
+        #[serde(default)]
+        size: Patch<String>,
     },
     /// Declarative: the arc direction rule of `class` is exactly
     /// `direction` (`None` = no rule; a class without a rule is
@@ -1270,6 +1280,23 @@ pub struct ClassDirection {
     #[serde(default)]
     pub values: Vec<(ScalarValue, Direction)>,
 }
+
+/// The shapes a graph can draw a class's entities with
+/// (`entity_class_display_mode.shape`, [`StructuralChange::SetClassDisplay`]),
+/// in lower case. The writer checks a shape against this list (the column
+/// has no CHECK, so a new shape is one more word here, not a schema change);
+/// a client draws NULL, and a word it does not know, as its default.
+/// `none` is reserved (it means "remove" in templates and on the command
+/// line) and never becomes a shape.
+pub const CLASS_SHAPES: &[&str] = &["hexagon", "dot"];
+
+/// The sizes a graph can draw a class's entities in
+/// (`entity_class_display_mode.size`, [`StructuralChange::SetClassDisplay`]),
+/// in lower case, smallest first. Checked by the writer like
+/// [`CLASS_SHAPES`] (no CHECK: a new step is one more word here); NULL
+/// means `normal` (the client's default). `none` is reserved the same way.
+/// Independent of the shape (a client may ignore it for some shapes).
+pub const CLASS_SIZES: &[&str] = &["small", "normal", "large"];
 
 /// The visibility of a class in a display mode
 /// (`entity_class_display_mode.display_status`): shown, hidden, or shown

@@ -31,8 +31,15 @@ CREATE UNIQUE INDEX uq_display_mode_name ON display_mode (cur_name);
 -- DuckDB cannot FK a versioned target) -> audit_dangling_ref. display_status
 -- CHECK matches Spine exactly (visible|hidden|greyed_out); the font (text),
 -- background (fill) and outline colours are hex strings, written by the core
--- as `#rrggbb` (no CHECK: the writer checks the form). Colours never block a
--- class delete; they close with the class.
+-- as `#rrggbb` (no CHECK: the writer checks the form). `shape` is how a graph
+-- draws the class's entities: a word the writer checks against its list
+-- (`hexagon`, `dot`; stored in lower case), no CHECK, so a new shape is one
+-- more word in the code, not a schema change; NULL = not declared (the
+-- client's default). It is not `entity_location.shape`, which is a geometry.
+-- `size` is how large a graph draws them, checked the same way (`small`,
+-- `normal`, `large`); NULL = not declared (`normal`). Shape and size are
+-- independent. None of these ever blocks a class delete; they close with the
+-- class.
 CREATE TABLE entity_class_display_mode (
   display_mode_id   BIGINT NOT NULL,
   entity_class_id   BIGINT NOT NULL,
@@ -41,6 +48,8 @@ CREATE TABLE entity_class_display_mode (
   font_color        VARCHAR,
   background_color  VARCHAR,
   outline_color     VARCHAR,
+  shape             VARCHAR,   -- how a graph draws the class's entities; NULL = not declared
+  size              VARCHAR,   -- how large a graph draws them; NULL = not declared (normal)
   valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
   valid_to_commit   BIGINT REFERENCES commit(id),
   version           INTEGER  NOT NULL DEFAULT 1,

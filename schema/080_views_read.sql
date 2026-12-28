@@ -805,7 +805,9 @@ WHERE _cd_r.valid_to_commit IS NULL;
 -- class gets a row; a class with no entity_class_display_mode row defaults to
 -- visible + its own display_order (greyed-not-hidden means a class is never
 -- dropped from the list). Colours: font_color (text), background_color
--- (fill), outline_color; NULL where unset. Any interface renders this
+-- (fill), outline_color; NULL where unset. shape (column 9): how a graph
+-- draws the class's entities (`hexagon`, `dot`); size (column 10): how large
+-- (`small`, `normal`, `large`); NULL = not declared. Any interface renders this
 -- without tool-specific knowledge. Views take no parameters, so this is a
 -- MACRO (cf. the *_asof macros / read_parameter).
 -- @surface: stable
@@ -817,7 +819,9 @@ SELECT dm.name                                        AS display_mode,
        coalesce(ecdm.display_order, ec.display_order) AS display_order,
        ecdm.font_color,
        ecdm.background_color,
-       ecdm.outline_color
+       ecdm.outline_color,
+       ecdm.shape,
+       ecdm.size
 FROM display_mode dm
 CROSS JOIN entity_class ec
 LEFT JOIN entity_class_display_mode ecdm

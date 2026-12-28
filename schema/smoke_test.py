@@ -1073,8 +1073,8 @@ def main():
     insert("display_mode", "id, name, valid_from_commit", [creator, "creator", c2])
     insert("entity_class_display_mode",
            "display_mode_id, entity_class_id, display_status, display_order,"
-           " font_color, background_color, outline_color, valid_from_commit",
-           [creator, unit, "greyed_out", 7, "FF0000", "00FF00", "#0000ff", c2])
+           " font_color, background_color, outline_color, shape, size, valid_from_commit",
+           [creator, unit, "greyed_out", 7, "FF0000", "00FF00", "#0000ff", "dot", "large", c2])
 
     # --- fitness round 2 additions -------------------------------------------
     # semantic seams (T1.2): a QUDT quantity-kind on MW, a codelist member IRI
@@ -1544,18 +1544,30 @@ def main():
     check("dataset_version cookie = last commit id", ver == c3, f"{ver} vs {c3}")
 
     # ---- display mode (Decision 12): round-trip, uniqueness, FK intent
-    disp = {ec: (st, order, fc, bc, oc) for ec, st, order, fc, bc, oc in allrows(
+    disp = {ec: tuple(rest) for ec, *rest in allrows(
         "SELECT entity_class_id, display_status, display_order, font_color, background_color,"
-        " outline_color FROM entity_class_display('creator')")}
-    check("display mode: greyed class returns status/order/colours under creator",
-          disp.get(unit) == ("greyed_out", 7, "FF0000", "00FF00", "#0000ff"),
+        " outline_color, shape, size FROM entity_class_display('creator')")}
+    check("display mode: greyed class returns status/order/colours/shape/size under creator",
+          disp.get(unit) == ("greyed_out", 7, "FF0000", "00FF00", "#0000ff", "dot", "large"),
           str(disp.get(unit)))
     check("display mode: class with no ecdm row defaults to visible + own display_order",
-          disp.get(node) == ("visible", None, None, None, None), str(disp.get(node)))
+          disp.get(node) == ("visible", None, None, None, None, None, None), str(disp.get(node)))
     cols = [r[0] for r in allrows("DESCRIBE SELECT * FROM entity_class_display('creator')")]
-    check("entity_class_display: outline_color is column 8, columns 1-7 unchanged",
+    check("entity_class_display: outline_color column 8, shape 9, size 10, 1-7 unchanged",
           cols == ["display_mode", "entity_class_id", "entity_class", "display_status",
-                   "display_order", "font_color", "background_color", "outline_color"], str(cols))
+                   "display_order", "font_color", "background_color", "outline_color", "shape",
+                   "size"],
+          str(cols))
+    con.execute("BEGIN")
+    try:
+        con.execute("UPDATE entity_class_display_mode SET shape = 'any word', size = 'any word'"
+                    " WHERE display_mode_id = ? AND entity_class_id = ?", [creator, unit])
+        shape_free, shape_err = True, ""
+    except duckdb.Error as e:
+        shape_free, shape_err = False, str(e)
+    con.execute("ROLLBACK")
+    check("entity_class_display_mode.shape and size have no CHECK (the writer checks them)",
+          shape_free, shape_err)
     try:
         con.execute("BEGIN")
         con.execute(

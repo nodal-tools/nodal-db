@@ -43,16 +43,6 @@ pub(crate) fn canonical_word(words: &[&'static str], s: &str) -> Option<&'static
     words.iter().copied().find(|w| *w == f)
 }
 
-/// The stored form of a shape (see [`canonical_word`]).
-pub(crate) fn canonical_shape(s: &str) -> Option<&'static str> {
-    canonical_word(CLASS_SHAPES, s)
-}
-
-/// The stored form of a size (see [`canonical_word`]).
-pub(crate) fn canonical_size(s: &str) -> Option<&'static str> {
-    canonical_word(CLASS_SIZES, s)
-}
-
 /// The words of a list for a message: `hexagon or dot`, `small, normal or
 /// large`.
 pub(crate) fn expected_words(words: &[&str]) -> String {

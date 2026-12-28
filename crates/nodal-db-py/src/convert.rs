@@ -1051,6 +1051,8 @@ pub(crate) fn structural_change_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Stru
             font_color: patch_str(obj, "font_color")?,
             background_color: patch_str(obj, "background_color")?,
             outline_color: patch_str(obj, "outline_color")?,
+            shape: patch_str(obj, "shape")?,
+            size: patch_str(obj, "size")?,
         },
         "set_class_direction" => StructuralChange::SetClassDirection {
             class: req_str(obj, &op, "class")?,

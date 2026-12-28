@@ -1245,6 +1245,41 @@ def test_display_mode_and_class_display_ops_and_verbs(db):
         db.set_class_display("default", "node", fill="000000", user="t")
 
 
+def test_class_shape_and_size_op_and_verb(db):
+    """Shape and size of a class: the op keys and the verb keywords
+    `shape` / `size` (absent keeps, None clears; any case, stored in lower
+    case); a word outside the list is an ApiError naming the words."""
+    db.ensure_class("connection", user="t")
+    db.create_display_mode("default", user="t")
+
+    def shape_size():
+        return db.query(
+            "SELECT shape, size FROM entity_class_display('default') "
+            "WHERE entity_class = 'connection'"
+        ).read_all().to_pylist()
+
+    rep = db.commit_structural(
+        [{"op": "set_class_display", "mode": "default", "class": "connection",
+          "shape": "Dot"}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "created"
+    assert shape_size() == [{"shape": "dot", "size": None}]
+    db.set_class_display("default", "connection", size="LARGE", user="t")
+    assert shape_size() == [{"shape": "dot", "size": "large"}]
+    n = commit_count(db)
+    db.set_class_display("default", "connection", shape="dot", user="t")
+    assert commit_count(db) == n
+    db.set_class_display("default", "connection", shape=None, user="t")
+    assert shape_size() == [{"shape": None, "size": "large"}]
+    with pytest.raises(nodal_db.ApiError, match="expected hexagon or dot"):
+        db.set_class_display("default", "connection", shape="blob", user="t")
+    with pytest.raises(nodal_db.ApiError, match="expected small, normal or large"):
+        db.set_class_display("default", "connection", size="huge", user="t")
+    db.set_class_display("default", "connection", size=None, user="t")
+    assert shape_size() == [{"shape": None, "size": None}]
+
+
 def test_class_direction_op_and_verb(db):
     """Arc direction: the op dict ({"default", "parameter", "values"}; None
     drops the rule) and the own-commit verb, read back from class_direction;

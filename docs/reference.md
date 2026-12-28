@@ -50,7 +50,7 @@ exactly that id, else they raise `Stale` with nothing written.
 | `set_entity_location(class_name, entity, *, user, **fields)` | Patch an entity's geographic location: keywords `lat`, `lon`, `alt`, `shape` (left out keeps, `None` clears). |
 | `set_entity_layout(class_name, entity, position, *, user)` | Set an entity's graph position `(x, y)`, or clear it with `None`. |
 | `create_display_mode(name, *, description=None, user)` | Create a display mode if absent; returns its id. |
-| `set_class_display(mode, class_name, *, user, **fields)` | Patch a class's presentation in an existing display mode: keywords `display_status` (`"visible"`, `"hidden"`, `"greyed_out"`; `None` keeps), `display_order`, `font_color`, `background_color`, `outline_color`, `shape` (`"hexagon"`, `"dot"`), `size` (`"small"`, `"normal"`, `"large"`) (left out keeps, `None` clears). |
+| `set_class_display(mode, class_name, *, user, **fields)` | Patch a class's presentation in an existing display mode: keywords `display_status` (`"visible"`, `"hidden"`, `"greyed_out"`; `None` keeps), `display_order`, `font_color`, `background_color`, `outline_color`, `shape` (`"hexagon"`, `"dot"`, `"hidden"`), `size` (`"small"`, `"normal"`, `"large"`), `badge` (`"on"`, `"off"`) (left out keeps, `None` clears). |
 | `set_class_direction(class_name, direction, *, user)` | Set a class's arc-direction rule to exactly `direction` (`{"default", "parameter"?, "dimension"?, "values"?: [{"value", "direction"}]}`), or drop it with `None`. |
 | `drop_value_list(name, *, user)` | Drop a value list that no definition binds. |
 | `stamp_template_identity(name, version, *, allow_overwrite=False, user)` | Record `template_name` and `template_version`; a different existing stamp needs `allow_overwrite=True`. |
@@ -171,7 +171,7 @@ dicts in Python; the Rust types are in `nodal_db_core::types`.
 | `set_entity_location` | `class`, `entity`, `lat`?, `lon`?, `alt`?, `shape`? (left out keeps the field, `None` clears it) |
 | `set_entity_layout` | `class`, `entity`, `position` (`(x, y)`; `None` clears; the key is required) |
 | `create_display_mode` | `name`, `description`? |
-| `set_class_display` | `mode`, `class`, `display_status`? (`"visible"`, `"hidden"`, `"greyed_out"`; left out or `None` keeps), `display_order`?, `font_color`?, `background_color`?, `outline_color`?, `shape`?, `size`? (left out keeps, `None` clears) |
+| `set_class_display` | `mode`, `class`, `display_status`? (`"visible"`, `"hidden"`, `"greyed_out"`; left out or `None` keeps), `display_order`?, `font_color`?, `background_color`?, `outline_color`?, `shape`?, `size`?, `badge`? (left out keeps, `None` clears) |
 | `set_class_direction` | `class`, `direction` (required: `{"default", "parameter"?, "dimension"?, "values"?: [{"value", "direction"}]}`, or `None` to drop the rule) |
 | `rename_class` | `current`, `new_name`, `description`?, `allow_on_template`? |
 | `create_parameter` | `class`, `name`, `types`? (list of type dicts, as `ensure_parameter`), `value_list`?, `description`? |
@@ -323,7 +323,7 @@ every database a command opens.
 | `extract SRC DEST [--as-of N] [--note] [--user]` | Write a history-free copy into a new file |
 | `class set-role DB CLASS ROLE [--allow-role-mismatch] [--user]` | Set a class's role (`plain`, `group`, `requires`, `excludes`, `membership` or `membership_param`); leaving a link role with entities needs `--allow-role-mismatch` |
 | `class set-relevance DB CLASS --positions P,… [--within CLASS:Q,…]… [--user]` | Set a class's relevance rule on the positions (no `--within` drops it) |
-| `class set-display DB CLASS [--mode M] [--create-mode] [--display-status S] [--display-order N\|none] [--font-color C\|none] [--background-color C\|none] [--outline-color C\|none] [--shape hexagon\|dot\|none] [--size small\|normal\|large\|none] [--user]` | Set a class's visibility, order, colours (`RRGGBB` or `#RRGGBB`), shape and size in a display mode (default `default`); a left-out option keeps the value, `none` clears it |
+| `class set-display DB CLASS [--mode M] [--create-mode] [--display-status S] [--display-order N\|none] [--font-color C\|none] [--background-color C\|none] [--outline-color C\|none] [--shape hexagon\|dot\|hidden\|none] [--size small\|normal\|large\|none] [--badge on\|off\|none] [--user]` | Set a class's visibility, order, colours (`RRGGBB` or `#RRGGBB`), shape, size and badge in a display mode (default `default`); a left-out option keeps the value, `none` clears it |
 | `class set-direction DB CLASS [--default D] [--parameter P] [--dimension K] [--map KIND:VALUE=D]… [--user]` | Declare a class's arc direction (`none`, `forward`, `reverse`, `both`): fixed, or mapped from the string, bool or int values of a parameter of the class, or with `--dimension K` of the class at dimension K (`--map string:unidirectional=forward`); the rule replaces the class's rule, and `none` alone drops it |
 | `maintain compact DB [--if-needed [--growth F] [--max-commits N]]` | Rewrite the file densely packed |
 | `maintain refresh-views DB [--check \| --allow-downgrade]` | Replace an older read surface; `--check` only reports; `--allow-downgrade` also replaces a newer one (development only) |

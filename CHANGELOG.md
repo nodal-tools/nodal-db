@@ -7,17 +7,17 @@ release copies its section of this file as its release notes.
 
 ## [Unreleased] (0.2.0)
 
-**Breaking: schema version 12.** Files made by 0.1.0 (schema 8), or by a
-development build of 0.2.0 (schema 9, 10 or 11), cannot be written, compacted
+**Breaking: schema version 13.** Files made by 0.1.0 (schema 8), or by a
+development build of 0.2.0 (schema 9, 10, 11 or 12), cannot be written, compacted
 or extracted by this release: re-create them (`nodal-db init`, then import
 the data again). There is no migration before 1.0.0. Read-surface
 contract 3.11 (`contract_major` 3, `revision` 11): the `entity_class`
 mirrors gain a column (`role`), the `entity_class_display_mode` mirrors
-gain `outline_color`, `shape` and `size`, the new `relevance_rule`, `entity_layout` and
+gain `outline_color`, `shape`, `size` and `badge`, the new `relevance_rule`, `entity_layout` and
 `direction_rule` tables have mirrors, and the `membership` mirrors go
 with their table (these go with the schema version); the stable view
 `entity_details` is new and `entity_class_display` gains columns 8 to
-10, `outline_color`, `shape` and `size`; `realizes_edge` is replaced by `requires_edge`, the
+11, `outline_color`, `shape`, `size` and `badge`; `realizes_edge` is replaced by `requires_edge`, the
 membership views are removed, and `scenario_contents` and
 `scenario_diff` change their columns (breaking, hence contract 3).
 Summary for 0.1.0 users: group membership is now stored as N-D entities
@@ -25,7 +25,7 @@ of classes with the new `membership` roles, a group's deactivation no
 longer switches its members off, refinement links became `requires`
 links with the reverse orientation, classes can declare relevance
 rules that every save must satisfy, and the core writes and serves entity
-locations, graph positions, class colours, shapes and sizes and arc
+locations, graph positions, class colours, shapes, sizes and badges and arc
 direction (for an editor's entity table and network graph), none of which blocks a delete.
 
 ### Added
@@ -283,6 +283,20 @@ direction (for an editor's entity table and network graph), none of which blocks
   when present; `template export` writes them (an unknown stored word is
   left out with a warning). Compaction and the extract carry them; a
   display row never blocks a delete.
+- **The shape `hidden` and a class badge** (schema 13). `CLASS_SHAPES`
+  gains `hidden`: no mark in a graph (a relation such an entity is in the
+  middle of is drawn as a plain line, and the entity is reached through
+  it); it is not the display status `hidden`. A new column
+  `entity_class_display_mode.badge` (`on` or `off`; NULL = not declared,
+  which a client draws as `off`), built like `size`: checked against
+  `types::CLASS_BADGES` (no CHECK), independent of the other display
+  fields, column 11 of `entity_class_display(mode_name)`, the
+  `SetClassDisplay` field `badge`, the Python op key and keyword `badge`,
+  `nodal-db class set-display --badge on|off|none`, and the template
+  class key `badge` (absent = no opinion, `none` removes, `null`
+  refused; in the content hash only when present; written by `template
+  export`). Compaction and the extract carry it; it never blocks a
+  delete.
 
 ### Changed
 

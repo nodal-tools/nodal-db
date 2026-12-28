@@ -377,7 +377,7 @@ fn set_display_sets_and_clears_shape_and_size() {
         !ok && err.contains("size \"huge\" is not a size (expected small, normal or large)"),
         "{err}"
     );
-    let (ok, out, err) = disp(&["connection", "--shape", "none"]);
+    let (ok, out, err) = disp(&["connection", "--shape", "NONE"]);
     assert!(ok && out.contains(": set"), "{out}{err}");
     assert_eq!(read(), (None, some("large")));
     let (ok, out, err) = disp(&["connection", "--size", "none"]);

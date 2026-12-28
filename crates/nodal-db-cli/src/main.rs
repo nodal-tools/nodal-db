@@ -1211,10 +1211,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     })
                 })
                 .transpose()?;
-            // Left out keeps, "none" clears.
+            // Left out keeps, "none" (any case, as the words) clears.
             let patch = |v: Option<String>| match v {
                 None => Patch::Keep,
-                Some(s) if s == "none" => Patch::Clear,
+                Some(s) if nodal_db_core::types::fold(&s) == "none" => Patch::Clear,
                 Some(s) => Patch::Set(s),
             };
             let display_order = match patch(display_order) {

@@ -369,7 +369,7 @@ fn set_display_sets_and_clears_shape_and_size() {
     assert!(ok && out.contains(": unchanged"), "{out}{err}");
     let (ok, _, err) = disp(&["connection", "--shape", "blob"]);
     assert!(
-        !ok && err.contains("shape \"blob\" is not a shape (expected hexagon or dot)"),
+        !ok && err.contains("shape \"blob\" is not a shape (expected hexagon, dot or hidden)"),
         "{err}"
     );
     let (ok, _, err) = disp(&["connection", "--size", "huge"]);
@@ -381,6 +381,55 @@ fn set_display_sets_and_clears_shape_and_size() {
     assert!(ok && out.contains(": set"), "{out}{err}");
     assert_eq!(read(), (None, some("large")));
     let (ok, out, err) = disp(&["connection", "--size", "none"]);
+    assert!(ok && out.contains(": cleared"), "{out}{err}");
+    assert_eq!(read(), (None, None));
+}
+
+/// Schema 13: `--shape hidden` and `--badge on|off|none`: left out keeps,
+/// `none` (any case) clears, any case, other words refused naming the
+/// words.
+#[test]
+fn set_display_sets_a_hidden_shape_and_a_badge() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("d.duckdb");
+    let (ok, _, err) = run(bin().arg("init").arg(&db));
+    assert!(ok, "{err}");
+    ensure_class(&db, "connection", &[], "t").unwrap();
+    let disp = |args: &[&str]| run(bin().args(["class", "set-display"]).arg(&db).args(args));
+    let read = || -> (Option<String>, Option<String>) {
+        let conn = Connection::open(&db).unwrap();
+        let r = conn
+            .query_row(
+                "SELECT shape, badge FROM entity_class_display('default') \
+                 WHERE entity_class = 'connection'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        conn.close().unwrap();
+        r
+    };
+    let some = |s: &str| Some(s.to_string());
+    let (ok, out, err) = disp(&["connection", "--create-mode", "--shape", "Hidden"]);
+    assert!(ok && out.contains(": set"), "{out}{err}");
+    assert_eq!(read(), (some("hidden"), None));
+    let (ok, out, err) = disp(&["connection", "--badge", "ON"]);
+    assert!(ok && out.contains(": set"), "{out}{err}");
+    assert_eq!(read(), (some("hidden"), some("on")));
+    let (ok, out, err) = disp(&["connection", "--badge", "on"]);
+    assert!(ok && out.contains(": unchanged"), "{out}{err}");
+    let (ok, out, err) = disp(&["connection", "--badge", "off"]);
+    assert!(ok && out.contains(": set"), "{out}{err}");
+    assert_eq!(read(), (some("hidden"), some("off")));
+    let (ok, _, err) = disp(&["connection", "--badge", "yes"]);
+    assert!(
+        !ok && err.contains("badge \"yes\" is not a badge (expected on or off)"),
+        "{err}"
+    );
+    let (ok, out, err) = disp(&["connection", "--shape", "none"]);
+    assert!(ok && out.contains(": set"), "{out}{err}");
+    assert_eq!(read(), (None, some("off")));
+    let (ok, out, err) = disp(&["connection", "--badge", "None"]);
     assert!(ok && out.contains(": cleared"), "{out}{err}");
     assert_eq!(read(), (None, None));
 }

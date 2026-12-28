@@ -327,10 +327,19 @@ pub struct Class {
         skip_serializing_if = "Option::is_none"
     )]
     pub size: Option<String>,
+    /// Whether a graph marks them with a badge (`badge:`): a word of
+    /// [`crate::types::CLASS_BADGES`], with the rules of `shape`
+    /// (`badge: none` removes it).
+    #[serde(
+        default,
+        deserialize_with = "de_badge",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub badge: Option<String>,
 }
 
-/// The template word that removes a class's `shape` or `size` (reserved:
-/// never a shape or a size).
+/// The template word that removes a class's `shape`, `size` or `badge`
+/// (reserved: never one of their words).
 pub const REMOVE_WORD: &str = "none";
 
 /// A present key's value. A null is refused, so it cannot be mistaken for
@@ -366,17 +375,23 @@ fn de_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::
     de_present(d, "size", REMOVE_WORD)
 }
 
-/// The `shape` and `size` keys of a class: (key, value, the word list).
+fn de_badge<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    de_present(d, "badge", REMOVE_WORD)
+}
+
+/// The `shape`, `size` and `badge` keys of a class: (key, value, the word
+/// list).
 pub(crate) fn class_words(
     c: &Class,
-) -> [(&'static str, &Option<String>, &'static [&'static str]); 2] {
+) -> [(&'static str, &Option<String>, &'static [&'static str]); 3] {
     [
         ("shape", &c.shape, crate::types::CLASS_SHAPES),
         ("size", &c.size, crate::types::CLASS_SIZES),
+        ("badge", &c.badge, crate::types::CLASS_BADGES),
     ]
 }
 
-/// The value a declared `shape` / `size` asks for: `None` for the removal
+/// The value a declared `shape` / `size` / `badge` asks for: `None` for the removal
 /// `none`, else the word in its stored form (as written when it is not a
 /// word of `words`; `validate` refuses that).
 pub(crate) fn wanted_word(v: &str, words: &[&'static str]) -> Option<String> {
@@ -1282,11 +1297,13 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
                 }
             }
         }
-        // Shape and size words (and `none`) in lower case, so spellings
-        // hash alike; any other word stays as written for `validate`.
+        // Shape, size and badge words (and `none`) in lower case, so
+        // spellings hash alike; any other word stays as written for
+        // `validate`.
         for (v, words) in [
             (&mut c.shape, crate::types::CLASS_SHAPES),
             (&mut c.size, crate::types::CLASS_SIZES),
+            (&mut c.badge, crate::types::CLASS_BADGES),
         ] {
             if let Some(v) = v {
                 *v = wanted_word(v, words).unwrap_or_else(|| REMOVE_WORD.to_string());
@@ -2930,8 +2947,8 @@ pub fn normalized_model(t: &Template) -> Value {
             if let Some(d) = &c.direction {
                 m.insert("direction".into(), direction_json(d));
             }
-            // Shape and size only when declared (`none` included: it is
-            // the explicit removal).
+            // Shape, size and badge only when declared (`none` included:
+            // it is the explicit removal).
             for (key, v, _) in class_words(c) {
                 opt(&mut m, key, v);
             }

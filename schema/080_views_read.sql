@@ -806,9 +806,10 @@ WHERE _cd_r.valid_to_commit IS NULL;
 -- visible + its own display_order (greyed-not-hidden means a class is never
 -- dropped from the list). Colours: font_color (text), background_color
 -- (fill), outline_color; NULL where unset. shape (column 9): how a graph
--- draws the class's entities (`hexagon`, `dot`); size (column 10): how large
--- (`small`, `normal`, `large`); NULL = not declared. Any interface renders this
--- without tool-specific knowledge. Views take no parameters, so this is a
+-- draws the class's entities (`hexagon`, `dot`, `hidden`); size (column 10):
+-- how large (`small`, `normal`, `large`); badge (column 11): whether it marks
+-- them with a badge (`on`, `off`); NULL = not declared. Any interface renders
+-- this without tool-specific knowledge. Views take no parameters, so this is a
 -- MACRO (cf. the *_asof macros / read_parameter).
 -- @surface: stable
 CREATE MACRO entity_class_display(mode_name) AS TABLE
@@ -821,7 +822,8 @@ SELECT dm.name                                        AS display_mode,
        ecdm.background_color,
        ecdm.outline_color,
        ecdm.shape,
-       ecdm.size
+       ecdm.size,
+       ecdm.badge
 FROM display_mode dm
 CROSS JOIN entity_class ec
 LEFT JOIN entity_class_display_mode ecdm

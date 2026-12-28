@@ -33,11 +33,13 @@ CREATE UNIQUE INDEX uq_display_mode_name ON display_mode (cur_name);
 -- background (fill) and outline colours are hex strings, written by the core
 -- as `#rrggbb` (no CHECK: the writer checks the form). `shape` is how a graph
 -- draws the class's entities: a word the writer checks against its list
--- (`hexagon`, `dot`; stored in lower case), no CHECK, so a new shape is one
--- more word in the code, not a schema change; NULL = not declared (the
--- client's default). It is not `entity_location.shape`, which is a geometry.
+-- (`hexagon`, `dot`, `hidden`; stored in lower case; `hidden` = no mark,
+-- not the display status), no CHECK, so a new shape is one more word in the
+-- code, not a schema change; NULL = not declared (the client's default). It is not `entity_location.shape`, which is a geometry.
 -- `size` is how large a graph draws them, checked the same way (`small`,
--- `normal`, `large`); NULL = not declared (`normal`). Shape and size are
+-- `normal`, `large`); NULL = not declared (`normal`). `badge` is whether a
+-- graph marks them with a badge, checked the same way (`on`, `off`); NULL =
+-- not declared (the client draws `off`). Shape, size and badge are
 -- independent. None of these ever blocks a class delete; they close with the
 -- class.
 CREATE TABLE entity_class_display_mode (
@@ -50,6 +52,7 @@ CREATE TABLE entity_class_display_mode (
   outline_color     VARCHAR,
   shape             VARCHAR,   -- how a graph draws the class's entities; NULL = not declared
   size              VARCHAR,   -- how large a graph draws them; NULL = not declared (normal)
+  badge             VARCHAR,   -- whether a graph marks them with a badge; NULL = not declared (off)
   valid_from_commit BIGINT NOT NULL REFERENCES commit(id),
   valid_to_commit   BIGINT REFERENCES commit(id),
   version           INTEGER  NOT NULL DEFAULT 1,

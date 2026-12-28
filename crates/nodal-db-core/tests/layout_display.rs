@@ -531,7 +531,8 @@ fn class_display_has_the_outline_colour_as_column_8() {
             "background_color",
             "outline_color",
             "shape",
-            "size"
+            "size",
+            "badge"
         ]
     );
     let got = rows(

@@ -22,9 +22,8 @@ use nodal_db_core::extract::{extract, ExtractOpts};
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::types::{
     DisplayStatus, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
-    Patch, PurgeRequest, PurgeScope, StructuralChange as SC, StructuralEffect as E,
-    StructuralKind, WarningKind, WriteOptions, WriteReport, CLASS_SHAPES,
-    CLASS_SIZES,
+    Patch, PurgeRequest, PurgeScope, StructuralChange as SC, StructuralEffect as E, StructuralKind,
+    WarningKind, WriteOptions, WriteReport, CLASS_SHAPES, CLASS_SIZES,
 };
 
 const U: &str = "tester";
@@ -1080,7 +1079,9 @@ fn a_class_set_in_the_call_survives_a_classes_purge() {
 fn shape_col(db: &Path, class: &str) -> String {
     let r = rows(
         db,
-        &format!("SELECT shape FROM entity_class_display('default') WHERE entity_class = '{class}'"),
+        &format!(
+            "SELECT shape FROM entity_class_display('default') WHERE entity_class = '{class}'"
+        ),
     );
     assert_eq!(r.len(), 1, "{class}: {r:?}");
     r[0][0].clone()
@@ -1223,7 +1224,9 @@ fn shape_words_fold_case_and_others_are_refused() {
     save(&db, vec![set_shape("unit", "HeXaGoN")]);
     assert_eq!(shape_col(&db, "unit"), "hexagon");
     let head = head_commit(&db).unwrap();
-    for bad in ["blob", "", "none", "None", " dot", "dot ", "hex agon", "circle"] {
+    for bad in [
+        "blob", "", "none", "None", " dot", "dot ", "hex agon", "circle",
+    ] {
         // In a call with a valid change first: the whole call is refused.
         let m = api_msg(
             try_save(
@@ -1272,10 +1275,17 @@ fn a_size_works_like_a_shape_and_independently() {
     // Independent of the shape: a dot with a size.
     save(&db, vec![set_shape("node", "dot")]);
     save(&db, vec![set_size("node", "small")]);
-    assert_eq!((shape_col(&db, "node"), size_col(&db, "node")), ("dot".into(), "small".into()));
+    assert_eq!(
+        (shape_col(&db, "node"), size_col(&db, "node")),
+        ("dot".into(), "small".into())
+    );
     let r = save(&db, vec![shape("node", Patch::Clear)]);
     assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Updated)]);
-    assert_eq!(size_col(&db, "node"), "small", "clearing the shape keeps the size");
+    assert_eq!(
+        size_col(&db, "node"),
+        "small",
+        "clearing the shape keeps the size"
+    );
     let r = save(&db, vec![size("node", Patch::Clear)]);
     assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Cleared)]);
     assert_eq!(current_rows(&db), 0);
@@ -1379,7 +1389,10 @@ fn an_unknown_stored_shape_survives_other_changes() {
 fn the_macro_has_shape_and_size_as_columns_9_and_10() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    save(&db, vec![set_shape("link", "dot"), set_size("link", "small")]);
+    save(
+        &db,
+        vec![set_shape("link", "dot"), set_size("link", "small")],
+    );
     let cols: Vec<String> = rows(
         &db,
         "DESCRIBE SELECT * FROM entity_class_display('default')",
@@ -1446,7 +1459,10 @@ fn the_macro_has_shape_and_size_as_columns_9_and_10() {
 fn a_shape_never_blocks_a_class_delete() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
-    save(&db, vec![set_shape("link", "dot"), set_size("link", "large")]);
+    save(
+        &db,
+        vec![set_shape("link", "dot"), set_size("link", "large")],
+    );
     let key = ObjectDeleteKey {
         kind: ObjectKind::Class,
         class: None,

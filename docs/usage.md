@@ -1299,7 +1299,7 @@ classes:
     colors: {fill: "#ffe0b0"}
     shape: dot
     size: small
-    badge: on
+    badge: "on"
   - name: connection__node__node
     dimensions: [connection, node, node]
     colors: {text: "#000000", fill: FFE0B0, outline: "#804000"}
@@ -1319,7 +1319,10 @@ size and badge, in the display mode `default` (the apply creates the mode
 when a colour, a shape, a size or a badge needs it). The checks are those
 above: colours are `RRGGBB` or `#RRGGBB` (a template hashes the same
 whichever spelling it uses), a shape, a size or a badge is one of its
-words in any case (`Dot` and `dot` hash the same), and the direction's
+words in any case (`Dot` and `dot` hash the same; nodal-db reads a plain
+`on` or `off` as the word, but quote them, `badge: "off"`, if another
+YAML tool reads or rewrites the file: YAML 1.1 readers such as PyYAML
+take them for booleans, and `false` is not a badge), and the direction's
 parameter must be one
 the template declares on the class, with values of its declared kinds
 and in its value list. With `dimension: k` the parameter is one the

@@ -261,12 +261,12 @@ direction (for an editor's entity table and network graph), none of which blocks
     every rule naming it; `rename_list_member` renames the member in the
     rules that map it.
   - Presentation rows no longer block deletes: see "Changed".
-- **Class shape and size** (schema 12; for a network graph that draws
+- **Class shape and size** (for a network graph that draws
   some classes' entities as small marks, such as a `connection` standing
   in the middle of its line). New columns
   `entity_class_display_mode.shape` (how a graph draws the class's
   entities: `hexagon` = a hexagon with the name inside, `dot` = a small
-  mark without a label box) and `size` (how large: `small`, `normal`,
+  mark without a label box, `hidden` = no mark, see below) and `size` (how large: `small`, `normal`,
   `large`); NULL = not declared, the client's default (`normal` for the
   size). No CHECK: the core checks the words against
   `types::CLASS_SHAPES` and `types::CLASS_SIZES` (any case, stored in
@@ -277,13 +277,13 @@ direction (for an editor's entity table and network graph), none of which blocks
   (a row with only a shape or a size is a row; refused words name the
   class, the column and the words), the Python op keys and method
   keywords `shape` and `size`, and `nodal-db class set-display --shape
-  hexagon|dot|none --size small|normal|large|none`. Template classes take
+  hexagon|dot|hidden|none --size small|normal|large|none`. Template classes take
   the keys `shape` and `size` beside `colors`, with its rules: absent = no
   opinion, `none` removes, `null` is refused; in the content hash only
   when present; `template export` writes them (an unknown stored word is
   left out with a warning). Compaction and the extract carry them; a
   display row never blocks a delete.
-- **The shape `hidden` and a class badge** (schema 13). `CLASS_SHAPES`
+- **The shape `hidden` and a class badge.** `CLASS_SHAPES`
   gains `hidden`: no mark in a graph (a relation such an entity is in the
   middle of is drawn as a plain line, and the entity is reached through
   it); it is not the display status `hidden`. A new column

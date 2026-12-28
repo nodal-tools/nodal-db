@@ -7,17 +7,17 @@ release copies its section of this file as its release notes.
 
 ## [Unreleased] (0.2.0)
 
-**Breaking: schema version 11.** Files made by 0.1.0 (schema 8), or by a
-development build of 0.2.0 (schema 9 or 10), cannot be written, compacted
+**Breaking: schema version 12.** Files made by 0.1.0 (schema 8), or by a
+development build of 0.2.0 (schema 9, 10 or 11), cannot be written, compacted
 or extracted by this release: re-create them (`nodal-db init`, then import
 the data again). There is no migration before 1.0.0. Read-surface
 contract 3.11 (`contract_major` 3, `revision` 11): the `entity_class`
 mirrors gain a column (`role`), the `entity_class_display_mode` mirrors
-gain `outline_color`, the new `relevance_rule`, `entity_layout` and
+gain `outline_color`, `shape` and `size`, the new `relevance_rule`, `entity_layout` and
 `direction_rule` tables have mirrors, and the `membership` mirrors go
 with their table (these go with the schema version); the stable view
-`entity_details` is new and `entity_class_display` gains a column 8,
-`outline_color`; `realizes_edge` is replaced by `requires_edge`, the
+`entity_details` is new and `entity_class_display` gains columns 8 to
+10, `outline_color`, `shape` and `size`; `realizes_edge` is replaced by `requires_edge`, the
 membership views are removed, and `scenario_contents` and
 `scenario_diff` change their columns (breaking, hence contract 3).
 Summary for 0.1.0 users: group membership is now stored as N-D entities
@@ -25,8 +25,8 @@ of classes with the new `membership` roles, a group's deactivation no
 longer switches its members off, refinement links became `requires`
 links with the reverse orientation, classes can declare relevance
 rules that every save must satisfy, and the core writes and serves entity
-locations, graph positions, class colours and arc direction (for an
-editor's entity table and network graph), none of which blocks a delete.
+locations, graph positions, class colours, shapes and sizes and arc
+direction (for an editor's entity table and network graph), none of which blocks a delete.
 
 ### Added
 
@@ -261,6 +261,28 @@ editor's entity table and network graph), none of which blocks a delete.
     every rule naming it; `rename_list_member` renames the member in the
     rules that map it.
   - Presentation rows no longer block deletes: see "Changed".
+- **Class shape and size** (schema 12; for a network graph that draws
+  some classes' entities as small marks, such as a `connection` standing
+  in the middle of its line). New columns
+  `entity_class_display_mode.shape` (how a graph draws the class's
+  entities: `hexagon` = a hexagon with the name inside, `dot` = a small
+  mark without a label box) and `size` (how large: `small`, `normal`,
+  `large`); NULL = not declared, the client's default (`normal` for the
+  size). No CHECK: the core checks the words against
+  `types::CLASS_SHAPES` and `types::CLASS_SIZES` (any case, stored in
+  lower case; `none` is reserved), so a new word is not a schema change;
+  a stored word the build does not know is kept. Shape and size are
+  independent. `entity_class_display(mode_name)` returns them as columns
+  9 and 10. `SetClassDisplay` gains the `Patch` fields `shape` and `size`
+  (a row with only a shape or a size is a row; refused words name the
+  class, the column and the words), the Python op keys and method
+  keywords `shape` and `size`, and `nodal-db class set-display --shape
+  hexagon|dot|none --size small|normal|large|none`. Template classes take
+  the keys `shape` and `size` beside `colors`, with its rules: absent = no
+  opinion, `none` removes, `null` is refused; in the content hash only
+  when present; `template export` writes them (an unknown stored word is
+  left out with a warning). Compaction and the extract carry them; a
+  display row never blocks a delete.
 
 ### Changed
 

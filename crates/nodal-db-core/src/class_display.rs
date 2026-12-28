@@ -1,6 +1,6 @@
 //! The writers of display modes (`display_mode`) and of a class's
-//! presentation in a mode (`entity_class_display_mode`: status, order and
-//! colours): the appliers of [`StructuralChange::CreateDisplayMode`] and
+//! presentation in a mode (`entity_class_display_mode`: status, order,
+//! colours, shape and size): the appliers of [`StructuralChange::CreateDisplayMode`] and
 //! [`StructuralChange::SetClassDisplay`], the one writer site of each table
 //! (the structural channel and the own-commit verbs both go through them).
 //!
@@ -18,7 +18,7 @@ use duckdb::{params, Connection, OptionalExt};
 use crate::api::{find_entity_class, Found};
 use crate::error::DbError;
 use crate::text::NameFolds;
-use crate::types::{DisplayStatus, Patch, StructuralEffect};
+use crate::types::{fold, DisplayStatus, Patch, StructuralEffect, CLASS_SHAPES, CLASS_SIZES};
 
 const OP: &str = "set_class_display";
 
@@ -35,14 +35,43 @@ pub(crate) fn canonical_color(s: &str) -> Option<String> {
     }
 }
 
+/// The stored form of a word of `words` ([`CLASS_SHAPES`],
+/// [`CLASS_SIZES`]): the word that `s` is in any case (by the name fold);
+/// `None` for anything else (`none`, `""` and words with blanks included).
+pub(crate) fn canonical_word(words: &[&'static str], s: &str) -> Option<&'static str> {
+    let f = fold(s);
+    words.iter().copied().find(|w| *w == f)
+}
+
+/// The words of a list for a message: `hexagon or dot`, `small, normal or
+/// large`.
+pub(crate) fn expected_words(words: &[&str]) -> String {
+    match words.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The word checks of a display change: (column, patch, the list). The
+/// column doubles as the noun of the message (`shape "x" is not a shape`).
+pub(crate) fn word_columns<'a>(
+    shape: &'a Patch<String>,
+    size: &'a Patch<String>,
+) -> [(&'static str, &'a Patch<String>, &'static [&'static str]); 2] {
+    [("shape", shape, CLASS_SHAPES), ("size", size, CLASS_SIZES)]
+}
+
 /// The checks of a display change that need no database (run in
-/// `prepare_structural`): every colour set has the colour form, and the
-/// order fits the INTEGER column. The refusal names the class and the
-/// column.
+/// `prepare_structural`): every colour set has the colour form, the shape
+/// set is a word of [`CLASS_SHAPES`], the size set a word of
+/// [`CLASS_SIZES`], and the order fits the INTEGER column. The refusal
+/// names the class and the column.
 pub(crate) fn validate_display(
     class: &str,
     display_order: &Patch<i64>,
     colors: [(&str, &Patch<String>); 3],
+    words: [(&str, &Patch<String>, &[&'static str]); 2],
 ) -> Result<(), DbError> {
     for (column, p) in colors {
         if let Some(v) = p.set_value() {
@@ -50,6 +79,16 @@ pub(crate) fn validate_display(
                 return Err(DbError::Api(format!(
                     "{OP}: class {class:?}: {column} {v:?} is not a colour \
                      (expected RRGGBB or #RRGGBB, hex digits)"
+                )));
+            }
+        }
+    }
+    for (column, p, list) in words {
+        if let Some(v) = p.set_value() {
+            if canonical_word(list, v).is_none() {
+                return Err(DbError::Api(format!(
+                    "{OP}: class {class:?}: {column} {v:?} is not a {column} (expected {})",
+                    expected_words(list)
                 )));
             }
         }
@@ -111,6 +150,11 @@ struct Display {
     font: Option<String>,
     background: Option<String>,
     outline: Option<String>,
+    /// Kept as stored text: a word this build does not know (a newer
+    /// build's, or raw SQL) survives a change of another field.
+    shape: Option<String>,
+    /// As `shape`.
+    size: Option<String>,
 }
 
 impl Display {
@@ -121,6 +165,8 @@ impl Display {
             && self.font.is_none()
             && self.background.is_none()
             && self.outline.is_none()
+            && self.shape.is_none()
+            && self.size.is_none()
     }
 }
 
@@ -131,6 +177,8 @@ pub(crate) struct DisplayPatch<'a> {
     pub(crate) font_color: &'a Patch<String>,
     pub(crate) background_color: &'a Patch<String>,
     pub(crate) outline_color: &'a Patch<String>,
+    pub(crate) shape: &'a Patch<String>,
+    pub(crate) size: &'a Patch<String>,
 }
 
 /// A colour patch with its value in the stored form (checked by
@@ -138,6 +186,15 @@ pub(crate) struct DisplayPatch<'a> {
 fn color(p: &Patch<String>, cur: Option<String>) -> Option<String> {
     match p {
         Patch::Set(v) => Some(canonical_color(v).unwrap_or_else(|| v.clone())),
+        other => other.clone().apply(cur),
+    }
+}
+
+/// A shape or size patch with its value in the stored form of `words`
+/// (checked by [`validate_display`] before any write).
+fn word(words: &[&'static str], p: &Patch<String>, cur: Option<String>) -> Option<String> {
+    match p {
+        Patch::Set(v) => Some(canonical_word(words, v).map_or_else(|| v.clone(), str::to_string)),
         other => other.clone().apply(cur),
     }
 }
@@ -162,7 +219,7 @@ pub(crate) fn apply_set_class_display(
     let current: Option<(Display, i64, i64)> = conn
         .query_row(
             "SELECT display_status, display_order, font_color, background_color, \
-                    outline_color, version, valid_from_commit \
+                    outline_color, shape, size, version, valid_from_commit \
              FROM entity_class_display_mode WHERE cur_dm = ? AND cur_ec = ?",
             params![mode_id, class_id],
             |r| {
@@ -175,9 +232,11 @@ pub(crate) fn apply_set_class_display(
                         font: r.get(2)?,
                         background: r.get(3)?,
                         outline: r.get(4)?,
+                        shape: r.get(5)?,
+                        size: r.get(6)?,
                     },
-                    r.get(5)?,
-                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
@@ -194,6 +253,8 @@ pub(crate) fn apply_set_class_display(
             old.and_then(|d| d.background.clone()),
         ),
         outline: color(patch.outline_color, old.and_then(|d| d.outline.clone())),
+        shape: word(CLASS_SHAPES, patch.shape, old.and_then(|d| d.shape.clone())),
+        size: word(CLASS_SIZES, patch.size, old.and_then(|d| d.size.clone())),
     };
     let effect = match current {
         None if new.is_default() => StructuralEffect::NoOp,
@@ -210,7 +271,8 @@ pub(crate) fn apply_set_class_display(
             conn.execute(
                 "UPDATE entity_class_display_mode \
                  SET display_status = ?, display_order = ?, font_color = ?, \
-                     background_color = ?, outline_color = ? \
+                     background_color = ?, outline_color = ?, shape = ?, \
+                     size = ? \
                  WHERE cur_dm = ? AND cur_ec = ? AND valid_from_commit = ?",
                 params![
                     new.status.tag(),
@@ -218,6 +280,8 @@ pub(crate) fn apply_set_class_display(
                     new.font.as_deref(),
                     new.background.as_deref(),
                     new.outline.as_deref(),
+                    new.shape.as_deref(),
+                    new.size.as_deref(),
                     mode_id,
                     class_id,
                     c
@@ -247,8 +311,8 @@ fn insert_display_row(
     conn.execute(
         "INSERT INTO entity_class_display_mode \
            (display_mode_id, entity_class_id, display_status, display_order, font_color, \
-            background_color, outline_color, valid_from_commit, version) \
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, \
+            background_color, outline_color, shape, size, valid_from_commit, version) \
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
                 coalesce(?, (SELECT coalesce(max(version), 0) + 1 \
                              FROM entity_class_display_mode \
                              WHERE display_mode_id = ? AND entity_class_id = ?))",
@@ -260,6 +324,8 @@ fn insert_display_row(
             d.font.as_deref(),
             d.background.as_deref(),
             d.outline.as_deref(),
+            d.shape.as_deref(),
+            d.size.as_deref(),
             c,
             version,
             mode_id,

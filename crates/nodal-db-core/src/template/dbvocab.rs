@@ -114,6 +114,10 @@ pub struct DbClass {
     /// (`font_color`), fill (`background_color`), outline
     /// (`outline_color`); all `None` without a row (or without the mode).
     pub colors: [Option<String>; 3],
+    /// The class's shape and size in the display mode `default`, as stored
+    /// (a word this build does not know included); `None` without one.
+    pub shape: Option<String>,
+    pub size: Option<String>,
     /// The class's current arc direction rule, if any.
     pub direction: Option<DbDirection>,
 }
@@ -393,6 +397,8 @@ pub(crate) fn read_vocab(
                     params: BTreeMap::new(),
                     relevance: BTreeMap::new(),
                     colors: [None, None, None],
+                    shape: None,
+                    size: None,
                     direction: None,
                 },
                 r.get::<_, String>(6)?,
@@ -415,7 +421,7 @@ pub(crate) fn read_vocab(
         }
     }
 
-    // --- colours (display mode `default`) ---
+    // --- colours, shape and size (display mode `default`) ---
     v.has_default_mode = conn.query_row(
         "SELECT count(*) FROM display_mode WHERE cur_name = 'default'",
         [],
@@ -423,18 +429,27 @@ pub(crate) fn read_vocab(
     )? > 0;
     {
         let mut stmt = conn.prepare(
-            "SELECT d.entity_class_id, d.font_color, d.background_color, d.outline_color \
+            "SELECT d.entity_class_id, d.font_color, d.background_color, d.outline_color, \
+                    d.shape, d.size \
              FROM entity_class_display_mode d \
              JOIN display_mode m ON m.id = d.display_mode_id AND m.cur_name = 'default' \
              WHERE d.valid_to_commit IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, [r.get(1)?, r.get(2)?, r.get(3)?]))
+            Ok((
+                r.get::<_, i64>(0)?,
+                [r.get(1)?, r.get(2)?, r.get(3)?],
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?;
         for row in rows {
-            let (cid, colors) = row?;
+            let (cid, colors, shape, size) = row?;
             if let Some(kf) = class_by_id.get(&cid) {
-                v.classes.get_mut(kf).unwrap().colors = colors;
+                let c = v.classes.get_mut(kf).unwrap();
+                c.colors = colors;
+                c.shape = shape;
+                c.size = size;
             }
         }
     }

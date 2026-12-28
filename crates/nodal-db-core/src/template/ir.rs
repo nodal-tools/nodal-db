@@ -307,7 +307,31 @@ pub struct Class {
         skip_serializing_if = "Option::is_none"
     )]
     pub direction: Option<DirectionDecl>,
+    /// How a graph draws the class's entities in the display mode
+    /// `default` (`shape:`): a word of [`crate::types::CLASS_SHAPES`] in any
+    /// case, normalized to lower case on load. Absent = no opinion; present
+    /// = exactly this; `shape: none` removes it. A null (a bare `shape:`
+    /// included) is refused.
+    #[serde(
+        default,
+        deserialize_with = "de_shape",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shape: Option<String>,
+    /// How large a graph draws them (`size:`): a word of
+    /// [`crate::types::CLASS_SIZES`], with the rules of `shape`
+    /// (`size: none` removes it).
+    #[serde(
+        default,
+        deserialize_with = "de_size",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub size: Option<String>,
 }
+
+/// The template word that removes a class's `shape` or `size` (reserved:
+/// never a shape or a size).
+pub const REMOVE_WORD: &str = "none";
 
 /// A present key's value. A null is refused, so it cannot be mistaken for
 /// the absent "no opinion" key: `key: ~`, `key: null` and a bare `key:`
@@ -332,6 +356,38 @@ fn de_colors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ClassColor
 
 fn de_direction<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<DirectionDecl>, D::Error> {
     de_present(d, "direction", "{default: none}")
+}
+
+fn de_shape<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    de_present(d, "shape", REMOVE_WORD)
+}
+
+fn de_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    de_present(d, "size", REMOVE_WORD)
+}
+
+/// The `shape` and `size` keys of a class: (key, value, the word list).
+pub(crate) fn class_words(
+    c: &Class,
+) -> [(&'static str, &Option<String>, &'static [&'static str]); 2] {
+    [
+        ("shape", &c.shape, crate::types::CLASS_SHAPES),
+        ("size", &c.size, crate::types::CLASS_SIZES),
+    ]
+}
+
+/// The value a declared `shape` / `size` asks for: `None` for the removal
+/// `none`, else the word in its stored form (as written when it is not a
+/// word of `words`; `validate` refuses that).
+pub(crate) fn wanted_word(v: &str, words: &[&'static str]) -> Option<String> {
+    if crate::types::fold(v) == REMOVE_WORD {
+        None
+    } else {
+        Some(
+            crate::class_display::canonical_word(words, v)
+                .map_or_else(|| v.to_string(), str::to_string),
+        )
+    }
 }
 
 /// A class's colours in the display mode `default`: `text`
@@ -1224,6 +1280,16 @@ pub(crate) fn nfc_names(t: &Template) -> Template {
                 if let Some(canon) = crate::class_display::canonical_color(v) {
                     *v = canon;
                 }
+            }
+        }
+        // Shape and size words (and `none`) in lower case, so spellings
+        // hash alike; any other word stays as written for `validate`.
+        for (v, words) in [
+            (&mut c.shape, crate::types::CLASS_SHAPES),
+            (&mut c.size, crate::types::CLASS_SIZES),
+        ] {
+            if let Some(v) = v {
+                *v = wanted_word(v, words).unwrap_or_else(|| REMOVE_WORD.to_string());
             }
         }
         for p in &mut c.parameters {
@@ -2247,6 +2313,20 @@ pub fn validate(t: &Template) -> Result<Checked<'_>, DbError> {
                 }
             }
         }
+        for (key, v, words) in class_words(c) {
+            if let Some(v) = v {
+                if crate::types::fold(v) != REMOVE_WORD
+                    && crate::class_display::canonical_word(words, v).is_none()
+                {
+                    errs.push(format!(
+                        "class {:?}: {key} {v:?} is not a {key} (expected {}, or \
+                         {REMOVE_WORD} to remove)",
+                        c.name,
+                        crate::class_display::expected_words(words)
+                    ));
+                }
+            }
+        }
         if let Some(d) = &c.direction {
             if let Some(e) = direction_error(t, ci, d, &effective_types) {
                 errs.push(format!("class {:?}: direction: {e}", c.name));
@@ -2849,6 +2929,11 @@ pub fn normalized_model(t: &Template) -> Value {
             }
             if let Some(d) = &c.direction {
                 m.insert("direction".into(), direction_json(d));
+            }
+            // Shape and size only when declared (`none` included: it is
+            // the explicit removal).
+            for (key, v, _) in class_words(c) {
+                opt(&mut m, key, v);
             }
             let mut params: Vec<&Parameter> = c.parameters.iter().collect();
             params.sort_by_key(|p| fold(&p.name));

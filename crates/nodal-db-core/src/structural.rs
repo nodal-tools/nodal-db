@@ -360,6 +360,8 @@ fn apply_one(
             font_color,
             background_color,
             outline_color,
+            shape,
+            size,
         } => {
             let patch = crate::class_display::DisplayPatch {
                 display_status: *display_status,
@@ -367,6 +369,8 @@ fn apply_one(
                 font_color,
                 background_color,
                 outline_color,
+                shape,
+                size,
             };
             let (id, e) =
                 crate::class_display::apply_set_class_display(conn, c, mode, class, &patch, folds)?;
@@ -3032,6 +3036,8 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
             font_color,
             background_color,
             outline_color,
+            shape,
+            size,
             ..
         } => {
             require_nonempty("display mode", mode)?;
@@ -3044,6 +3050,7 @@ fn validate_change(ch: &StructuralChange) -> Result<(), DbError> {
                     ("background_color", background_color),
                     ("outline_color", outline_color),
                 ],
+                crate::class_display::word_columns(shape, size),
             )
         }
         StructuralChange::SetClassDirection { class, direction } => {

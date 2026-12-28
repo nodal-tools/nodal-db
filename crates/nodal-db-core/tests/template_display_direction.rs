@@ -167,6 +167,8 @@ fn colours(class: &str, font: Option<&str>, fill: Option<&str>, outline: Option<
         font_color: p(font),
         background_color: p(fill),
         outline_color: p(outline),
+        shape: Patch::Keep,
+        size: Patch::Keep,
     }
 }
 
@@ -258,6 +260,8 @@ fn user_edits(db: &Path) {
                 font_color: Patch::Keep,
                 background_color: Patch::Keep,
                 outline_color: Patch::Keep,
+                shape: Patch::Keep,
+                size: Patch::Keep,
             },
             colours("unit", Some("#333333"), None, None),
             colours("extra", None, Some("#444444"), None),
@@ -1051,5 +1055,413 @@ fn a_list_member_rename_rewrites_direction_mappings() {
             "flow_mode string single forward",
             "flow_mode string two_way both",
         ])
+    );
+}
+
+// --- the class shape (core request 2026-12-28, S5) --------------------------
+
+/// connection is drawn as a dot; node has colours; unit has neither key.
+const SH: &str = r##"
+template: {name: shapes, version: "1"}
+classes:
+  - name: node
+    colors: {fill: "#ffe0b0"}
+  - name: connection
+    shape: dot
+  - name: unit
+"##;
+
+/// The `default`-mode shape of `class`.
+fn shape_of(db: &Path, class: &str) -> String {
+    let r = rows(
+        db,
+        &format!(
+            "SELECT shape FROM entity_class_display('default') WHERE entity_class = '{class}'"
+        ),
+    );
+    assert_eq!(r.len(), 1, "{class}: {r:?}");
+    r[0].clone()
+}
+
+fn set_shape(class: &str, v: &str) -> SC {
+    SC::SetClassDisplay {
+        mode: "default".into(),
+        class: class.into(),
+        display_status: None,
+        display_order: Patch::Keep,
+        font_color: Patch::Keep,
+        background_color: Patch::Keep,
+        outline_color: Patch::Keep,
+        shape: Patch::Set(v.into()),
+        size: Patch::Keep,
+    }
+}
+
+/// S5.3, S5.4: the first apply creates the mode for a declared shape and
+/// sets it (plan line); the same template again does nothing.
+#[test]
+fn an_apply_sets_declared_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    let p = plan(&db, &parse_str(SH).unwrap()).unwrap();
+    let shown = p.to_string();
+    assert!(shown.contains("create display mode default"), "{shown}");
+    assert!(
+        shown.contains("set shape of connection (mode default): dot"),
+        "{shown}"
+    );
+    assert!(!shown.contains("set shape of node"), "{shown}");
+    assert!(!shown.contains("set shape of unit"), "{shown}");
+    apply_text(&db, SH);
+    assert_eq!(shape_of(&db, "connection"), "dot");
+    assert_eq!(shape_of(&db, "node"), "NULL");
+    assert_eq!(display(&db, "node"), "visible NULL NULL #ffe0b0 NULL");
+    let again = apply_text(&db, SH);
+    assert!(again.no_op && again.commits.is_empty());
+}
+
+/// S5.3: a shape alone creates the mode; `shape: none` never does.
+#[test]
+fn a_shape_creates_the_mode_and_none_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "a.duckdb");
+    let only = "template: {name: p, version: \"1\"}\nclasses:\n  - name: a\n    shape: Dot\n";
+    let p = plan(&db, &parse_str(only).unwrap()).unwrap();
+    assert!(p.to_string().contains("create display mode default"), "{p}");
+    apply_text(&db, only);
+    assert_eq!(shape_of(&db, "a"), "dot");
+    let db = fresh(dir.path(), "b.duckdb");
+    let none = "template: {name: p, version: \"1\"}\nclasses:\n  - name: a\n    shape: none\n";
+    let p = plan(&db, &parse_str(none).unwrap()).unwrap();
+    assert!(!p.to_string().contains("display mode"), "{p}");
+    assert!(!p.to_string().contains("set shape"), "{p}");
+    apply_text(&db, none);
+    assert_eq!(rows(&db, "SELECT count(*) FROM display_mode"), s(&["0"]));
+}
+
+/// S5.1, S5.2, S5.4: on a file where the user set shapes (and a status and
+/// order), a changed template keeps a class without the key, sets a declared
+/// shape, removes on `none`; `colors: {}` keeps the shape and `shape: none`
+/// keeps the colours; status and order stay. Undeclared classes untouched.
+#[test]
+fn a_changed_template_sets_keeps_and_removes_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    apply_text(&db, SH);
+    save(
+        &db,
+        vec![
+            SC::CreateClass {
+                name: "extra".into(),
+                dims: Vec::new(),
+                description: None,
+                role: None,
+            },
+            set_shape("unit", "hexagon"),
+            set_shape("connection", "hexagon"),
+            set_shape("node", "dot"),
+            set_shape("extra", "dot"),
+            SC::SetClassDisplay {
+                mode: "default".into(),
+                class: "node".into(),
+                display_status: Some(DisplayStatus::Hidden),
+                display_order: Patch::Set(5),
+                font_color: Patch::Keep,
+                background_color: Patch::Keep,
+                outline_color: Patch::Keep,
+                shape: Patch::Keep,
+                size: Patch::Keep,
+            },
+            colours("connection", Some("#010101"), None, None),
+        ],
+    );
+    // node: shape none (colours kept); connection: dot again, colours: {}
+    // (shape set, colours removed); unit: no key.
+    let v2 = bump(SH, "2")
+        .replace(
+            "    colors: {fill: \"#ffe0b0\"}\n",
+            "    colors: {fill: \"#ffe0b0\"}\n    shape: none\n",
+        )
+        .replace("    shape: dot\n", "    shape: dot\n    colors: {}\n");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    let shown = p.to_string();
+    for needle in [
+        "set shape of node (mode default): none",
+        "set shape of connection (mode default): dot",
+        "set colours of connection (mode default): none",
+    ] {
+        assert!(shown.contains(needle), "{needle:?} missing from:\n{shown}");
+    }
+    assert!(!shown.contains("of unit"), "{shown}");
+    assert!(!shown.contains("extra"), "{shown}");
+    assert!(!shown.contains("set colours of node"), "{shown}");
+    apply_text(&db, &v2);
+    assert_eq!(shape_of(&db, "node"), "NULL");
+    assert_eq!(display(&db, "node"), "hidden 5 NULL #ffe0b0 NULL");
+    assert_eq!(shape_of(&db, "connection"), "dot");
+    assert_eq!(display(&db, "connection"), "visible NULL NULL NULL NULL");
+    assert_eq!(shape_of(&db, "unit"), "hexagon");
+    assert_eq!(shape_of(&db, "extra"), "dot");
+    assert!(apply_text(&db, &v2).no_op);
+    // A changed template (a new class) sets the declared shape again; one
+    // with `colors: {}` and no `shape` key keeps the user's shape. (The same
+    // content under a new version is a content-hash no-op.)
+    let v3 = v2.replace(r#"version: "2""#, r#"version: "3""#) + "  - name: other\n";
+    save(&db, vec![set_shape("connection", "hexagon")]);
+    apply_text(&db, &v3);
+    assert_eq!(shape_of(&db, "connection"), "dot");
+    let v4 = v3
+        .replace(r#"version: "3""#, r#"version: "4""#)
+        .replace("    shape: dot\n", "");
+    save(&db, vec![set_shape("connection", "hexagon")]);
+    apply_text(&db, &v4);
+    assert_eq!(
+        shape_of(&db, "connection"),
+        "hexagon",
+        "colors: {{}} keeps it"
+    );
+}
+
+/// S5 table rows 4, S5.5: null and a bare key are refused; an unknown word
+/// names the class and the words.
+#[test]
+fn template_validation_refuses_bad_shapes() {
+    let cases: Vec<(String, &str)> = vec![
+        (
+            SH.replace("shape: dot", "shape: ~"),
+            "shape: null is not allowed; use none to remove",
+        ),
+        (
+            SH.replace("shape: dot", "shape:"),
+            "shape: null is not allowed; use none to remove",
+        ),
+        (
+            SH.replace("shape: dot", "shape: null"),
+            "shape: null is not allowed; use none to remove",
+        ),
+        (
+            SH.replace("shape: dot", "shape: blob"),
+            r#"class "connection": shape "blob" is not a shape (expected hexagon or dot"#,
+        ),
+        (
+            SH.replace("shape: dot", "shape: \"\""),
+            r#"class "connection": shape "" is not a shape"#,
+        ),
+    ];
+    for (text, needle) in cases {
+        let err = validation_error(&text);
+        assert!(err.contains(needle), "{needle:?} not in: {err}");
+    }
+}
+
+/// S5.6: a template without the key keeps its hash; `Dot` and `dot` hash
+/// alike; `shape: none` is in the hash.
+#[test]
+fn shape_spellings_hash_alike_and_none_counts() {
+    let h = |t: &str| template_content_hash(&parse_str(t).unwrap());
+    let base = h(SH);
+    assert_eq!(base, h(&SH.replace("shape: dot", "shape: Dot")));
+    assert_eq!(base, h(&SH.replace("shape: dot", "shape: DOT")));
+    let absent = h(&SH.replace("    shape: dot\n", ""));
+    let none = h(&SH.replace("shape: dot", "shape: none"));
+    let hex = h(&SH.replace("shape: dot", "shape: hexagon"));
+    assert_ne!(base, absent);
+    assert_ne!(base, none);
+    assert_ne!(none, absent);
+    assert_ne!(base, hex);
+    assert_eq!(none, h(&SH.replace("shape: dot", "shape: None")));
+    let m = normalized_model(&parse_str(SAMPLE).unwrap()).to_string();
+    assert!(!m.contains("\"shape\""), "{m}");
+}
+
+/// S5.7: export writes `shape` when set and leaves it out when not; an
+/// unknown stored word is left out with a warning; the export applied to
+/// an empty file gives the same shapes.
+#[test]
+fn export_writes_shapes_and_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "a.duckdb");
+    apply_text(&db, SH);
+    save(&db, vec![set_shape("node", "hexagon")]);
+    let (t, warnings) = export(&db).unwrap();
+    let get = |t: &nodal_db_core::template::ir::Template, n: &str| {
+        t.classes
+            .iter()
+            .find(|c| c.name == n)
+            .unwrap()
+            .shape
+            .clone()
+    };
+    assert_eq!(get(&t, "connection").as_deref(), Some("dot"));
+    assert_eq!(get(&t, "node").as_deref(), Some("hexagon"));
+    assert_eq!(get(&t, "unit"), None);
+    assert!(
+        !warnings.iter().any(|w| w.contains("shape")),
+        "{warnings:?}"
+    );
+    let yaml = nodal_db_core::template::to_yaml(&t).unwrap();
+    assert!(yaml.contains("shape: dot"), "{yaml}");
+    let db2 = fresh(dir.path(), "b.duckdb");
+    apply_text(&db2, &yaml);
+    let sql = "SELECT entity_class, shape FROM entity_class_display('default') \
+               ORDER BY entity_class";
+    assert_eq!(rows(&db, sql), rows(&db2, sql));
+    // An unknown stored word: left out with a warning; the export applies.
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE entity_class_display_mode SET shape = 'star' \
+         WHERE valid_to_commit IS NULL AND entity_class_id = \
+           (SELECT id FROM entity_class WHERE cur_name = 'node')",
+    )
+    .unwrap();
+    conn.close().unwrap();
+    let (t, warnings) = export(&db).unwrap();
+    assert_eq!(get(&t, "node"), None);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("node") && w.contains("\"star\"")),
+        "{warnings:?}"
+    );
+    let yaml = nodal_db_core::template::to_yaml(&t).unwrap();
+    let db3 = fresh(dir.path(), "c.duckdb");
+    apply_text(&db3, &yaml);
+    assert_eq!(shape_of(&db3, "node"), "NULL");
+    assert_eq!(shape_of(&db3, "connection"), "dot");
+}
+
+/// S5.8: a hand-set shape on a template-stamped file needs no flag.
+#[test]
+fn a_hand_set_shape_on_a_stamped_file_needs_no_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    apply_text(&db, SH);
+    save(&db, vec![set_shape("connection", "hexagon")]);
+    assert_eq!(shape_of(&db, "connection"), "hexagon");
+}
+
+/// Size (owner add-on), the rules of `shape`: a declared size sets it (and
+/// creates the mode), absent keeps, `none` removes, independent of the
+/// shape; null and unknown words are refused; spellings hash alike; export
+/// writes it and leaves an unknown stored size out with a warning.
+#[test]
+fn template_sizes_follow_the_shape_rules() {
+    let sized = "template: {name: z, version: \"1\"}\nclasses:\n  - name: node\n    \
+                 size: Large\n    shape: dot\n  - name: unit\n";
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    let p = plan(&db, &parse_str(sized).unwrap()).unwrap();
+    let shown = p.to_string();
+    for needle in [
+        "create display mode default",
+        "set size of node (mode default): large",
+        "set shape of node (mode default): dot",
+    ] {
+        assert!(shown.contains(needle), "{needle:?} missing from:\n{shown}");
+    }
+    apply_text(&db, sized);
+    let size_of = |class: &str| {
+        rows(
+            &db,
+            &format!(
+                "SELECT size FROM entity_class_display('default') WHERE entity_class = '{class}'"
+            ),
+        )
+    };
+    assert_eq!(size_of("node"), s(&["large"]));
+    assert_eq!(shape_of(&db, "node"), "dot");
+    // The user sizes unit; a changed template removes node's size only.
+    save(
+        &db,
+        vec![SC::SetClassDisplay {
+            mode: "default".into(),
+            class: "unit".into(),
+            display_status: None,
+            display_order: Patch::Keep,
+            font_color: Patch::Keep,
+            background_color: Patch::Keep,
+            outline_color: Patch::Keep,
+            shape: Patch::Keep,
+            size: Patch::Set("small".into()),
+        }],
+    );
+    let v2 = sized
+        .replace("version: \"1\"", "version: \"2\"")
+        .replace("size: Large", "size: none");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(
+        p.to_string()
+            .contains("set size of node (mode default): none"),
+        "{p}"
+    );
+    assert!(!p.to_string().contains("shape of"), "{p}");
+    apply_text(&db, &v2);
+    assert_eq!(size_of("node"), s(&["NULL"]));
+    assert_eq!(shape_of(&db, "node"), "dot", "the shape stays");
+    assert_eq!(size_of("unit"), s(&["small"]), "no key: kept");
+    // Refusals.
+    for (text, needle) in [
+        (
+            sized.replace("size: Large", "size: ~"),
+            "size: null is not allowed; use none to remove",
+        ),
+        (
+            sized.replace("size: Large", "size:"),
+            "size: null is not allowed; use none to remove",
+        ),
+        (
+            sized.replace("size: Large", "size: huge"),
+            r#"class "node": size "huge" is not a size (expected small, normal or large"#,
+        ),
+        (
+            sized.replace("size: Large", "size: dot"),
+            r#"size "dot" is not a size"#,
+        ),
+    ] {
+        let err = validation_error(&text);
+        assert!(err.contains(needle), "{needle:?} not in: {err}");
+    }
+    // Hash.
+    let h = |t: &str| template_content_hash(&parse_str(t).unwrap());
+    assert_eq!(h(sized), h(&sized.replace("size: Large", "size: large")));
+    assert_ne!(h(sized), h(&sized.replace("    size: Large\n", "")));
+    assert_ne!(h(sized), h(&sized.replace("size: Large", "size: none")));
+    // Export: written; an unknown stored size left out with a warning.
+    save(
+        &db,
+        vec![SC::SetClassDisplay {
+            mode: "default".into(),
+            class: "node".into(),
+            display_status: None,
+            display_order: Patch::Keep,
+            font_color: Patch::Keep,
+            background_color: Patch::Keep,
+            outline_color: Patch::Keep,
+            shape: Patch::Keep,
+            size: Patch::Set("normal".into()),
+        }],
+    );
+    let (t, warnings) = export(&db).unwrap();
+    let size = |n: &str| t.classes.iter().find(|c| c.name == n).unwrap().size.clone();
+    assert_eq!(size("node").as_deref(), Some("normal"));
+    assert_eq!(size("unit").as_deref(), Some("small"));
+    assert!(!warnings.iter().any(|w| w.contains("size")), "{warnings:?}");
+    let yaml = nodal_db_core::template::to_yaml(&t).unwrap();
+    let other = fresh(dir.path(), "o.duckdb");
+    apply_text(&other, &yaml);
+    let sql = "SELECT entity_class, shape, size FROM entity_class_display('default') \
+               ORDER BY entity_class";
+    assert_eq!(rows(&db, sql), rows(&other, sql));
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE entity_class_display_mode SET size = 'huge' WHERE valid_to_commit IS NULL",
+    )
+    .unwrap();
+    conn.close().unwrap();
+    let (t, warnings) = export(&db).unwrap();
+    assert!(t.classes.iter().all(|c| c.size.is_none()));
+    assert!(
+        warnings.iter().any(|w| w.contains("size \"huge\"")),
+        "{warnings:?}"
     );
 }

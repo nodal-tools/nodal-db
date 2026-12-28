@@ -382,13 +382,17 @@ enum ClassCommand {
         #[arg(long)]
         user: Option<String>,
     },
-    /// Set a class's colours, visibility and order in a display mode.
+    /// Set a class's colours, shape, size, visibility and order in a
+    /// display mode.
     ///
     /// Colours are RRGGBB or #RRGGBB (any case), stored as #rrggbb:
     /// --font-color is the text, --background-color the fill,
-    /// --outline-color the outline. An option left out keeps the stored
-    /// value; "none" clears a colour or the order. A class left visible,
-    /// with no order and no colour, has no row. The mode (default:
+    /// --outline-color the outline. --shape is how a graph draws the
+    /// class's entities (hexagon or dot), --size how large (small, normal
+    /// or large); not declared = the client's default. An option left out
+    /// keeps the stored value; "none" clears a colour, the order, the shape
+    /// or the size. A class left visible, with nothing else set, has no
+    /// row. The mode (default:
     /// "default", the editor's colours) must exist; --create-mode creates
     /// it in the same commit. Read the result with
     /// entity_class_display('default'). Makes no commit when nothing
@@ -419,6 +423,12 @@ enum ClassCommand {
         /// Outline colour (RRGGBB or #RRGGBB), or none.
         #[arg(long)]
         outline_color: Option<String>,
+        /// How a graph draws the class's entities: hexagon or dot, or none.
+        #[arg(long)]
+        shape: Option<String>,
+        /// How large a graph draws them: small, normal or large, or none.
+        #[arg(long)]
+        size: Option<String>,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
         user: Option<String>,
@@ -1184,6 +1194,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     font_color,
                     background_color,
                     outline_color,
+                    shape,
+                    size,
                     user,
                 },
         } => {
@@ -1199,10 +1211,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     })
                 })
                 .transpose()?;
-            // Left out keeps, "none" clears.
+            // Left out keeps, "none" (any case, as the words) clears.
             let patch = |v: Option<String>| match v {
                 None => Patch::Keep,
-                Some(s) if s == "none" => Patch::Clear,
+                Some(s) if nodal_db_core::types::fold(&s) == "none" => Patch::Clear,
                 Some(s) => Patch::Set(s),
             };
             let display_order = match patch(display_order) {
@@ -1229,6 +1241,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 font_color: patch(font_color),
                 background_color: patch(background_color),
                 outline_color: patch(outline_color),
+                shape: patch(shape),
+                size: patch(size),
             });
             let r = nodal_db_core::api::commit_structural(
                 &db,

@@ -169,6 +169,7 @@ fn colours(class: &str, font: Option<&str>, fill: Option<&str>, outline: Option<
         outline_color: p(outline),
         shape: Patch::Keep,
         size: Patch::Keep,
+        badge: Patch::Keep,
     }
 }
 
@@ -262,6 +263,7 @@ fn user_edits(db: &Path) {
                 outline_color: Patch::Keep,
                 shape: Patch::Keep,
                 size: Patch::Keep,
+                badge: Patch::Keep,
             },
             colours("unit", Some("#333333"), None, None),
             colours("extra", None, Some("#444444"), None),
@@ -1094,6 +1096,7 @@ fn set_shape(class: &str, v: &str) -> SC {
         outline_color: Patch::Keep,
         shape: Patch::Set(v.into()),
         size: Patch::Keep,
+        badge: Patch::Keep,
     }
 }
 
@@ -1171,6 +1174,7 @@ fn a_changed_template_sets_keeps_and_removes_shapes() {
                 outline_color: Patch::Keep,
                 shape: Patch::Keep,
                 size: Patch::Keep,
+                badge: Patch::Keep,
             },
             colours("connection", Some("#010101"), None, None),
         ],
@@ -1241,7 +1245,7 @@ fn template_validation_refuses_bad_shapes() {
         ),
         (
             SH.replace("shape: dot", "shape: blob"),
-            r#"class "connection": shape "blob" is not a shape (expected hexagon or dot"#,
+            r#"class "connection": shape "blob" is not a shape (expected hexagon, dot or hidden, or none to remove)"#,
         ),
         (
             SH.replace("shape: dot", "shape: \"\""),
@@ -1383,6 +1387,7 @@ fn template_sizes_follow_the_shape_rules() {
             outline_color: Patch::Keep,
             shape: Patch::Keep,
             size: Patch::Set("small".into()),
+            badge: Patch::Keep,
         }],
     );
     let v2 = sized
@@ -1439,6 +1444,7 @@ fn template_sizes_follow_the_shape_rules() {
             outline_color: Patch::Keep,
             shape: Patch::Keep,
             size: Patch::Set("normal".into()),
+            badge: Patch::Keep,
         }],
     );
     let (t, warnings) = export(&db).unwrap();
@@ -1462,6 +1468,198 @@ fn template_sizes_follow_the_shape_rules() {
     assert!(t.classes.iter().all(|c| c.size.is_none()));
     assert!(
         warnings.iter().any(|w| w.contains("size \"huge\"")),
+        "{warnings:?}"
+    );
+}
+
+// --- schema 13: the shape `hidden` and the class badge ---------------------------
+
+/// `shape: hidden` is a shape like the others: any case, set by the apply,
+/// hashed like `hidden`, exported, `none` removes it; it never touches the
+/// display status.
+#[test]
+fn a_template_shape_can_be_hidden() {
+    let hid = SH.replace("shape: dot", "shape: Hidden");
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    let p = plan(&db, &parse_str(&hid).unwrap()).unwrap();
+    assert!(
+        p.to_string()
+            .contains("set shape of connection (mode default): hidden"),
+        "{p}"
+    );
+    apply_text(&db, &hid);
+    assert_eq!(shape_of(&db, "connection"), "hidden");
+    assert_eq!(display(&db, "connection"), "visible NULL NULL NULL NULL");
+    let h = |t: &str| template_content_hash(&parse_str(t).unwrap());
+    assert_eq!(h(&hid), h(&SH.replace("shape: dot", "shape: hidden")));
+    assert_ne!(h(&hid), h(SH));
+    let (t, _) = export(&db).unwrap();
+    let c = t.classes.iter().find(|c| c.name == "connection").unwrap();
+    assert_eq!(c.shape.as_deref(), Some("hidden"));
+    let v2 = bump(&hid, "2").replace("shape: Hidden", "shape: none");
+    apply_text(&db, &v2);
+    assert_eq!(shape_of(&db, "connection"), "NULL");
+}
+
+/// Badge (schema 13), the rules of `size`: a declared badge sets it (and
+/// creates the mode), absent keeps, `none` removes, independent of the
+/// shape and the size; null and unknown words are refused; spellings hash
+/// alike, absent and `none` differ; export writes it and leaves an unknown
+/// stored badge out with a warning; its own plan line.
+#[test]
+fn template_badges_follow_the_size_rules() {
+    let badged = "template: {name: b, version: \"1\"}\nclasses:\n  - name: node\n    \
+                  badge: On\n    size: large\n  - name: unit\n";
+    let dir = tempfile::tempdir().unwrap();
+    let db = fresh(dir.path(), "t.duckdb");
+    let p = plan(&db, &parse_str(badged).unwrap()).unwrap();
+    let shown = p.to_string();
+    for needle in [
+        "create display mode default",
+        "set badge of node (mode default): on",
+        "set size of node (mode default): large",
+    ] {
+        assert!(shown.contains(needle), "{needle:?} missing from:\n{shown}");
+    }
+    assert!(!shown.contains("of unit"), "{shown}");
+    apply_text(&db, badged);
+    let col = |class: &str, column: &str| {
+        rows(
+            &db,
+            &format!(
+                "SELECT {column} FROM entity_class_display('default') \
+                 WHERE entity_class = '{class}'"
+            ),
+        )
+    };
+    assert_eq!(col("node", "badge"), s(&["on"]));
+    assert_eq!(col("node", "size"), s(&["large"]));
+    assert!(apply_text(&db, badged).no_op);
+    // A badge alone creates the mode; `badge: none` never does.
+    let alone = "template: {name: p, version: \"1\"}\nclasses:\n  - name: a\n    badge: off\n";
+    let db_a = fresh(dir.path(), "a.duckdb");
+    assert!(plan(&db_a, &parse_str(alone).unwrap())
+        .unwrap()
+        .to_string()
+        .contains("create display mode default"));
+    apply_text(&db_a, alone);
+    assert_eq!(
+        rows(
+            &db_a,
+            "SELECT badge FROM entity_class_display('default') WHERE entity_class = 'a'"
+        ),
+        s(&["off"])
+    );
+    let db_b = fresh(dir.path(), "b.duckdb");
+    let none = alone.replace("badge: off", "badge: none");
+    let p = plan(&db_b, &parse_str(&none).unwrap()).unwrap();
+    assert!(!p.to_string().contains("display mode"), "{p}");
+    assert!(!p.to_string().contains("set badge"), "{p}");
+    // The user badges unit; a changed template removes node's badge only.
+    save(
+        &db,
+        vec![SC::SetClassDisplay {
+            mode: "default".into(),
+            class: "unit".into(),
+            display_status: None,
+            display_order: Patch::Keep,
+            font_color: Patch::Keep,
+            background_color: Patch::Keep,
+            outline_color: Patch::Keep,
+            shape: Patch::Keep,
+            size: Patch::Keep,
+            badge: Patch::Set("off".into()),
+        }],
+    );
+    let v2 = badged
+        .replace("version: \"1\"", "version: \"2\"")
+        .replace("badge: On", "badge: none");
+    let p = plan(&db, &parse_str(&v2).unwrap()).unwrap();
+    assert!(
+        p.to_string()
+            .contains("set badge of node (mode default): none"),
+        "{p}"
+    );
+    assert!(!p.to_string().contains("size of"), "{p}");
+    apply_text(&db, &v2);
+    assert_eq!(col("node", "badge"), s(&["NULL"]));
+    assert_eq!(col("node", "size"), s(&["large"]), "the size stays");
+    assert_eq!(col("unit", "badge"), s(&["off"]), "no key: kept");
+    // Refusals.
+    for (text, needle) in [
+        (
+            badged.replace("badge: On", "badge: ~"),
+            "badge: null is not allowed; use none to remove",
+        ),
+        (
+            badged.replace("badge: On", "badge:"),
+            "badge: null is not allowed; use none to remove",
+        ),
+        (
+            badged.replace("badge: On", "badge: yes"),
+            r#"class "node": badge "yes" is not a badge (expected on or off, or none to remove)"#,
+        ),
+        (
+            badged.replace("badge: On", "badge: hidden"),
+            r#"badge "hidden" is not a badge"#,
+        ),
+    ] {
+        let err = validation_error(&text);
+        assert!(err.contains(needle), "{needle:?} not in: {err}");
+    }
+    // Hash: spellings alike; absent, `none` and `off` all differ.
+    let h = |t: &str| template_content_hash(&parse_str(t).unwrap());
+    assert_eq!(h(badged), h(&badged.replace("badge: On", "badge: on")));
+    let absent = h(&badged.replace("    badge: On\n", ""));
+    let none = h(&badged.replace("badge: On", "badge: none"));
+    let off = h(&badged.replace("badge: On", "badge: off"));
+    assert_ne!(h(badged), absent);
+    assert_ne!(h(badged), none);
+    assert_ne!(none, absent);
+    assert_ne!(off, absent);
+    assert_ne!(off, h(badged));
+    let m = normalized_model(&parse_str(SAMPLE).unwrap()).to_string();
+    assert!(!m.contains("\"badge\""), "{m}");
+    // Export: written; round-trips; an unknown stored badge left out with a
+    // warning.
+    let (t, warnings) = export(&db).unwrap();
+    let badge = |n: &str| {
+        t.classes
+            .iter()
+            .find(|c| c.name == n)
+            .unwrap()
+            .badge
+            .clone()
+    };
+    assert_eq!(badge("node"), None);
+    assert_eq!(badge("unit").as_deref(), Some("off"));
+    assert!(
+        !warnings.iter().any(|w| w.contains("badge")),
+        "{warnings:?}"
+    );
+    let yaml = nodal_db_core::template::to_yaml(&t).unwrap();
+    // Written plain; the loader reads `off` into the string field as the
+    // word (a YAML 1.1 reader would take it for a boolean: see the
+    // round-trip below, which is what nodal-db promises).
+    assert!(yaml.contains("badge: off"), "{yaml}");
+    let other = fresh(dir.path(), "o.duckdb");
+    apply_text(&other, &yaml);
+    let sql = "SELECT entity_class, shape, size, badge FROM entity_class_display('default') \
+               ORDER BY entity_class";
+    assert_eq!(rows(&db, sql), rows(&other, sql));
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE entity_class_display_mode SET badge = 'blink' WHERE valid_to_commit IS NULL",
+    )
+    .unwrap();
+    conn.close().unwrap();
+    let (t, warnings) = export(&db).unwrap();
+    assert!(t.classes.iter().all(|c| c.badge.is_none()));
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("badge \"blink\" is not a badge this build knows")),
         "{warnings:?}"
     );
 }

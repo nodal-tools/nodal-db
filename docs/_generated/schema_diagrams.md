@@ -1025,6 +1025,7 @@ erDiagram
         VARCHAR outline_color
         VARCHAR shape
         VARCHAR size
+        VARCHAR badge
     }
     direction_rule }o..|| entity_class : "entity_class_id"
     direction_rule }o..o| parameter_definition : "parameter_definition_id"
@@ -1060,6 +1061,7 @@ erDiagram
     | `entity_class_display_mode` | `outline_color` | `VARCHAR` | yes |  |
     | `entity_class_display_mode` | `shape` | `VARCHAR` | yes |  |
     | `entity_class_display_mode` | `size` | `VARCHAR` | yes |  |
+    | `entity_class_display_mode` | `badge` | `VARCHAR` | yes |  |
     | `entity_class_display_mode` | `valid_from_commit` | `BIGINT` |  | FK |
     | `entity_class_display_mode` | `valid_to_commit` | `BIGINT` | yes | FK |
     | `entity_class_display_mode` | `version` | `INTEGER` |  |  |

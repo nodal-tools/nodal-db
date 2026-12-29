@@ -1367,13 +1367,14 @@ impl Database {
     /// or left out keeps it), `display_order` (an int), and the colours
     /// `font_color` (text), `background_color` (fill) and `outline_color`
     /// (`"RRGGBB"` or `"#RRGGBB"`, any case, stored as `"#rrggbb"`), `shape`
-    /// (how a graph draws the class's entities: `"hexagon"` or `"dot"`) and
-    /// `size` (how large: `"small"`, `"normal"` or `"large"`), any case,
-    /// stored in lower case. For the order, the colours, the shape and the
-    /// size a keyword left out keeps the stored field and `None` clears it.
-    /// A row left visible with nothing else set is removed. Read it from `entity_class_display(mode_name)`. Idempotent
-    /// (no commit when nothing changes). The structural op is
-    /// `set_class_display`.
+    /// (how a graph draws the class's entities: `"hexagon"`, `"dot"` or
+    /// `"hidden"`, no mark), `size` (how large: `"small"`, `"normal"` or
+    /// `"large"`) and `badge` (`"on"` or `"off"`), any case, stored in lower
+    /// case. For the order, the colours, the shape, the size and the badge a
+    /// keyword left out keeps the stored field and `None` clears it. A row
+    /// left visible with nothing else set is removed. Read it from
+    /// `entity_class_display(mode_name)`. Idempotent (no commit when nothing
+    /// changes). The structural op is `set_class_display`.
     #[pyo3(signature = (mode, class_name, *, user, **fields))]
     fn set_class_display(
         &self,
@@ -1383,7 +1384,7 @@ impl Database {
         user: String,
         fields: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        const KEYS: [&str; 7] = [
+        const KEYS: [&str; 8] = [
             "display_status",
             "display_order",
             "font_color",
@@ -1391,6 +1392,7 @@ impl Database {
             "outline_color",
             "shape",
             "size",
+            "badge",
         ];
         let empty = PyDict::new(py);
         let fields = fields.unwrap_or(&empty);
@@ -1400,7 +1402,7 @@ impl Database {
                 return Err(PyTypeError::new_err(format!(
                     "set_class_display() got an unexpected keyword argument {k:?} \
                      (display_status, display_order, font_color, background_color, \
-                     outline_color, shape, size)"
+                     outline_color, shape, size, badge)"
                 )));
             }
         }
@@ -1412,6 +1414,7 @@ impl Database {
         let outline_color = convert::patch_str(f, "outline_color")?;
         let shape = convert::patch_str(f, "shape")?;
         let size = convert::patch_str(f, "size")?;
+        let badge = convert::patch_str(f, "badge")?;
         let path = self.path.clone();
         py.detach(move || {
             verbs::set_class_display(
@@ -1425,6 +1428,7 @@ impl Database {
                 outline_color,
                 shape,
                 size,
+                badge,
                 &user,
             )
         })

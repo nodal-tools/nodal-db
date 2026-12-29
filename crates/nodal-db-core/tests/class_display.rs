@@ -7,7 +7,8 @@
 //! class shape (`shape`, the 2026-12-28 core request S2, S3, S7) and the
 //! class size (`size`, the owner's add-on to it, built the same way):
 //! effects, the word lists, columns 9 and 10 of the macro, renames,
-//! deletes, compaction and extract.
+//! deletes, compaction and extract. Schema 13 (2026-12-28): the shape
+//! `hidden`, and the class badge (`badge`, built like the size, column 11).
 
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,7 @@ use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::types::{
     DisplayStatus, ObjectDeleteKey, ObjectDeleteOpts, ObjectDeleteResult, ObjectKind, ObjectRef,
     Patch, PurgeRequest, PurgeScope, StructuralChange as SC, StructuralEffect as E, StructuralKind,
-    WarningKind, WriteOptions, WriteReport, CLASS_SHAPES, CLASS_SIZES,
+    WarningKind, WriteOptions, WriteReport, CLASS_BADGES, CLASS_SHAPES, CLASS_SIZES,
 };
 
 const U: &str = "tester";
@@ -74,6 +75,7 @@ fn disp(
         outline_color,
         shape: Patch::Keep,
         size: Patch::Keep,
+        badge: Patch::Keep,
     }
 }
 
@@ -89,6 +91,7 @@ fn shape(class: &str, v: Patch<String>) -> SC {
         outline_color: Patch::Keep,
         shape: v,
         size: Patch::Keep,
+        badge: Patch::Keep,
     }
 }
 
@@ -108,11 +111,32 @@ fn size(class: &str, v: Patch<String>) -> SC {
         outline_color: Patch::Keep,
         shape: Patch::Keep,
         size: v,
+        badge: Patch::Keep,
     }
 }
 
 fn set_size(class: &str, v: &str) -> SC {
     size(class, Patch::Set(v.into()))
+}
+
+/// Set (or clear) only the badge of `class` in mode `default`.
+fn badge(class: &str, v: Patch<String>) -> SC {
+    SC::SetClassDisplay {
+        mode: "default".into(),
+        class: class.into(),
+        display_status: None,
+        display_order: Patch::Keep,
+        font_color: Patch::Keep,
+        background_color: Patch::Keep,
+        outline_color: Patch::Keep,
+        shape: Patch::Keep,
+        size: Patch::Keep,
+        badge: v,
+    }
+}
+
+fn set_badge(class: &str, v: &str) -> SC {
+    badge(class, Patch::Set(v.into()))
 }
 
 /// Set the three colours of `class` in mode `default`, keep the rest.
@@ -1097,13 +1121,26 @@ fn size_col(db: &Path, class: &str) -> String {
     r[0][0].clone()
 }
 
+/// The `badge` column of `entity_class_display('default')` for `class`.
+fn badge_col(db: &Path, class: &str) -> String {
+    let r = rows(
+        db,
+        &format!(
+            "SELECT badge FROM entity_class_display('default') WHERE entity_class = '{class}'"
+        ),
+    );
+    assert_eq!(r.len(), 1, "{class}: {r:?}");
+    r[0][0].clone()
+}
+
 /// S2.1, S2.5, S2.7: a shape on a class without a row is `Created` (a row
 /// with only a shape is a real row), the same shape again a `NoOp` that
 /// burns no commit; clearing it closes the row (`Cleared`). An N-D class
-/// takes a shape too. The editor's menu list is exactly hexagon, dot.
+/// takes a shape too. The editor's menu list is exactly hexagon, dot,
+/// hidden (schema 13 added hidden).
 #[test]
 fn a_shape_is_a_row_of_its_own() {
-    assert_eq!(CLASS_SHAPES, ["hexagon", "dot"]);
+    assert_eq!(CLASS_SHAPES, ["hexagon", "dot", "hidden"]);
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     let r = save(&db, vec![set_shape("node", "dot")]);
@@ -1200,6 +1237,7 @@ fn a_shape_keeps_the_other_fields_and_the_reverse() {
             outline_color: Patch::Keep,
             shape: Patch::Set("hexagon".into()),
             size: Patch::Keep,
+            badge: Patch::Keep,
         }],
     );
     assert_eq!(
@@ -1242,7 +1280,7 @@ fn shape_words_fold_case_and_others_are_refused() {
             m,
             format!(
                 "set_class_display: class \"node\": shape {bad:?} is not a shape \
-                 (expected hexagon or dot)"
+                 (expected hexagon, dot or hidden)"
             ),
             "{bad:?}"
         );
@@ -1320,6 +1358,200 @@ fn a_size_works_like_a_shape_and_independently() {
     assert_eq!(shape_col(&db, "link"), "dot");
 }
 
+/// Schema 13: `hidden` is a shape like the others (any case, stored in
+/// lower case, a row of its own, cleared by `Clear`), and it is not the
+/// display status `hidden`: the status stays `visible`, and a hidden
+/// status keeps a shape.
+#[test]
+fn hidden_is_a_shape_not_a_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    let r = save(&db, vec![set_shape("node", "Hidden")]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Created)]);
+    assert_eq!(shape_col(&db, "node"), "hidden");
+    assert_eq!(display_of(&db, "node")[0], "visible", "status untouched");
+    let r = save(&db, vec![set_shape("node", "HIDDEN")]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::NoOp)]);
+    // The status hidden and the shape dot: both stored, independently.
+    save(
+        &db,
+        vec![SC::SetClassDisplay {
+            mode: "default".into(),
+            class: "unit".into(),
+            display_status: Some(DisplayStatus::Hidden),
+            display_order: Patch::Keep,
+            font_color: Patch::Keep,
+            background_color: Patch::Keep,
+            outline_color: Patch::Keep,
+            shape: Patch::Set("dot".into()),
+            size: Patch::Keep,
+            badge: Patch::Keep,
+        }],
+    );
+    assert_eq!(display_of(&db, "unit")[0], "hidden");
+    assert_eq!(shape_col(&db, "unit"), "dot");
+    // A dot becomes hidden in place; clearing the shape closes the row.
+    let r = save(
+        &db,
+        vec![set_shape("node", "dot"), set_shape("node", "hidden")],
+    );
+    assert_eq!(
+        outcomes(&r),
+        [
+            (StructuralKind::ClassDisplay, E::Updated),
+            (StructuralKind::ClassDisplay, E::Updated)
+        ]
+    );
+    assert_eq!(shape_col(&db, "node"), "hidden");
+    let r = save(&db, vec![shape("node", Patch::Clear)]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Cleared)]);
+    // `hidden` is not a size or a badge.
+    let m = api_msg(try_save(&db, vec![set_size("node", "hidden")]).unwrap_err());
+    assert!(m.contains("size \"hidden\" is not a size"), "{m}");
+    let m = api_msg(try_save(&db, vec![set_badge("node", "hidden")]).unwrap_err());
+    assert!(m.contains("badge \"hidden\" is not a badge"), "{m}");
+}
+
+/// Badge (schema 13), built like the size: a row of its own, `off` set is
+/// stored as `off` (not NULL), any case stored in lower case, other words
+/// refused naming class, column and words; independent of the shape, the
+/// size and the colours (no cross-check: a hidden shape may have a badge);
+/// an unknown stored badge survives other changes.
+#[test]
+fn a_badge_works_like_a_size_and_independently() {
+    assert_eq!(CLASS_BADGES, ["on", "off"]);
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    let r = save(&db, vec![set_badge("node", "On")]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Created)]);
+    assert_eq!(badge_col(&db, "node"), "on");
+    assert_eq!(shape_col(&db, "node"), "NULL");
+    assert_eq!(size_col(&db, "node"), "NULL");
+    let head = head_commit(&db).unwrap();
+    let r = save(&db, vec![set_badge("node", "ON")]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::NoOp)]);
+    assert_eq!(head_commit(&db).unwrap(), head, "a no-op burns no commit");
+    let r = save(&db, vec![set_badge("node", "OFF")]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Updated)]);
+    assert_eq!(badge_col(&db, "node"), "off", "off set is off, not NULL");
+    // Independent: a hidden shape, a large size and a badge on.
+    save(
+        &db,
+        vec![
+            set_shape("node", "hidden"),
+            set_size("node", "large"),
+            set_badge("node", "on"),
+        ],
+    );
+    assert_eq!(
+        (
+            shape_col(&db, "node"),
+            size_col(&db, "node"),
+            badge_col(&db, "node")
+        ),
+        ("hidden".into(), "large".into(), "on".into())
+    );
+    save(
+        &db,
+        vec![shape("node", Patch::Clear), size("node", Patch::Clear)],
+    );
+    assert_eq!(badge_col(&db, "node"), "on", "the badge keeps the row");
+    assert_eq!(current_rows(&db), 1);
+    save(
+        &db,
+        vec![one_color("node", "font_color", Patch::Set("010203".into()))],
+    );
+    let r = save(&db, vec![badge("node", Patch::Clear)]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Updated)]);
+    assert_eq!(badge_col(&db, "node"), "NULL");
+    assert_eq!(display_of(&db, "node")[2], "#010203", "the colour stays");
+    save(&db, vec![one_color("node", "font_color", Patch::Clear)]);
+    assert_eq!(current_rows(&db), 0);
+    // A badge alone, cleared: the row closes.
+    save(&db, vec![set_badge("link", "off")]);
+    let r = save(&db, vec![badge("link", Patch::Clear)]);
+    assert_eq!(outcomes(&r), [(StructuralKind::ClassDisplay, E::Cleared)]);
+    // Refusals, before any write.
+    let head = head_commit(&db).unwrap();
+    for bad in [
+        "yes", "", "none", "None", " on", "on ", "true", "1", "dot", "large",
+    ] {
+        let m = api_msg(
+            try_save(
+                &db,
+                vec![
+                    colors("unit", "010101", "010101", "010101"),
+                    set_badge("node", bad),
+                ],
+            )
+            .unwrap_err(),
+        );
+        assert_eq!(
+            m,
+            format!(
+                "set_class_display: class \"node\": badge {bad:?} is not a badge \
+                 (expected on or off)"
+            ),
+            "{bad:?}"
+        );
+    }
+    let m = api_msg(try_save(&db, vec![set_shape("node", "on")]).unwrap_err());
+    assert!(m.contains("shape \"on\" is not a shape"), "{m}");
+    assert_eq!(head_commit(&db).unwrap(), head, "nothing written");
+    // An unknown stored badge survives a change of another field.
+    save(&db, vec![set_badge("link", "on")]);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "UPDATE entity_class_display_mode SET badge = 'blink' WHERE valid_to_commit IS NULL",
+    )
+    .unwrap();
+    conn.close().unwrap();
+    save(&db, vec![set_shape("link", "dot")]);
+    assert_eq!(badge_col(&db, "link"), "blink");
+    assert_eq!(shape_col(&db, "link"), "dot");
+}
+
+/// A class whose only dependent is a display row with only a badge is
+/// deleted with `cascade: false`: the row is closed, never a blocker.
+#[test]
+fn a_badge_never_blocks_a_class_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(dir.path());
+    save(&db, vec![set_badge("link", "on")]);
+    let key = ObjectDeleteKey {
+        kind: ObjectKind::Class,
+        class: None,
+        target: ObjectRef::Name("link".into()),
+    };
+    let p = preview_object_deletes(&db, vec![key.clone()]).unwrap();
+    assert!(p[0].blockers.is_empty(), "{:?}", p[0].blockers);
+    let r = delete_objects(
+        &db,
+        vec![(key, ObjectDeleteOpts { cascade: false })],
+        U,
+        "delete",
+        WriteOptions::default(),
+    )
+    .unwrap();
+    match &r.object_deletes[0].result {
+        ObjectDeleteResult::Deleted { closed_out } => {
+            let per: Vec<(String, usize)> = closed_out
+                .per_table
+                .iter()
+                .map(|t| (t.table.clone(), t.rows))
+                .collect();
+            assert_eq!(per, [("entity_class_display_mode".to_string(), 1)]);
+        }
+        other => panic!("expected Deleted, got {other:?}"),
+    }
+    assert_eq!(current_rows(&db), 0);
+    assert_eq!(
+        rows(&db, "SELECT badge FROM entity_class_display_mode"),
+        [s(&["on"])],
+        "closed, not removed"
+    );
+}
+
 /// S2.6: a second change of the same call edits the row of this commit in
 /// place (one row, version 1), or removes it when the result is empty.
 #[test]
@@ -1382,16 +1614,20 @@ fn an_unknown_stored_shape_survives_other_changes() {
     assert_eq!(current_rows(&db), 1);
 }
 
-/// S3.1, S3.3, S3.5: shape is column 9 of the macro and size column 10,
-/// after columns 1-8 unchanged; NULL where undeclared; the mirrors show
-/// them; they follow a class rename.
+/// S3.1, S3.3, S3.5: shape is column 9 of the macro, size column 10 and
+/// badge column 11 (schema 13), after columns 1-8 unchanged; NULL where
+/// undeclared; the mirrors show them; they follow a class rename.
 #[test]
-fn the_macro_has_shape_and_size_as_columns_9_and_10() {
+fn the_macro_has_shape_size_and_badge_as_columns_9_to_11() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     save(
         &db,
-        vec![set_shape("link", "dot"), set_size("link", "small")],
+        vec![
+            set_shape("link", "dot"),
+            set_size("link", "small"),
+            set_badge("link", "on"),
+        ],
     );
     let cols: Vec<String> = rows(
         &db,
@@ -1412,19 +1648,20 @@ fn the_macro_has_shape_and_size_as_columns_9_and_10() {
             "background_color",
             "outline_color",
             "shape",
-            "size"
+            "size",
+            "badge"
         ]
     );
     assert_eq!(
         rows(
             &db,
-            "SELECT entity_class, shape, size FROM entity_class_display('default') \
+            "SELECT entity_class, shape, size, badge FROM entity_class_display('default') \
              ORDER BY entity_class"
         ),
         [
-            s(&["link", "dot", "small"]),
-            s(&["node", "NULL", "NULL"]),
-            s(&["unit", "NULL", "NULL"])
+            s(&["link", "dot", "small", "on"]),
+            s(&["node", "NULL", "NULL", "NULL"]),
+            s(&["unit", "NULL", "NULL", "NULL"])
         ]
     );
     let c = head_commit(&db).unwrap();
@@ -1433,8 +1670,8 @@ fn the_macro_has_shape_and_size_as_columns_9_and_10() {
         format!("entity_class_display_mode_asof({c})"),
     ] {
         assert_eq!(
-            rows(&db, &format!("SELECT shape, size FROM {mirror}")),
-            [s(&["dot", "small"])],
+            rows(&db, &format!("SELECT shape, size, badge FROM {mirror}")),
+            [s(&["dot", "small", "on"])],
             "{mirror}"
         );
     }
@@ -1449,6 +1686,7 @@ fn the_macro_has_shape_and_size_as_columns_9_and_10() {
     );
     assert_eq!(shape_col(&db, "arc"), "dot");
     assert_eq!(size_col(&db, "arc"), "small");
+    assert_eq!(badge_col(&db, "arc"), "on");
 }
 
 /// S7: a class whose only dependent is a display row with a shape and a
@@ -1492,9 +1730,10 @@ fn a_shape_never_blocks_a_class_delete() {
     assert_eq!(current_rows(&db), 0);
 }
 
-/// S3.4: compaction and the history-free extract keep the shape and size.
+/// S3.4: compaction and the history-free extract keep the shape, size and
+/// badge.
 #[test]
-fn compaction_and_extract_keep_shape_and_size() {
+fn compaction_and_extract_keep_shape_size_and_badge() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(dir.path());
     save(&db, vec![set_shape("node", "hexagon")]);
@@ -1504,24 +1743,27 @@ fn compaction_and_extract_keep_shape_and_size() {
             set_shape("node", "dot"),
             set_shape("link", "hexagon"),
             set_size("link", "large"),
+            set_badge("link", "off"),
+            set_shape("unit", "hidden"),
+            set_badge("unit", "on"),
         ],
     );
     let read = |p: &Path| {
         rows(
             p,
-            "SELECT entity_class, shape, size FROM entity_class_display('default') \
+            "SELECT entity_class, shape, size, badge FROM entity_class_display('default') \
              ORDER BY entity_class",
         )
     };
-    let all = "SELECT version, shape, size FROM entity_class_display_mode \
+    let all = "SELECT version, shape, size, badge FROM entity_class_display_mode \
                ORDER BY entity_class_id, version";
     let want = read(&db);
     assert_eq!(
         want,
         [
-            s(&["link", "hexagon", "large"]),
-            s(&["node", "dot", "NULL"]),
-            s(&["unit", "NULL", "NULL"])
+            s(&["link", "hexagon", "large", "off"]),
+            s(&["node", "dot", "NULL", "NULL"]),
+            s(&["unit", "hidden", "NULL", "on"])
         ]
     );
     let dest = dir.path().join("extract.duckdb");
@@ -1537,7 +1779,11 @@ fn compaction_and_extract_keep_shape_and_size() {
     .unwrap();
     assert_eq!(read(&dest), want, "history-free extract");
     let before = rows(&db, all);
-    assert_eq!(before.len(), 3, "node v1 (closed), node v2, link v1");
+    assert_eq!(
+        before.len(),
+        4,
+        "node v1 (closed), node v2, link v1, unit v1"
+    );
     compact(&db).unwrap();
     assert_eq!(read(&db), want, "compaction");
     assert_eq!(rows(&db, all), before, "compaction keeps the history");
@@ -1560,6 +1806,7 @@ fn the_verbs_write_in_their_own_commit() {
             None,
             Patch::Keep,
             Patch::Set("000000".into()),
+            Patch::Keep,
             Patch::Keep,
             Patch::Keep,
             Patch::Keep,
@@ -1589,6 +1836,7 @@ fn the_verbs_write_in_their_own_commit() {
         Patch::Set("#123456".into()),
         Patch::Set("Dot".into()),
         Patch::Set("Large".into()),
+        Patch::Set("On".into()),
         U,
     )
     .unwrap();
@@ -1600,6 +1848,7 @@ fn the_verbs_write_in_their_own_commit() {
         None,
         Patch::Keep,
         Patch::Set("#abcdef".into()),
+        Patch::Keep,
         Patch::Keep,
         Patch::Keep,
         Patch::Keep,
@@ -1617,6 +1866,7 @@ fn the_verbs_write_in_their_own_commit() {
             Patch::Keep,
             Patch::Keep,
             Patch::Set("blue".into()),
+            Patch::Keep,
             Patch::Keep,
             Patch::Keep,
             Patch::Keep,
@@ -1643,6 +1893,7 @@ fn the_verbs_write_in_their_own_commit() {
             Patch::Keep,
             Patch::Set("star".into()),
             Patch::Keep,
+            Patch::Keep,
             U,
         )
         .unwrap_err(),
@@ -1660,9 +1911,29 @@ fn the_verbs_write_in_their_own_commit() {
             Patch::Keep,
             Patch::Keep,
             Patch::Set("huge".into()),
+            Patch::Keep,
             U,
         )
         .unwrap_err(),
     );
     assert!(m.contains("size \"huge\" is not a size"), "{m}");
+    assert_eq!(badge_col(&db, "node"), "on");
+    let m = api_msg(
+        set_class_display(
+            &db,
+            "default",
+            "node",
+            None,
+            Patch::Keep,
+            Patch::Keep,
+            Patch::Keep,
+            Patch::Keep,
+            Patch::Keep,
+            Patch::Keep,
+            Patch::Set("maybe".into()),
+            U,
+        )
+        .unwrap_err(),
+    );
+    assert!(m.contains("badge \"maybe\" is not a badge"), "{m}");
 }

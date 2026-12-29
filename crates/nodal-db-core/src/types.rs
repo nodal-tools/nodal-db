@@ -1162,8 +1162,11 @@ pub enum StructuralChange {
     /// `none` and `""` included, is refused); not declared = the client's
     /// default. `size` is how large a graph draws them: a word of
     /// [`CLASS_SIZES`], the same way; not declared = `normal` (the
-    /// client's default). Shape and size are independent. A row left
-    /// visible, with no order, no colour, no shape and no size, is closed. Strict
+    /// client's default). `badge` is whether a graph marks them with a
+    /// badge: a word of [`CLASS_BADGES`], the same way; not declared = the
+    /// client's default (`off`). Shape, size and badge are independent (no
+    /// cross-check). A row left visible, with no order, no colour, no
+    /// shape, no size and no badge, is closed. Strict
     /// names: the mode and the class must exist (created earlier in the
     /// call counts; after a rename of this call, address the class by its
     /// new name); the mode is never created here. Outcome
@@ -1186,6 +1189,8 @@ pub enum StructuralChange {
         shape: Patch<String>,
         #[serde(default)]
         size: Patch<String>,
+        #[serde(default)]
+        badge: Patch<String>,
     },
     /// Declarative: the arc direction rule of `class` is exactly
     /// `direction` (`None` = no rule; a class without a rule is
@@ -1287,8 +1292,11 @@ pub struct ClassDirection {
 /// has no CHECK, so a new shape is one more word here, not a schema change);
 /// a client draws NULL, and a word it does not know, as its default.
 /// `none` is reserved (it means "remove" in templates and on the command
-/// line) and never becomes a shape.
-pub const CLASS_SHAPES: &[&str] = &["hexagon", "dot"];
+/// line) and never becomes a shape. `hidden` is a shape, not the display
+/// status `hidden`: the class stays in the lists, and a graph draws no mark
+/// for its entities (a relation such an entity is in the middle of is drawn
+/// as a plain line, and the entity is reached through it).
+pub const CLASS_SHAPES: &[&str] = &["hexagon", "dot", "hidden"];
 
 /// The sizes a graph can draw a class's entities in
 /// (`entity_class_display_mode.size`, [`StructuralChange::SetClassDisplay`]),
@@ -1297,6 +1305,13 @@ pub const CLASS_SHAPES: &[&str] = &["hexagon", "dot"];
 /// means `normal` (the client's default). `none` is reserved the same way.
 /// Independent of the shape (a client may ignore it for some shapes).
 pub const CLASS_SIZES: &[&str] = &["small", "normal", "large"];
+
+/// Whether a graph marks a class's entities with a badge
+/// (`entity_class_display_mode.badge`, [`StructuralChange::SetClassDisplay`]),
+/// in lower case. Checked by the writer like [`CLASS_SHAPES`] (no CHECK);
+/// NULL means no opinion, which a client draws as `off`. `none` is
+/// reserved the same way. Independent of the shape and the size.
+pub const CLASS_BADGES: &[&str] = &["on", "off"];
 
 /// The visibility of a class in a display mode
 /// (`entity_class_display_mode.display_status`): shown, hidden, or shown

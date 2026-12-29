@@ -382,17 +382,18 @@ enum ClassCommand {
         #[arg(long)]
         user: Option<String>,
     },
-    /// Set a class's colours, shape, size, visibility and order in a
+    /// Set a class's colours, shape, size, badge, visibility and order in a
     /// display mode.
     ///
     /// Colours are RRGGBB or #RRGGBB (any case), stored as #rrggbb:
     /// --font-color is the text, --background-color the fill,
     /// --outline-color the outline. --shape is how a graph draws the
-    /// class's entities (hexagon or dot), --size how large (small, normal
-    /// or large); not declared = the client's default. An option left out
-    /// keeps the stored value; "none" clears a colour, the order, the shape
-    /// or the size. A class left visible, with nothing else set, has no
-    /// row. The mode (default:
+    /// class's entities (hexagon, dot, or hidden: no mark), --size how
+    /// large (small, normal or large), --badge whether it marks them with
+    /// a badge (on or off); not declared = the client's default. An option
+    /// left out keeps the stored value; "none" (any case) clears a colour,
+    /// the order, the shape, the size or the badge. A class left visible,
+    /// with nothing else set, has no row. The mode (default:
     /// "default", the editor's colours) must exist; --create-mode creates
     /// it in the same commit. Read the result with
     /// entity_class_display('default'). Makes no commit when nothing
@@ -423,12 +424,16 @@ enum ClassCommand {
         /// Outline colour (RRGGBB or #RRGGBB), or none.
         #[arg(long)]
         outline_color: Option<String>,
-        /// How a graph draws the class's entities: hexagon or dot, or none.
+        /// How a graph draws the class's entities: hexagon, dot or hidden
+        /// (no mark), or none.
         #[arg(long)]
         shape: Option<String>,
         /// How large a graph draws them: small, normal or large, or none.
         #[arg(long)]
         size: Option<String>,
+        /// Whether a graph marks them with a badge: on or off, or none.
+        #[arg(long)]
+        badge: Option<String>,
         /// Commit author; defaults to the OS username.
         #[arg(long)]
         user: Option<String>,
@@ -1196,6 +1201,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     outline_color,
                     shape,
                     size,
+                    badge,
                     user,
                 },
         } => {
@@ -1243,6 +1249,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 outline_color: patch(outline_color),
                 shape: patch(shape),
                 size: patch(size),
+                badge: patch(badge),
             });
             let r = nodal_db_core::api::commit_structural(
                 &db,

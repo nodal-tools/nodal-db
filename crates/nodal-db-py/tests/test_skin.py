@@ -1272,12 +1272,46 @@ def test_class_shape_and_size_op_and_verb(db):
     assert commit_count(db) == n
     db.set_class_display("default", "connection", shape=None, user="t")
     assert shape_size() == [{"shape": None, "size": "large"}]
-    with pytest.raises(nodal_db.ApiError, match="expected hexagon or dot"):
+    with pytest.raises(nodal_db.ApiError, match="expected hexagon, dot or hidden"):
         db.set_class_display("default", "connection", shape="blob", user="t")
     with pytest.raises(nodal_db.ApiError, match="expected small, normal or large"):
         db.set_class_display("default", "connection", size="huge", user="t")
     db.set_class_display("default", "connection", size=None, user="t")
     assert shape_size() == [{"shape": None, "size": None}]
+
+
+def test_class_hidden_shape_and_badge_op_and_verb(db):
+    """Schema 13: the shape `hidden`, and the badge of a class: the op key
+    and the verb keyword `badge` (absent keeps, None clears; `on` / `off`
+    in any case, stored in lower case; `off` is stored, not NULL); a word
+    outside the list is an ApiError naming the words."""
+    db.ensure_class("connection", user="t")
+    db.create_display_mode("default", user="t")
+
+    def shape_badge():
+        return db.query(
+            "SELECT shape, badge FROM entity_class_display('default') "
+            "WHERE entity_class = 'connection'"
+        ).read_all().to_pylist()
+
+    rep = db.commit_structural(
+        [{"op": "set_class_display", "mode": "default", "class": "connection",
+          "badge": "On"}],
+        user="t",
+    )
+    assert rep["structural"][0]["effect"] == "created"
+    assert shape_badge() == [{"shape": None, "badge": "on"}]
+    db.set_class_display("default", "connection", shape="HIDDEN", user="t")
+    assert shape_badge() == [{"shape": "hidden", "badge": "on"}]
+    n = commit_count(db)
+    db.set_class_display("default", "connection", badge="on", user="t")
+    assert commit_count(db) == n
+    db.set_class_display("default", "connection", badge="off", user="t")
+    assert shape_badge() == [{"shape": "hidden", "badge": "off"}]
+    with pytest.raises(nodal_db.ApiError, match="expected on or off"):
+        db.set_class_display("default", "connection", badge="yes", user="t")
+    db.set_class_display("default", "connection", badge=None, shape=None, user="t")
+    assert shape_badge() == [{"shape": None, "badge": None}]
 
 
 def test_class_direction_op_and_verb(db):

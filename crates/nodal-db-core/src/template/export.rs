@@ -32,7 +32,7 @@ use super::ir::{
     SeedEntity, Template, TypeDecl, Unit, ValueList,
 };
 
-/// A class's stored shape or size for the export: the word in its stored
+/// A class's stored shape, size or badge for the export: the word in its stored
 /// form; a word this build does not know (a newer build's, or raw SQL) is
 /// left out with a warning, so that the exported template applies.
 fn export_word(
@@ -493,6 +493,7 @@ fn template_of(v: &DbVocab, warnings: &mut Vec<String>) -> Result<Template, DbEr
             direction: export_direction(v, c, &value_lists, warnings),
             shape: export_word(c, "shape", &c.shape, crate::types::CLASS_SHAPES, warnings),
             size: export_word(c, "size", &c.size, crate::types::CLASS_SIZES, warnings),
+            badge: export_word(c, "badge", &c.badge, crate::types::CLASS_BADGES, warnings),
         });
     }
     classes.sort_by_key(|c| fold(&c.name));

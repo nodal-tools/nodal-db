@@ -699,8 +699,8 @@ role), and a class it declares without `role:` is `plain`. A changed
 template's apply sets the role of every class it declares to the
 declared one, so a role you set by hand on a template class is undone
 unless the template declares it too. Classes the template does not
-declare are never touched (colours, shape, size and direction are the
-exception: see
+declare are never touched (colours, shape, size, badge and direction are
+the exception: see
 [Colours and direction in templates](#colours-and-direction-in-templates)).
 In a template, a membership class's
 dimension 1 must be a class the template declares `role: group`. The
@@ -1081,7 +1081,7 @@ An entity (0-D or N-D) can have a geographic **location**, `lat`, `lon`,
 document such as GeoJSON), and a **graph position**, `graph_x` and
 `graph_y` in abstract layout units (x right, y down), shared by every
 alternative. Read both from the `entity_details` view. A class's
-[colours, shape and size](#class-colours) and [arc direction](#arc-direction)
+[colours, shape, size and badge](#class-colours) and [arc direction](#arc-direction)
 are the other presentation nodal-db stores; a template can carry those
 ([Colours and direction in templates](#colours-and-direction-in-templates)),
 not locations or positions, which are data of the entities. None of the
@@ -1124,20 +1124,26 @@ batch.
 
 ### Class colours
 
-A class has a text colour, a fill and an outline, a shape and a size,
-plus a visibility and an order, per **display mode**. The editor's
+A class has a text colour, a fill and an outline, a shape, a size and a
+badge, plus a visibility and an order, per **display mode**. The editor's
 colours live in the mode `default`. Read them with
 `entity_class_display('default')`: one row per current class, its colours,
-shape and size or NULL (no rows when the file has no mode `default`).
+shape, size and badge or NULL (no rows when the file has no mode
+`default`).
 
 The **shape** is how a graph draws the entities of the class: `hexagon` =
 a hexagon with the name inside; `dot` = a small mark without a label box
 (for a class whose entities are things on a line, such as a
-`connection` in the middle of `connection__node__node`). The **size** is
-how large: `small`, `normal` or `large`. Not declared (NULL) = the
-client's default (`normal` for the size). A client draws a word it does
-not know as its default. Shape and size are independent (a client may
-ignore the size of a `dot`).
+`connection` in the middle of `connection__node__node`); `hidden` = no
+mark at all: a relation such an entity is in the middle of is drawn as a
+plain line, and the entity is reached through it. The shape `hidden` is
+not the display status `hidden`: the class stays in the lists. The
+**size** is how large: `small`, `normal` or `large`. The **badge** is
+whether a graph marks the entities with a badge: `on` or `off`. Not
+declared (NULL) = the client's default (`normal` for the size, `off` for
+the badge). A client draws a word it does not know as its default.
+Shape, size and badge are independent (a client may ignore the size of
+a `dot`).
 
 === "Python"
 
@@ -1151,7 +1157,7 @@ ignore the size of a `dot`).
     db.set_class_display("default", "node", display_status="greyed_out",
                          outline_color=None, user="alice")
     db.set_class_display("default", "connection", shape="dot",
-                         size="small", user="alice")
+                         size="small", badge="on", user="alice")
     ```
 
 === "Rust"
@@ -1159,34 +1165,36 @@ ignore the size of a `dot`).
     `StructuralChange::CreateDisplayMode { name, description }` and
     `StructuralChange::SetClassDisplay { mode, class, display_status,
     display_order, font_color, background_color, outline_color, shape,
-    size }` (`display_status` an `Option<DisplayStatus>`, `None` keeps; the
-    other fields `Patch`es), or the own-commit verbs
+    size, badge }` (`display_status` an `Option<DisplayStatus>`, `None`
+    keeps; the other fields `Patch`es), or the own-commit verbs
     `verbs::create_display_mode` and `verbs::set_class_display`. The words
-    are `types::CLASS_SHAPES` and `types::CLASS_SIZES`.
+    are `types::CLASS_SHAPES`, `types::CLASS_SIZES` and
+    `types::CLASS_BADGES`.
 
 === "CLI"
 
     `nodal-db class set-display model.duckdb node --create-mode
     --font-color 000000 --background-color FFE0B0 --outline-color none`,
     `nodal-db class set-display model.duckdb connection --shape dot
-    --size small`
+    --size small --badge on`
 
 Creating a mode is idempotent: an existing name (in any case) is a no-op.
 A display change is a patch: a field left out stays as stored, `None` (or
 `none` on the command line) clears it. Colours are `RRGGBB` or `#RRGGBB`
-in any case and are stored as `#rrggbb`; anything else is refused. A shape
-or a size is one of the words above in any case, stored in lower case
-(`hexagon` set is stored as `hexagon`, not as NULL); any other word,
+in any case and are stored as `#rrggbb`; anything else is refused. A
+shape, a size or a badge is one of the words above in any case, stored in
+lower case (`hexagon` set is stored as `hexagon` and `off` as `off`, not
+as NULL); any other word,
 `none` and `""` included, is refused, naming the class, the column and
 the words. A stored word a build does not know (one a newer build added)
 is kept when another field changes. A class left visible, with no order,
-no colour, no shape and no size, has no row. The mode and the
+no colour, no shape, no size and no badge, has no row. The mode and the
 class must exist (setting a display never creates the mode); the outcome
 kinds are `display_mode`, with the mode id, and `class_display`, with the
 class id. The colours follow a class rename and close with the class
 without blocking its delete. Setting a class's display and deleting the
 class in one save is refused. A template can declare a class's colours,
-shape and size (the mode `default`): see
+shape, size and badge (the mode `default`): see
 [Colours and direction in templates](#colours-and-direction-in-templates).
 
 ### Arc direction
@@ -1282,8 +1290,8 @@ parameter's delete through.
 
 #### Colours and direction in templates
 
-A template class can carry its colours, shape, size and direction, with
-optional keys:
+A template class can carry its colours, shape, size, badge and
+direction, with optional keys:
 
 ```yaml
 classes:
@@ -1291,6 +1299,7 @@ classes:
     colors: {fill: "#ffe0b0"}
     shape: dot
     size: small
+    badge: "on"
   - name: connection__node__node
     dimensions: [connection, node, node]
     colors: {text: "#000000", fill: FFE0B0, outline: "#804000"}
@@ -1305,12 +1314,16 @@ classes:
         value_list: flow_modes
 ```
 
-`colors` are the class's colours, `shape` and `size` its shape and size,
-in the display mode `default` (the apply creates the mode when a colour,
-a shape or a size needs it). The checks are those above: colours are
-`RRGGBB` or `#RRGGBB` (a template hashes the same whichever spelling it
-uses), a shape or a size is one of its words in any case (`Dot` and `dot`
-hash the same), and the direction's parameter must be one
+`colors` are the class's colours, `shape`, `size` and `badge` its shape,
+size and badge, in the display mode `default` (the apply creates the mode
+when a colour, a shape, a size or a badge needs it). The checks are those
+above: colours are `RRGGBB` or `#RRGGBB` (a template hashes the same
+whichever spelling it uses), a shape, a size or a badge is one of its
+words in any case (`Dot` and `dot` hash the same; nodal-db reads a plain
+`on` or `off` as the word, but quote them, `badge: "off"`, if another
+YAML tool reads or rewrites the file: YAML 1.1 readers such as PyYAML
+take them for booleans, and `false` is not a badge), and the direction's
+parameter must be one
 the template declares on the class, with values of its declared kinds
 and in its value list. With `dimension: k` the parameter is one the
 template declares on the class at dimension `k` instead (a class, not a
@@ -1328,21 +1341,21 @@ class set); FlexTool's rule reads `connection`'s `transfer_method`:
 The apply sets a rule after the class's parameters exist.
 
 **A template without a key has no opinion.** Unlike a class's role,
-description or relevance rules, colours, shape, size and direction are
-not owned by the template just because it declares the class.
-Re-applying the same template changes nothing. Applying a changed
-template gives a declared class with a `colors`, `shape`, `size` or
-`direction` key exactly the declared value (a colour left out of
+description or relevance rules, colours, shape, size, badge and
+direction are not owned by the template just because it declares the
+class. Re-applying the same template changes nothing. Applying a changed
+template gives a declared class with a `colors`, `shape`, `size`,
+`badge` or `direction` key exactly the declared value (a colour left out of
 `colors` is cleared); a class without the key keeps what its users set;
 classes the template does not declare are never touched. The keys are
 independent: `colors: {}` keeps the shape, and `shape: none` keeps the
 colours. Removing is explicit: `colors: {}` clears the class's three
-colours, `shape: none` and `size: none` remove the shape and the size
-(and never create the mode), and `direction: {default: none}` (no
+colours, `shape: none`, `size: none` and `badge: none` remove the shape,
+the size and the badge (and never create the mode), and `direction: {default: none}` (no
 parameter) drops its rule. A colour row's visibility and order are never
 the template's. `template export` writes the keys (a mapping whose value
-is no longer declared, or a stored shape or size this build does not
-know, is left out, with a warning). A migration step that
+is no longer declared, or a stored shape, size or badge this build does
+not know, is left out, with a warning). A migration step that
 drops or moves the direction parameter (`drop_parameter`,
 `move_parameter`, the source of `merge_parameter`, or the source a
 `rename_parameter` with `on_collision: drop_source` closes) closes every
@@ -1351,11 +1364,11 @@ default) also renames the member in every direction rule that maps it
 through a parameter using the list, the class's own or an element
 class's: the old mapping is closed and a new one written, so the rule
 keeps matching the rewritten values; the plan names those rules on the
-step's line. `colors: null`, `shape: null`, `size: null` and
-`direction: null` are refused, and so is a bare key with nothing after it
+step's line. `colors: null`, `shape: null`, `size: null`, `badge: null`
+and `direction: null` are refused, and so is a bare key with nothing after it
 (YAML reads that as null too): removal is only the explicit form above. A
-`direction` needs its `default`. Setting colours, shape, size or direction
-by hand on a file made from a template needs no `allow_on_template`.
+`direction` needs its `default`. Setting colours, shape, size, badge or
+direction by hand on a file made from a template needs no `allow_on_template`.
 
 #### Presentation and deletes
 
@@ -1365,7 +1378,7 @@ they close with the object they belong to and never block its delete.
 | Rows | Close with | Block a delete without `cascade` |
 |---|---|---|
 | a location, a graph position | the entity | no |
-| a class's display rows (colours, shape, size, visibility, order) | the class | no |
+| a class's display rows (colours, shape, size, badge, visibility, order) | the class | no |
 | a class's direction rule | the class | no |
 | a direction rule | the parameter it maps | **yes**; with `cascade` the class's whole rule closes |
 

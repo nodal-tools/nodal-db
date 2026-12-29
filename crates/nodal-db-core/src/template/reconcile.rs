@@ -361,6 +361,12 @@ pub enum Action {
         class: String,
         size: Option<String>,
     },
+    /// Set the badge of a declared class with a `badge:` key, as
+    /// `SetClassShape`.
+    SetClassBadge {
+        class: String,
+        badge: Option<String>,
+    },
     /// Set the direction rule of a declared class with a `direction:` key
     /// to exactly `direction` (`None` drops it).
     SetClassDirection {
@@ -536,6 +542,11 @@ impl fmt::Display for Action {
                 f,
                 "set size of {class} (mode default): {}",
                 size.as_deref().unwrap_or("none")
+            ),
+            Action::SetClassBadge { class, badge } => write!(
+                f,
+                "set badge of {class} (mode default): {}",
+                badge.as_deref().unwrap_or("none")
             ),
             Action::SetClassDirection { class, direction } => match direction {
                 None => write!(f, "set direction of {class}: drop"),
@@ -2903,11 +2914,12 @@ fn relevance_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
     p.actions.extend(actions);
 }
 
-/// The colour, shape, size and direction actions of the plan (see `diff`):
-/// a `SetClassColors` / `SetClassShape` / `SetClassSize` /
-/// `SetClassDirection` per declared class whose key differs from the
-/// database, and the display mode `default` when a declared colour, shape
-/// or size needs it and it is missing (a removal never needs it).
+/// The colour, shape, size, badge and direction actions of the plan (see
+/// `diff`): a `SetClassColors` / `SetClassShape` / `SetClassSize` /
+/// `SetClassBadge` / `SetClassDirection` per declared class whose key
+/// differs from the database, and the display mode `default` when a
+/// declared colour, shape, size or badge needs it and it is missing (a
+/// removal never needs it).
 fn display_direction_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePlan) {
     let mut need_mode = false;
     let mut actions = Vec::new();
@@ -2929,20 +2941,18 @@ fn display_direction_actions(vocab: &DbVocab, t: &Template, p: &mut ReconcilePla
         for (key, v, words) in super::ir::class_words(c) {
             let Some(v) = v else { continue };
             let want = super::ir::wanted_word(v, words);
-            let have = db.and_then(|d| {
-                if key == "shape" {
-                    d.shape.clone()
-                } else {
-                    d.size.clone()
-                }
+            let have = db.and_then(|d| match key {
+                "shape" => d.shape.clone(),
+                "size" => d.size.clone(),
+                _ => d.badge.clone(),
             });
             if want != have {
                 need_mode |= want.is_some();
                 let class = c.name.clone();
-                actions.push(if key == "shape" {
-                    Action::SetClassShape { class, shape: want }
-                } else {
-                    Action::SetClassSize { class, size: want }
+                actions.push(match key {
+                    "shape" => Action::SetClassShape { class, shape: want },
+                    "size" => Action::SetClassSize { class, size: want },
+                    _ => Action::SetClassBadge { class, badge: want },
                 });
             }
         }
@@ -3032,6 +3042,7 @@ fn action_rank(a: &Action) -> u8 {
         | Action::SetClassColors { .. }
         | Action::SetClassShape { .. }
         | Action::SetClassSize { .. }
+        | Action::SetClassBadge { .. }
         | Action::SetClassDirection { .. } => 8,
         Action::SetPresentation { .. } | Action::SetAuditRules { .. } => 9,
         Action::StampIdentity { .. } => 10,
@@ -4021,26 +4032,24 @@ pub(crate) fn insert_entity_element_row(
     Ok(())
 }
 
-/// Execute a `SetClassShape` (`is_shape`) or `SetClassSize`: set or clear
-/// that one field of the class's row in the display mode `default`
-/// through the one writer, keeping the others.
+/// Execute a `SetClassShape`, `SetClassSize` or `SetClassBadge` (`key`
+/// `shape`, `size` or `badge`): set or clear that one field of the class's
+/// row in the display mode `default` through the one writer, keeping the
+/// others.
 fn set_class_word(
     conn: &Connection,
     c: i64,
     class: &str,
     v: &Option<String>,
-    is_shape: bool,
+    key: &str,
 ) -> Result<(), DbError> {
     use crate::types::Patch;
-    let set = match v {
+    let field = |k: &str| match v {
+        _ if k != key => Patch::Keep,
         Some(w) => Patch::Set(w.clone()),
         None => Patch::Clear,
     };
-    let (shape, size) = if is_shape {
-        (set, Patch::Keep)
-    } else {
-        (Patch::Keep, set)
-    };
+    let (shape, size, badge) = (field("shape"), field("size"), field("badge"));
     crate::class_display::apply_set_class_display(
         conn,
         c,
@@ -4054,6 +4063,7 @@ fn set_class_word(
             outline_color: &Patch::Keep,
             shape: &shape,
             size: &size,
+            badge: &badge,
         },
         &mut crate::text::NameFolds::default(),
     )?;
@@ -4479,15 +4489,19 @@ fn execute_action(
                     outline_color: &outline,
                     shape: &crate::types::Patch::Keep,
                     size: &crate::types::Patch::Keep,
+                    badge: &crate::types::Patch::Keep,
                 },
                 &mut crate::text::NameFolds::default(),
             )?;
         }
         Action::SetClassShape { class, shape } => {
-            set_class_word(conn, c, class, shape, true)?;
+            set_class_word(conn, c, class, shape, "shape")?;
         }
         Action::SetClassSize { class, size } => {
-            set_class_word(conn, c, class, size, false)?;
+            set_class_word(conn, c, class, size, "size")?;
+        }
+        Action::SetClassBadge { class, badge } => {
+            set_class_word(conn, c, class, badge, "badge")?;
         }
         Action::SetClassDirection { class, direction } => {
             crate::class_direction::apply_set_class_direction(

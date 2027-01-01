@@ -498,6 +498,8 @@ pub(crate) fn is_one_query(sql: &str) -> bool {
         .filter(|l| !matches!(l.kind, Lx::LineComment | Lx::BlockComment | Lx::Space))
         .map(|l| &sql[l.start..l.end])
         .collect();
+    // SQL keywords, not names (engine rule 8).
+    #[allow(clippy::disallowed_methods)]
     let is = |at: usize, words: &[&str]| {
         let word = lexemes.get(at);
         word.is_some_and(|w| words.iter().any(|known| w.eq_ignore_ascii_case(known)))

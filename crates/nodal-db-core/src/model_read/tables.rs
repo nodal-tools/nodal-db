@@ -164,6 +164,8 @@ const TABLES: &[(&str, &str)] = &[
 /// `sql` with each of these tables named with its database and schema, where it
 /// stands after `FROM` or `JOIN`: a temporary object of the same name cannot
 /// take its place. No CTE of ours may have the name of a table.
+// SQL keywords, not names (engine rule 8).
+#[allow(clippy::disallowed_methods)]
 pub(super) fn qualified(sql: &str, database: &str) -> String {
     let database = database.replace('"', "\"\"");
     let mut out = String::with_capacity(sql.len() * 2);

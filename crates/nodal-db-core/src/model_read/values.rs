@@ -318,17 +318,31 @@ const BY_KEY: &str = "(parameter_definition_id, entity_id, alternative_id) IN
 
 /// Finds keys in an ordered list. Quick where they come in runs of the same
 /// order, as the rows of a table usually do: it tries the place that is as far
-/// from the last one as that was from the one before.
+/// from the last one as that was from the one before. For a key elsewhere it
+/// starts where the entity would be if the ids were evenly spread, as the
+/// halving of a long list waits for the memory at every step.
 struct Finder<'a> {
     keys: &'a [Key],
     at: usize,
     step: usize,
+    /// The parameters, each with the place of its first key.
+    parameters: Vec<(i64, usize)>,
 }
 
 impl<'a> Finder<'a> {
     fn new(keys: &'a [Key]) -> Self {
-        let (at, step) = (0, 0);
-        Self { keys, at, step }
+        let mut parameters: Vec<(i64, usize)> = vec![];
+        for (i, key) in keys.iter().enumerate() {
+            if parameters.last().is_none_or(|(p, _)| *p != key.0) {
+                parameters.push((key.0, i));
+            }
+        }
+        Self {
+            keys,
+            at: 0,
+            step: 0,
+            parameters,
+        }
     }
 
     fn find(&mut self, key: &Key) -> Option<usize> {
@@ -337,10 +351,41 @@ impl<'a> Finder<'a> {
             self.at = near;
             return Some(near);
         }
-        let found = self.keys.binary_search(key).ok()?;
+        let found = self.search(key)?;
         self.step = found.saturating_sub(self.at);
         self.at = found;
         Some(found)
+    }
+
+    fn search(&self, key: &Key) -> Option<usize> {
+        let i = (self.parameters.binary_search_by_key(&key.0, |p| p.0)).ok()?;
+        let mut from = self.parameters[i].1;
+        let mut to = self.parameters.get(i + 1).map_or(self.keys.len(), |p| p.1);
+        let (first, last) = (self.keys[from].1, self.keys[to - 1].1);
+        if !(first..=last).contains(&key.1) {
+            return None;
+        }
+        // Only a place to start from, so the rounding does no harm.
+        let part = (key.1 as f64 - first as f64) / (last as f64 - first as f64).max(1.0);
+        let guess = (from + (part * (to - from) as f64) as usize).min(to - 1);
+        let mut step = 1;
+        if self.keys[guess] <= *key {
+            from = guess;
+            while from + step < to && self.keys[from + step] <= *key {
+                from += step;
+                step *= 2;
+            }
+            to = to.min(from + step);
+        } else {
+            to = guess;
+            while from + step < to && self.keys[to - step] > *key {
+                to -= step;
+                step *= 2;
+            }
+            from = from.max(to.saturating_sub(step));
+        }
+        let found = self.keys[from..to].binary_search(key).ok()?;
+        Some(from + found)
     }
 }
 
@@ -1555,3 +1600,30 @@ impl Reader {
 
 /// The usual `part_size` of [`Reader::values`]: some MiB a part.
 pub const PART_SIZE: u64 = 150_000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finder_finds_every_key_and_no_other() {
+        let mut keys: Vec<Key> = vec![(i64::MIN, i64::MIN, 1), (i64::MIN, i64::MAX, 1)];
+        for parameter in [1, 3] {
+            for entity in (0..40).map(|i| i * i * i) {
+                keys.extend([1, 2, 5].map(|a| (parameter, entity, a)));
+            }
+        }
+        keys.sort_unstable();
+        let mut finder = Finder::new(&keys);
+        let n = keys.len();
+        // In order, backwards, and to and fro.
+        for i in (0..n).chain((0..n).rev()).chain((0..n).map(|i| i * 89 % n)) {
+            let (p, e, a) = keys[i];
+            assert_eq!(finder.find(&(p, e, a)), Some(i));
+            assert_eq!(finder.find(&(p, e, 3)), None);
+            assert_eq!(finder.find(&(2, e, a)), None);
+            assert_eq!(finder.find(&(3, 2, a)), None);
+        }
+        assert_eq!(Finder::new(&[]).find(&(1, 1, 1)), None);
+    }
+}

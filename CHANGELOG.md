@@ -30,6 +30,26 @@ direction (for an editor's entity table and network graph), none of which blocks
 
 ### Added
 
+- **A reader: one connection on which a whole model is read.**
+  `db.reader(wait=2.0, time_limit=600.0, threads=1, memory_limit=None)` in
+  Python, `model_read::Reader` in Rust. Every call in its `with` block sees
+  the same state of the file, and nobody can write the file until the block
+  ends, or at the latest when the time limit ends, which also stops a running
+  query. `query(sql, values)` binds values to the `?` of a query and returns
+  an `ArrowTable`, which polars, pyarrow and every other library with the
+  Arrow PyCapsule interface take; a file with an older read surface is read
+  through the views of the installed version. `interrupt()` stops a reader
+  from another thread, and Ctrl+C ends a running query and the wait for a
+  busy file. While a reader is open, other calls of the same program on the
+  file raise `Busy` after 1.9 s.
+- **Errors that say what is wrong with a file**, raised by the reader:
+  `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
+  `TimeLimit` and `Interrupted`, and `UnreplayableWal` for a `.wal` of
+  another file and `VersionTooOld` for a file of a newer DuckDB (`path`).
+  For every call, `Busy` has the attributes `path`, `waited` and `holder`
+  (`"other_program"` or `"this_program"`), and `SchemaMismatch` has `remedy`
+  (`"recreate"` or `"update"`). In Rust, `DbError::Busy` and
+  `DbError::UnreplayableWal` have new fields.
 - `nodal_db.__build_commit__`: the git commit a stamped build was made
   from (`None` for an unstamped dev build), and the `just skin` recipe that
   rebuilds the skin in `.venv` from the checkout, stamped with HEAD.

@@ -2595,6 +2595,55 @@ is its contract: what is public, which read to use, the column
 conventions and a reference of every column. The [schema page](schema.md)
 shows the tables for reference.
 
+### Several reads of one state: a reader
+
+Every read method opens the file, reads and closes it, so another program
+may write between two of them. To read a whole model in one state, open a
+reader:
+
+=== "Python"
+
+    ```python
+    import polars as pl
+
+    with db.reader(wait=20) as r:
+        classes = pl.DataFrame(r.query("SELECT * FROM entity_class_current"))
+        units = pl.DataFrame(
+            r.query("SELECT * FROM entity_details WHERE class_name = ?", ["unit"])
+        )
+        head = r.head_commit   # for expect_commit= of a later write
+    ```
+
+=== "Rust"
+
+    ```rust
+    let reader = Reader::open(db_path, ReaderOptions::default())?;
+    let units = reader.query(
+        "SELECT * FROM entity_details WHERE class_name = ?",
+        &[QueryValue::Text("unit".into())],
+    )?;
+    ```
+
+- **Nobody can write the file while the reader is open**, in this program or
+  another, so close it before long work of your own: read, leave the block,
+  then compute. The time limit (600 s, `time_limit=`) releases the file of a
+  reader that was forgotten; its later calls raise `TimeLimit`.
+- **Your own program is refused too.** Every other nodal-db call on the
+  file, a read or a second reader included, raises `Busy` with `holder ==
+  "this_program"`. Write after the block.
+- A file with an older read surface is read through the views of the
+  installed nodal-db, so it needs no refresh (the first query then takes a
+  few tenths of a second more). The
+  [rules of the read surface](dev/read_surface.md) hold for `query`.
+- Ctrl+C stops a running query. From another thread, `r.interrupt()` does;
+  both are final for the reader.
+
+!!! warning "Not the `duckdb` module on the same file in the same program"
+    While a reader is open, do not open its file with the `duckdb` module
+    (or another library) in the same program, not even to read it. On
+    Linux, closing that second connection ends the program's lock on the
+    file, and another program could then write under the reader.
+
 ### Old files: refresh the read surface
 
 The views and macros live inside each database file, as the nodal-db
@@ -2672,7 +2721,9 @@ exits 75, as for every command.
 
     Open, query, close. Do not keep a connection open between queries.
     The Python `nodal_db.Database` handle follows this rule internally;
-    it stores only the path.
+    it stores only the path. A [reader](#several-reads-of-one-state-a-reader)
+    is one operation: it holds the file for the reads of one state, and its
+    time limit ends it.
 
 To detect new commits, poll the newest commit id with a short read:
 

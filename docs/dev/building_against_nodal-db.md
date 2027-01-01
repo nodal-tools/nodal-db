@@ -146,7 +146,7 @@ class, never the message text.
 
 | Rust | Python | What to do |
 |---|---|---|
-| `Busy` | `Busy` | the file is locked; retry later (the CLI exits 75) |
+| `Busy` | `Busy` | the file is locked; retry later (the CLI exits 75). `holder` `"this_program"`: close your own reader first |
 | `Conflict` | `Conflict` | a write conflict outlasted the retry budget; retry (the CLI exits 75) |
 | `Stale` | `Stale` | `expect_commit` did not match; re-read and re-apply |
 | `SchemaMismatch` | `SchemaMismatch` | the file has another schema version; re-create it or use a matching build |
@@ -158,8 +158,13 @@ class, never the message text.
 | `ValueMetadataUnstated` | `ValueMetadataUnstated` | say what new versions of linked values keep (`value_metadata`) |
 | `TemplateStampedRename`, `TemplateStampedPurge` | same names | ask the user, then resend with `allow_on_template` |
 | `ShadowedBuiltin` | `ShadowedBuiltin` | drop the offending macro, then compact |
-| `UnreplayableWal` | `UnreplayableWal` | move the leftover WAL aside, then compact |
+| `UnreplayableWal` | `UnreplayableWal` | move the leftover WAL aside, then compact (or read the file without it) |
+| `NotNodalDb` | `NotNodalDb` | the path is not a nodal-db file; `reason` says what it is |
+| `NoPermission`, `Damaged` | same names | get the right to read `path`; restore the file from a copy |
+| `OutOfMemory` | `OutOfMemory` | raise the reader's `memory_limit`, or read less at a time |
+| `TimeLimit`, `Interrupted` | same names | the reader has ended; open a new one |
 | `Api` | `ApiError` | a caller-contract problem; the message says which |
+| `NewerDuckdb` | `VersionTooOld` | use a newer nodal-db |
 | `VersionTooOld`, `SchemaDir`, `Duckdb`, `Canon` / `Encode`, `Arrow`, `Internal` and the axis errors | `VersionTooOld`, `SchemaError`, `DatabaseError`, `CanonError`, `ArrowError`, `InternalError` | not retryable; report them |
 
 The Python classes from `Stale` to `TemplateStampedPurge` (and

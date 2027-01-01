@@ -699,6 +699,12 @@ locked connection). The one sanctioned exception is `conn::Access::Trusted`
 caller's own query on a file it trusts; it opens with DuckDB's defaults
 and no lock.
 
+A reader's connection (`conn::open_for_reader`) also turns the spill
+directory off (`temp_directory = ''`), so a read leaves no folder beside the
+file. In the configuration this stands *before* `enable_external_access =
+false`, after which DuckDB refuses it, as it does a later `SET` (verified on
+2.0.0).
+
 The rebuild's temp connection (compaction, extract), which `ATTACH`es its
 source, needs a different order, verified on DuckDB 2.0.0:
 `allowed_paths` cannot be set in the config ("before the database is

@@ -46,3 +46,9 @@ feature = ""
 probe_glob = "schema/*.sql"
 probe_regex = "'membership_param'"
 note = "the class roles membership / membership_param and entity_activation_in (schema 10, membership_roles 2026-12-20): metric rd_ml_scenario"
+
+[model_values]
+feature = "model_values"
+probe_glob = "crates/nodal-db-core/src/model_read/*.rs"
+probe_regex = 'pub fn values\('
+note = "the reading functions of model_read::Reader, values among them (2027-01-01): metrics rd_model_*"

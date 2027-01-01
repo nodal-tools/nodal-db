@@ -142,6 +142,14 @@ compact = true
 env = "NODAL_AB_MEMLINKS"
 build = "build_memlinks"
 
+# A model as the reading functions read it (harness model_read.rs): 600
+# series of 8 760 numbers, 200 000 scalars, two alternatives, a scenario.
+# One size, the large case that `Reader.values` has its bounds for. Built in
+# five commits, so not compacted.
+[fixture.model]
+env = "NODAL_AB_MODEL"
+build = "build_model"
+
 # ----------------------------------------------------------------- reads
 # Synthetic-fixture reads (the criterion gate's point and bulk groups) on
 # one warm RO connection, Arrow end to end. Point reads: 20 warm-up and
@@ -341,6 +349,27 @@ fixtures = ["memlinks"]
 needs = ["membership_roles"]
 check = "the activation returns one row per current entity, the contents some but not all; digests of (scenario, entity, active, active_source) and of the contents rows"
 note = "entity_activation_in('s_7') + scenario_contents('s_7'), ~10 % of the entities membership links"
+
+# The reading functions of `model_read::Reader` on a model of 5.3 M numbers
+# and 200 000 scalars, one connection, one thread. The check of
+# rd_model_values also holds its bounds within the arm: no slower than 1.1 x
+# and no more memory than 1.1 x the same content read by `Reader::query`
+# from the narrow views, and at most 150 MiB above the start. A breach is
+# reported as WRONG RESULT with the numbers.
+
+[metric.rd_model_keys]
+class = "hot"
+fixtures = ["model"]
+needs = ["model_values"]
+check = "2 parameters, 100 300 entities, 200 600 value keys"
+note = "structure(), entities(scenario) and value_keys(scenario)"
+
+[metric.rd_model_values]
+class = "hot"
+fixtures = ["model"]
+needs = ["model_values"]
+check = "the rows and sums that Reader::query gives; time and peak memory at most 1.1 x those of Reader::query, memory at most 150 MiB above the start"
+note = "values() of every key, in parts"
 
 # ---------------------------------------------------------------- writes
 #

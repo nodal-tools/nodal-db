@@ -139,7 +139,7 @@ fn commit(db: &Path, seg: Segment) -> f64 {
     ms
 }
 
-fn status_kib(field: &str) -> u64 {
+pub fn status_kib(field: &str) -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {

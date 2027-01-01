@@ -398,7 +398,7 @@ pub fn retired_names() -> Vec<&'static str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lx {
+pub(crate) enum Lx {
     Word,
     Quoted,
     LineComment,
@@ -408,17 +408,17 @@ enum Lx {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Lexeme {
-    kind: Lx,
-    start: usize,
-    end: usize,
+pub(crate) struct Lexeme {
+    pub(crate) kind: Lx,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// A small SQL lexer: words, quoted literals and identifiers (`'…'`, `"…"`,
 /// doubled quotes inside), `--` and `/* */` comments, whitespace runs and
 /// single punctuation bytes. Enough to split statements and normalize text
 /// without being fooled by a `;` or `--` inside a literal.
-fn lex(sql: &str) -> Vec<Lexeme> {
+pub(crate) fn lex(sql: &str) -> Vec<Lexeme> {
     let b = sql.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -475,11 +475,12 @@ fn lex(sql: &str) -> Vec<Lexeme> {
     out
 }
 
-/// Is `sql` one query, by its first word and with nothing after a `;`? For a
-/// connection that outlives the query ([`crate::model_read::Reader::query`]),
+/// Is `sql` one query, by its first word and with nothing after a `;`? After
+/// `explain [analyze]` or `explain (options)` the next word must be that of a
+/// query too, as `analyze` runs what follows. For a connection that outlives the query ([`crate::model_read::Reader::query`]),
 /// where another statement could change what the next query reads.
 pub(crate) fn is_one_query(sql: &str) -> bool {
-    const FIRST_WORDS: [&str; 12] = [
+    const FIRST_WORDS: [&str; 11] = [
         "select",
         "with",
         "from",
@@ -488,7 +489,6 @@ pub(crate) fn is_one_query(sql: &str) -> bool {
         "describe",
         "show",
         "summarize",
-        "explain",
         "pivot",
         "unpivot",
         "(",
@@ -498,11 +498,22 @@ pub(crate) fn is_one_query(sql: &str) -> bool {
         .filter(|l| !matches!(l.kind, Lx::LineComment | Lx::BlockComment | Lx::Space))
         .map(|l| &sql[l.start..l.end])
         .collect();
-    // SQL keywords, not names (engine rule 8).
-    #[allow(clippy::disallowed_methods)]
-    let known = lexemes
-        .first()
-        .is_some_and(|w| FIRST_WORDS.contains(&w.to_ascii_lowercase().as_str()));
+    let is = |at: usize, words: &[&str]| {
+        let word = lexemes.get(at);
+        word.is_some_and(|w| words.iter().any(|known| w.eq_ignore_ascii_case(known)))
+    };
+    let mut first = 0;
+    if is(0, &["explain"]) {
+        first = 1;
+        if is(1, &["analyze", "analyse"]) {
+            first = 2;
+        } else if is(1, &["("]) && !is(2, &FIRST_WORDS) {
+            // Options, which hold no brackets.
+            let end = lexemes.iter().position(|l| *l == ")");
+            first = end.map_or(lexemes.len(), |i| i + 1);
+        }
+    }
+    let known = is(first, &FIRST_WORDS);
     let statement_end = lexemes.iter().position(|l| *l == ";");
     known && statement_end.is_none_or(|i| lexemes[i..].iter().all(|l| *l == ";"))
 }
@@ -1077,6 +1088,15 @@ pub(crate) fn install_overlay(
     conn: &Connection,
     names: Option<&[&str]>,
 ) -> Result<Vec<&'static SurfaceObject>, DbError> {
+    install_overlay_as(conn, names, &|sql| sql)
+}
+
+/// [`install_overlay`], each statement changed by `text` first.
+pub(crate) fn install_overlay_as(
+    conn: &Connection,
+    names: Option<&[&str]>,
+    text: &dyn Fn(String) -> String,
+) -> Result<Vec<&'static SurfaceObject>, DbError> {
     if attaches_other_database(conn)? {
         return Err(DbError::Api(
             "internal: refusing a read-surface overlay on a connection that attaches \
@@ -1084,7 +1104,7 @@ pub(crate) fn install_overlay(
                 .into(),
         ));
     }
-    install_overlay_unguarded(conn, names)
+    install(conn, names, text)
 }
 
 /// [`install_overlay`] without the attach guard: ONLY for the extract
@@ -1096,6 +1116,14 @@ pub(crate) fn install_overlay_unguarded(
     conn: &Connection,
     names: Option<&[&str]>,
 ) -> Result<Vec<&'static SurfaceObject>, DbError> {
+    install(conn, names, &|sql| sql)
+}
+
+fn install(
+    conn: &Connection,
+    names: Option<&[&str]>,
+    text: &dyn Fn(String) -> String,
+) -> Result<Vec<&'static SurfaceObject>, DbError> {
     let s = surface();
     let objs: Vec<&'static SurfaceObject> = match names {
         None => s.objects.iter().collect(),
@@ -1103,7 +1131,7 @@ pub(crate) fn install_overlay_unguarded(
     };
     let sql: String = objs
         .iter()
-        .map(|o| o.temp_sql())
+        .map(|o| text(o.temp_sql()))
         .collect::<Vec<_>>()
         .join("\n");
     if let Err(e) = conn.execute_batch(&sql) {
@@ -1143,6 +1171,10 @@ mod tests {
             "(SELECT 1) UNION (SELECT 2)",
             "WITH a AS (SELECT 1) FROM a",
             "from entity",
+            "EXPLAIN SELECT 1",
+            "explain analyze from entity",
+            "EXPLAIN (ANALYZE, FORMAT json) SELECT 1",
+            "explain (select 1)",
         ] {
             assert!(is_one_query(sql), "{sql}");
         }
@@ -1154,6 +1186,11 @@ mod tests {
             "DROP VIEW v",
             "SELECT 1; DROP VIEW v",
             "CREATE TEMP TABLE t AS SELECT 1",
+            "explain analyze create temp table t as select 1",
+            "explain /* so */ create temp table t as select 1",
+            "EXPLAIN (ANALYZE) CREATE TEMP TABLE t AS SELECT 1",
+            "explain explain analyze create temp table t as select 1",
+            "explain",
         ] {
             assert!(!is_one_query(sql), "{sql}");
         }

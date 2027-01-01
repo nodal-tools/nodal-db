@@ -52,12 +52,13 @@ use std::time::Duration;
 use duckdb::arrow::datatypes::SchemaRef;
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::types::{ToSql, ToSqlOutput, Value};
+use duckdb::Statement;
 
 use crate::compaction::{is_current_schema_version, SCHEMA_VERSION};
 use crate::conn::{assert_min_version, has_commit_table, head_on, require_db_file, utf8_path};
 use crate::error::{DbError, NotNodalDb, SchemaRemedy};
 use crate::read_surface::{
-    check_on, drop_overlay, install_overlay, is_one_query, SurfaceObject, SurfaceStatus,
+    check_on, drop_overlay, install_overlay_as, is_one_query, SurfaceObject, SurfaceStatus,
 };
 use crate::reader::{Call, Control, Session};
 
@@ -320,7 +321,7 @@ impl Reader {
                 // A copy that is there already would be in the way.
                 drop_overlay(call.conn, &copies.activation)?;
                 copies.activation.clear();
-                install_overlay(call.conn, None)?;
+                install_overlay_as(call.conn, None, &of_the_file(call))?;
                 copies.activation = crate::read_surface::surface().closure(ACTIVATION);
             }
             copies.whole = true;
@@ -335,7 +336,8 @@ impl Reader {
     fn use_activation(&self, call: &Call<'_>) -> Result<(), DbError> {
         let mut copies = self.copies();
         if copies.activation.is_empty() {
-            copies.activation = install_overlay(call.conn, Some(ACTIVATION))?;
+            copies.activation =
+                install_overlay_as(call.conn, Some(ACTIVATION), &of_the_file(call))?;
         }
         Ok(())
     }
@@ -364,19 +366,38 @@ impl Reader {
         }
         self.session.call(|call| {
             self.use_own_surface(call)?;
-            run(call, sql, values)
+            take_all(
+                call,
+                call.conn.prepare(sql)?,
+                duckdb::params_from_iter(values),
+            )
         })
     }
 }
 
-/// Run one query and take its whole result.
-fn run(call: &Call<'_>, sql: &str, values: &[QueryValue]) -> Result<Table, DbError> {
-    run_with(call, sql, duckdb::params_from_iter(values))
+/// The change of a view or macro of this build that [`prepare`] makes of a
+/// query.
+fn of_the_file<'a>(call: &'a Call<'_>) -> impl Fn(String) -> String + 'a {
+    |sql| tables::qualified(&sql, call.database)
 }
 
-/// [`run`] with parameters of any kind.
-fn run_with(call: &Call<'_>, sql: &str, params: impl duckdb::Params) -> Result<Table, DbError> {
-    let mut stmt = call.conn.prepare(sql)?;
+/// Prepare a query of the reading functions: the base tables in it are those
+/// of the file, whatever the connection has beside them.
+fn prepare<'a>(call: &Call<'a>, sql: &str) -> Result<Statement<'a>, DbError> {
+    let sql = tables::qualified(sql, call.database);
+    Ok(call.conn.prepare(&sql)?)
+}
+
+/// Run one query of the reading functions and take its whole result.
+fn run(call: &Call<'_>, sql: &str, params: impl duckdb::Params) -> Result<Table, DbError> {
+    take_all(call, prepare(call, sql)?, params)
+}
+
+fn take_all(
+    call: &Call<'_>,
+    mut stmt: Statement<'_>,
+    params: impl duckdb::Params,
+) -> Result<Table, DbError> {
     let arrow = stmt.query_arrow(params)?;
     let schema = arrow.get_schema();
     let mut batches = Vec::new();
@@ -422,5 +443,46 @@ impl Table {
     /// The rows of all batches.
     pub fn num_rows(&self) -> usize {
         self.batches.iter().map(RecordBatch::num_rows).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Should a temporary table with the name of a base table ever get on the
+    /// connection, the reading functions still read the file.
+    #[test]
+    fn a_temporary_table_does_not_take_the_place_of_one_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("a \"b\".duckdb");
+        let changes = ["a", "b"].map(|name| crate::types::StructuralChange::CreateScenario {
+            name: name.into(),
+            description: None,
+        });
+        crate::schema_init::init_schema_with_default(&db, Some("Base")).unwrap();
+        let changes = crate::api::ChangeSet {
+            structural: changes.into(),
+            ..Default::default()
+        };
+        crate::api::commit(&db, changes, "me", "", Default::default()).unwrap();
+        let r = Reader::open(&db, ReaderOptions::default()).unwrap();
+        let counts = || {
+            let s = r.structure().unwrap();
+            r.entities(Some("a"), None).unwrap();
+            r.value_keys(Some("a"), None).unwrap();
+            s.tables().map(|(_, t)| t.num_rows())
+        };
+        let before = counts();
+        assert!(before.contains(&2));
+        let shadow = |call: &Call<'_>| {
+            for table in tables::names() {
+                let sql = format!("CREATE TEMP TABLE {table} AS SELECT 1 AS wrong");
+                call.conn.execute_batch(&sql)?;
+            }
+            Ok(())
+        };
+        r.session.call(shadow).unwrap();
+        assert_eq!(counts(), before);
     }
 }

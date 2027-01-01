@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use duckdb::arrow::array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 
-use super::{run, Reader, Table};
+use super::{prepare, run, Reader, Table};
 use crate::error::{DbError, InconsistentWhat, UnknownKind};
 use crate::reader::Call;
 use crate::text::nfc;
@@ -370,7 +370,7 @@ GROUP BY e.id HAVING count(*) > 1 ORDER BY e.id";
 
 /// The one text column of a query.
 fn texts(call: &Call<'_>, sql: &str) -> Result<Vec<String>, DbError> {
-    let mut stmt = call.conn.prepare(sql)?;
+    let mut stmt = prepare(call, sql)?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -435,7 +435,7 @@ fn id_of(call: &Call<'_>, kind: UnknownKind, name: &str) -> Result<i64, DbError>
     let sql = format!(
         "SELECT min(id) FROM {table} WHERE valid_to_commit IS NULL AND lower(name) = lower(?)"
     );
-    let id: Option<i64> = call.conn.query_row(&sql, [nfc(name)], |r| r.get(0))?;
+    let id: Option<i64> = prepare(call, &sql)?.query_row([nfc(name)], |r| r.get(0))?;
     id.ok_or_else(|| DbError::UnknownName {
         kind,
         name: name.to_string(),
@@ -485,7 +485,7 @@ impl Reader {
     /// Defaults are shown, never applied.
     pub fn structure(&self) -> Result<Structure, DbError> {
         self.session.call(|call| {
-            let mut stmt = call.conn.prepare(STRUCTURE_PROBLEMS)?;
+            let mut stmt = prepare(call, STRUCTURE_PROBLEMS)?;
             let problems = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<(String, String)>, _>>()?;
@@ -501,7 +501,7 @@ impl Reader {
                     return Err(inconsistent(what, names, vec![]));
                 }
             }
-            let table = |sql| run(call, sql, &[]);
+            let table = |sql| run(call, sql, []);
             Ok(Structure {
                 classes: table(CLASSES)?,
                 class_sets: table(CLASS_SETS)?,
@@ -535,7 +535,7 @@ impl Reader {
                 self.use_activation(call)?;
             }
             let sql = entities_sql(scenario, classes.as_deref());
-            let (table, marks) = split_last(run(call, &sql, &[])?)?;
+            let (table, marks) = split_last(run(call, &sql, [])?)?;
             let problem = marks
                 .iter()
                 .filter_map(|m| m.as_any().downcast_ref::<Int32Array>())
@@ -569,7 +569,7 @@ impl Reader {
     /// result of a scenario.
     pub fn activity(&self) -> Result<Table, DbError> {
         self.session.call(|call| {
-            let (table, marks) = split_last(run(call, ACTIVITY, &[])?)?;
+            let (table, marks) = split_last(run(call, ACTIVITY, [])?)?;
             if all_true(&marks) {
                 return Ok(table);
             }
@@ -612,12 +612,12 @@ impl Reader {
                 self.use_activation(call)?;
             }
             let sql = value_keys_sql(scenario, classes.as_deref());
-            let (table, marks) = split_last(run(call, &sql, &[])?)?;
+            let (table, marks) = split_last(run(call, &sql, [])?)?;
             let sound = all_true(&marks);
             if sound && !key_twice(&table) {
                 return Ok(table);
             }
-            let mut stmt = call.conn.prepare(&bad_keys_sql(&sql, sound))?;
+            let mut stmt = prepare(call, &bad_keys_sql(&sql, sound))?;
             let bad = stmt
                 .query_map([], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))?
                 .collect::<Result<Vec<_>, _>>()?;

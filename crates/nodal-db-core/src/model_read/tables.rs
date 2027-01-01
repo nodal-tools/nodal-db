@@ -12,6 +12,7 @@ use duckdb::Connection;
 
 use super::functions::inconsistent;
 use crate::error::{DbError, InconsistentWhat};
+use crate::read_surface::{lex, Lx};
 
 /// The tables with their columns as `name TYPE`, without those that no reading
 /// function reads ([`NOT_READ`] and the generated `cur_...`).
@@ -159,6 +160,33 @@ const TABLES: &[(&str, &str)] = &[
     ("axis_integer", "axis_id BIGINT, pos INTEGER, num BIGINT"),
     ("axis_float", "axis_id BIGINT, pos INTEGER, coord DOUBLE"),
 ];
+
+/// `sql` with each of these tables named with its database and schema, where it
+/// stands after `FROM` or `JOIN`: a temporary object of the same name cannot
+/// take its place. No CTE of ours may have the name of a table.
+pub(super) fn qualified(sql: &str, database: &str) -> String {
+    let database = database.replace('"', "\"\"");
+    let mut out = String::with_capacity(sql.len() * 2);
+    let mut after_from = false;
+    for l in lex(sql) {
+        let text = &sql[l.start..l.end];
+        if matches!(l.kind, Lx::Space | Lx::LineComment | Lx::BlockComment) {
+            out.push_str(text);
+            continue;
+        }
+        if after_from && TABLES.iter().any(|(table, _)| *table == text) {
+            out.push_str(&format!("\"{database}\".main."));
+        }
+        out.push_str(text);
+        after_from = text.eq_ignore_ascii_case("from") || text.eq_ignore_ascii_case("join");
+    }
+    out
+}
+
+#[cfg(test)]
+pub(super) fn names() -> impl Iterator<Item = &'static str> {
+    TABLES.iter().map(|(table, _)| *table)
+}
 
 /// Are the columns there, each of its type? Names every one that is not.
 pub(super) fn check(conn: &Connection) -> Result<(), DbError> {

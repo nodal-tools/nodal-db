@@ -50,6 +50,8 @@ const INTERRUPT_EVERY: Duration = Duration::from_millis(5);
 /// in this order: the lock is released once the file is closed.
 struct OpenFile {
     conn: Connection,
+    /// The name of the file's database in SQL.
+    database: String,
     /// The absolute path, as the program may change its folder, and the state
     /// of the file under the lock.
     opened: (PathBuf, Option<FileStamp>),
@@ -57,14 +59,16 @@ struct OpenFile {
 }
 
 impl OpenFile {
-    fn new(path: &Path, conn: Connection, lock: PathGuard) -> Self {
+    fn new(path: &Path, conn: Connection, lock: PathGuard) -> Result<Self, DbError> {
+        let database = conn.query_row("SELECT current_database()", [], |r| r.get(0))?;
         let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
         let stamp = file_stamp(&path);
-        Self {
+        Ok(Self {
             conn,
+            database,
             opened: (path, stamp),
             _lock: lock,
-        }
+        })
     }
 
     /// Is the file, or its WAL, another than at the opening? Looks at size,
@@ -201,7 +205,7 @@ impl Control {
             let holder = match lock.acquire_for_reader(left.min(RETRY_EVERY)) {
                 None => BusyHolder::ThisProgram,
                 Some(held) => match open_for_reader(&self.path, threads, memory_limit) {
-                    Ok(conn) => return Ok(OpenFile::new(&self.path, conn, held)),
+                    Ok(conn) => return OpenFile::new(&self.path, conn, held),
                     Err(DbError::Duckdb(e)) if is_lock_busy(&e) => BusyHolder::OtherProgram,
                     // Still under the lock, with the failed connection gone:
                     // the one moment when the file may be looked at.
@@ -284,6 +288,8 @@ impl Drop for Lease<'_> {
 /// The running call, as its closure sees it.
 pub(crate) struct Call<'a> {
     pub(crate) conn: &'a Connection,
+    /// The name of the file's database in SQL.
+    pub(crate) database: &'a str,
     control: &'a Control,
 }
 
@@ -392,10 +398,14 @@ impl Session {
             file: Some(file),
         };
         let file = lease.file.as_ref().expect("the lease holds the file");
-        let conn = &file.conn;
+        let call = Call {
+            conn: &file.conn,
+            database: &file.database,
+            control,
+        };
         // A panic in here is a fault of this library, not one of the caller's
         // program, which shall be able to go on.
-        let work = AssertUnwindSafe(|| f(&Call { conn, control }));
+        let work = AssertUnwindSafe(|| f(&call));
         let result = catch_unwind(work).unwrap_or_else(|panic| Err(panicked(&*panic)));
         // A stop that arrives from here on is for the next call.
         control.check()?;

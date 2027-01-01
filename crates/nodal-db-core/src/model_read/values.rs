@@ -47,7 +47,7 @@ use duckdb::arrow::datatypes::{
 use duckdb::types::Value;
 
 use super::functions::{bad_keys_sql, inconsistent};
-use super::{run_with, Reader, Table};
+use super::{prepare, run, Reader, Table};
 use crate::encoding::{datetime_coord, Duration};
 use crate::error::{DbError, InconsistentWhat, UnknownKind};
 use crate::reader::Call;
@@ -405,7 +405,7 @@ fn names_of(call: &Call<'_>, keys: &[Key]) -> Result<Vec<String>, DbError> {
                 unnest(?::BIGINT[]) AS alternative_id, FALSE AS sound",
         false,
     );
-    let mut stmt = call.conn.prepare(&sql)?;
+    let mut stmt = prepare(call, &sql)?;
     let names = stmt.query_map(key_lists(keys.iter().copied()), |r| r.get(3))?;
     Ok(names.collect::<Result<_, _>>()?)
 }
@@ -517,7 +517,7 @@ impl Plan {
                         sql: &str,
                         take: &mut dyn FnMut(Key, &RecordBatch, usize)|
          -> Result<usize, DbError> {
-            let found = run_with(call, sql, [&parameters])?;
+            let found = run(call, sql, [&parameters])?;
             let mut finder = Finder::new(&keys);
             for batch in &found.batches {
                 let ids = KeysOf::new(batch);
@@ -586,9 +586,12 @@ impl Plan {
             if !any {
                 return Ok(BTreeSet::new());
             }
-            let mut stmt = call.conn.prepare(&format!(
+            let mut stmt = prepare(
+                call,
+                &format!(
                 "SELECT DISTINCT value_kind FROM {table} WHERE valid_to_commit IS NULL AND {chosen}"
-            ))?;
+            ),
+            )?;
             let kinds = stmt.query_map([&parameters], |r| r.get(0))?;
             Ok(kinds.collect::<Result<_, _>>()?)
         };
@@ -626,7 +629,8 @@ impl Plan {
         for axis in used.chain(entries.iter().flat_map(|e| &e.axes)) {
             *uses.entry(*axis).or_default() += 1;
         }
-        let mut stmt = call.conn.prepare(
+        let mut stmt = prepare(
+            call,
             "SELECT parameter_type_id, dimension_name FROM parameter_type_dimension
              WHERE valid_to_commit IS NULL ORDER BY parameter_type_id, position",
         )?;
@@ -807,7 +811,8 @@ fn load_axes(
     if ids.is_empty() {
         return Ok((table(axes_schema(), None)?, HashMap::new()));
     }
-    let mut stmt = call.conn.prepare(
+    let mut stmt = prepare(
+        call,
         "SELECT id, kind, length, epoch_us(p_start_ts), p_step_months, p_step_micros,
                 p_start_int, p_step_int, p_start_dbl, p_step_dbl
          FROM axis WHERE id = ANY(?::BIGINT[]) ORDER BY id",
@@ -844,7 +849,7 @@ fn load_axes(
         if Keys::of(kind).is_none() {
             continue;
         }
-        for batch in &run_with(call, stored_sql(kind), [id_list(ids)])?.batches {
+        for batch in &run(call, stored_sql(kind), [id_list(ids)])?.batches {
             let axis = longs(batch, 0).values();
             let positions = batch.column(1).as_primitive::<Int32Type>().values();
             let mut from = 0;
@@ -1012,7 +1017,7 @@ fn read_scalars(call: &Call<'_>, keys: &[Key], plan: &Plan) -> Result<Read, DbEr
          FROM value_scalar WHERE valid_to_commit IS NULL AND {range} AND {by_key}",
         value_list(&plan.kinds[0])
     );
-    let found = run_with(call, &sql, duckdb::params_from_iter(bound))?;
+    let found = run(call, &sql, duckdb::params_from_iter(bound))?;
     let mut bad = BTreeSet::new();
     let mut finder = Finder::new(keys);
     // The place of each key's row: the plan has found one of each.
@@ -1088,7 +1093,7 @@ fn read_entries(
          FROM value_long WHERE valid_to_commit IS NULL AND {range} AND {by_key}",
         value_list(&plan.kinds[1])
     );
-    let found = run_with(call, &sql, duckdb::params_from_iter(bound))?;
+    let found = run(call, &sql, duckdb::params_from_iter(bound))?;
 
     let mut bad = BTreeSet::new();
     let ids = values.iter().flat_map(|v| &v.axes).copied();
@@ -1260,7 +1265,7 @@ fn numbers_of(
     let listed = plan.more_series || values.len() <= FEW_SERIES;
     for some in values.chunks(at_once) {
         let ids = listed.then(|| id_list(some.iter().map(|v| v.array_id)));
-        let found = run_with(call, &sql, duckdb::params_from_iter(ids))?;
+        let found = run(call, &sql, duckdb::params_from_iter(ids))?;
         for batch in &found.batches {
             for (row, id) in longs(batch, 0).values().iter().enumerate() {
                 let (numbers, whole) = (batch.column(1), batch.column(2));

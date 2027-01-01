@@ -64,8 +64,15 @@ how many seconds to wait for a file that is in use. More about it:
     write. The reader notices a changed file and raises `FileChanged`.
 
 Each table is an `ArrowTable`. `polars.DataFrame(t)` and `pyarrow.table(t)`
-take it, `pyarrow.table(t).to_pandas()` gives a pandas table, and it stays
-valid after the block.
+take it, and it stays valid after the block. For pandas, keep Arrow's types:
+
+```py
+frame = pyarrow.table(t).to_pandas(types_mapper=pandas.ArrowDtype)
+```
+
+Without `types_mapper`, and with `pandas.DataFrame.from_arrow(t)`, a column of
+whole numbers with an empty place becomes floating point, which changes numbers
+above 2^53 without a warning. `pandas.DataFrame(t)` does not know Arrow tables.
 
 ## What the model is made of
 

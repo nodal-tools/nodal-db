@@ -111,7 +111,7 @@ jobs:
       - name: test venv
         run: |
           python -m venv /tmp/venv
-          /tmp/venv/bin/pip install dist/*.whl pytest "duckdb==2.0.0" polars
+          /tmp/venv/bin/pip install dist/*.whl pytest "duckdb==2.0.0" polars pyarrow
           # The Spine importer's tests need spinedb_api.
           /tmp/venv/bin/pip install "spinedb_api>=0.36.8,<0.37"
       - name: skin tests

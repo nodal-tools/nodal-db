@@ -1,6 +1,6 @@
 # Read a model
 
-A program that reads a whole model needs four calls. They give tables, and
+A program that reads a whole model needs five calls. They give tables, and
 you need to know neither SQL nor how nodal-db stores the data. This page
 uses Python and [polars](https://pola.rs); pandas and pyarrow work too, and
 [Rust](#in-rust) has the same functions.
@@ -11,13 +11,13 @@ pip install nodal-db polars
 
 ## A model to read
 
-This makes a small one: two plants and a site, a link between them, and a
-second alternative in which one plant is larger and the other is gone.
+This makes a small one: two plants and a site, a link between them, a time
+series, and a second alternative in which one plant is larger and the other
+is gone.
 
 ```python
 import nodal_db
 import polars as pl
-import pyarrow as pa
 
 db = nodal_db.init("model.duckdb", default_alternative="Base")
 me = {"user": "me"}
@@ -29,15 +29,18 @@ for plant in ["coal", "wind"]:
 db.ensure_entity("site", "north", **me)
 db.ensure_entity("plant__site", "wind__north", ["wind", "north"], **me)
 db.ensure_parameter("plant", "capacity", **me)
+db.ensure_parameter("plant", "profile", **me)
 db.ensure_alternative("high wind", **me)
 db.set_scenario_alternatives("today", ["Base"], **me)
 db.set_scenario_alternatives("later", ["Base", "high wind"], **me)
 db.set_entity_activation("plant", "coal", "high wind", False, **me)
 
-base = pa.table({"entity": ["coal", "wind"], "value": [500.0, 100.0]})
-high = pa.table({"entity": ["wind"], "value": [900.0]})
+base = pl.DataFrame({"entity": ["coal", "wind"], "value": [500.0, 100.0]})
+high = pl.DataFrame({"entity": ["wind"], "value": [900.0]})
+day = pl.DataFrame({"entity": ["wind"] * 3, "hour": [1, 2, 3], "value": [0.2, 0.7, 0.4]})
 db.write_parameter("plant", "capacity", "Base", base, **me)
 db.write_parameter("plant", "capacity", "high wind", high, **me)
+db.write_parameter("plant", "profile", "Base", day, **me)
 ```
 
 ## Open a reader
@@ -112,11 +115,12 @@ wins = (
     .join(entities.select(entity_id="id", entity="name"), on="entity_id")
 )
 assert wins.select("parameter", "entity", "form", "size").rows() == [
-    ("capacity", "wind", "scalar", 1)
+    ("capacity", "wind", "scalar", 1),
+    ("profile", "wind", "series", 3),
 ]
 ```
 
-The value of `wind` in `high wind` wins over the one in `Base`, and `coal`
+The capacity of `wind` in `high wind` wins over the one in `Base`, and `coal`
 has none, as it is inactive.
 
 - `form` is `scalar`, `series` (a number for each combination of keys),
@@ -126,6 +130,62 @@ has none, as it is inactive.
   none, whatever the alternatives before it say.
 - `rank` is the place of the alternative in the scenario, from 1, and null
   for one that is not in it.
+
+## The values
+
+`values(keys)` gives the values of the keys that you choose, here those that
+win. It gives them in parts of a few MiB, so a large model needs no more
+memory than a small one if you work on one part at a time:
+
+```python
+scalars, series, axes = [], [], []
+with db.reader() as r:
+    keys = pl.DataFrame(r.value_keys("later"))
+    for part in r.values(keys.filter(pl.col("wins"))):
+        scalars.append(pl.DataFrame(part.scalars))
+        series.append(pl.DataFrame(part.series))
+        axes.append(pl.DataFrame(part.axes))
+scalars, series, axes = (pl.concat(tables) for tables in (scalars, series, axes))
+assert scalars["v_float"].to_list() == [900.0]
+assert series["numbers"].to_list() == [[0.2, 0.7, 0.4]]
+```
+
+`keys` is any table with the columns `parameter_id`, `entity_id` and
+`alternative_id`. Each key comes back once, whole and as it is stored, in the
+table of its form: `scalars` (with the cleared ones), `series` or `entries`.
+The scalars come first, then the entries, then the series.
+
+**The keys of a series are in `axes`.** An axis is a list of keys, such as
+hours or names, which many values can share. It comes once, in the first part
+that uses it, so keep the axes of all parts. `axis_ids` of a value names its
+axes, level by level, and `level_names` says what the levels are called. The
+`kind` of an axis says which of its columns has the keys: `texts` (`label`
+and `time_pattern`), `times` (`datetime`; for a `period` the starts, with the
+ends in `end_times`), `whole_numbers` (`integer`) or `numbers` (`float`).
+
+The numbers of a series are in the order of these keys, so for one level the
+two lists go side by side:
+
+```python
+hours = axes.select(axis="id", hour="whole_numbers")
+profile = (
+    series.with_columns(axis=pl.col("axis_ids").list.first())
+    .join(hours, on="axis")
+    .select("entity_id", "hour", "numbers")
+    .explode("hour", "numbers")
+)
+assert profile["hour"].to_list() == [1, 2, 3]
+```
+
+With several levels, **the last one runs fastest**: for the keys `[x, y]` and
+`[1, 2, 3]`, the numbers are those of (x, 1), (x, 2), (x, 3), (y, 1), (y, 2),
+(y, 3). Whole numbers come in `whole_numbers` instead of `numbers`.
+
+`entries` has a row for each single value of a value with gaps, texts or
+mixed kinds. `at` is its place in each axis, from 0.
+
+Between two parts you can use the reader for other calls. A part has about
+150,000 single values (`part_size`); a larger value is a part alone.
 
 ## Less than everything
 
@@ -159,21 +219,24 @@ with db.reader() as r:
 | `Busy` | The file is in use. Raise `wait`, or close your own reader (`holder` is `"this_program"`). |
 | `SchemaMismatch` | The file belongs to another version of nodal-db; `remedy` says what helps. |
 | `NotNodalDb` | The file is something else. |
-| `UnknownName` | The model has no such scenario or class: `kind`, `name`. |
+| `UnknownName` | The model has no such scenario, class or value key: `kind`, `name`. |
 | `TimeLimit` | The reader was open longer than `time_limit` (600 s). |
-| `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where. |
+| `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where. For `broken_value`, `keys` lists the values of this part that cannot be read: ask again without them to read the rest. |
 
 All errors: [Exceptions](reference.md#exceptions).
 
 ## In Rust
 
 ```rust
-use nodal_db_core::model_read::{Reader, ReaderOptions};
+use nodal_db_core::model_read::{Reader, ReaderOptions, PART_SIZE};
 
 let reader = Reader::open("model.duckdb".as_ref(), ReaderOptions::default())?;
 let structure = reader.structure()?;
 let plants = reader.entities(Some("later"), Some(&["plant"]))?;
 let keys = reader.value_keys(Some("later"), None)?;
+for part in reader.values(&keys, PART_SIZE)? {
+    println!("{} time series", part?.series.num_rows());
+}
 ```
 
 A `Table` holds Arrow `RecordBatch`es.
@@ -183,12 +246,14 @@ A `Table` holds Arrow `RecordBatch`es.
 These columns are a promise: within a minor version (0.2.x) they keep their
 names, types, order and meaning, and new ones are added only at the end. Ask
 for `nodal-db>=0.2,<0.3`, and your program works with every file that this
-version reads. Rows come in the order of their ids. Names come in Unicode's
+version reads. Rows come in the order of their ids, and the rows of `entries`
+in the order of their places (`at`) within a value. Names come in Unicode's
 composed form (NFC); descriptions, texts and metadata values as they were
 written.
 
 The value columns say the kind in `value_kind` (`float`, `int`, `bool`,
 `string`, `date_time`, `duration`, `cleared`); of the `v_…` columns, only
-those of that kind are filled. A duration is months and microseconds.
+those of that kind are filled. A duration is months and microseconds. A level
+without a name is null in `level_names`.
 
 --8<-- "_generated/model_read.md"

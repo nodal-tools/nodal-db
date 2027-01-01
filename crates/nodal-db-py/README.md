@@ -24,8 +24,10 @@ pip install nodal-db
 ```
 
 Wheels are built for Linux x86_64 (manylinux_2_28) and macOS arm64, one
-wheel per platform for CPython 3.11 and later. `pyarrow>=16` is
-installed with it.
+wheel per platform for CPython 3.11 and later. The package needs no
+other. The methods that return `pyarrow` objects (`query`,
+`read_parameter`, `read_values`, `parameter_defaults`) need
+`pip install 'nodal-db[pyarrow]'`.
 
 ## Connection discipline
 
@@ -179,9 +181,14 @@ shows the whole tree.
 - **In**: any Arrow PyCapsule producer: `pyarrow.RecordBatch`,
   `pyarrow.Table`, `pyarrow.RecordBatchReader`, polars. Imported
   zero-copy over the Arrow C data interface.
-- **Out**: `pyarrow.RecordBatch` (`read_parameter`, `read_values`) and
-  `pyarrow.RecordBatchReader` (`query`), exported zero-copy.
-- Requires `pyarrow>=16` (the PyCapsule interface in both directions).
+- **Out**: an `ArrowTable` from every function of a reader
+  (`db.reader()`), which polars, pyarrow and others take; no other
+  package is needed.
+- **Out, with the extra `nodal-db[pyarrow]`** (`pyarrow>=16`):
+  `pyarrow.RecordBatch` (`read_parameter`, `read_values`,
+  `parameter_defaults`) and `pyarrow.RecordBatchReader` (`query`).
+  Without pyarrow these raise `ImportError`.
+- The package brings its types (`py.typed`).
 
 ## Building from source
 
@@ -193,7 +200,7 @@ pip install maturin
 cd crates/nodal-db-py
 maturin develop            # build and install into the venv (debug)
 maturin build --release    # a release wheel into target/wheels/
-pip install pytest 'duckdb>=2.0' && pytest tests
+pip install pytest 'duckdb>=2.0' polars pyarrow && pytest tests
 ```
 
 The first build compiles the bundled DuckDB (several minutes). Version

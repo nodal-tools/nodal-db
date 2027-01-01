@@ -4,10 +4,14 @@
 //! every function is a mechanical re-shaping.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use arrow::compute::cast;
+use arrow::datatypes::{DataType, Schema};
 use arrow::ffi_stream::RecordBatchStreamReader;
-use arrow::record_batch::RecordBatch;
+use arrow::record_batch::{RecordBatch, RecordBatchReader};
 use arrow_pyarrow::FromPyArrow;
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -17,6 +21,7 @@ use nodal_db_core::compaction::{CompactionReport, CompactionTrigger};
 use nodal_db_core::erasure::{ErasePreview, EraseReport};
 use nodal_db_core::error::{DbError, SchemaRemedy};
 use nodal_db_core::extract::ExtractReport;
+use nodal_db_core::model_read::Table;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
@@ -475,7 +480,9 @@ pub(crate) fn surface_report_to_py<'py>(
 /// batches; anything else must be a single batch (`__arrow_c_array__` /
 /// `pyarrow.RecordBatch`). The imported batches ARE the `duckdb::arrow`
 /// `RecordBatch` type the core API takes (one arrow in the tree — the R2
-/// pin), so they cross into the core with no conversion.
+/// pin), so they cross into the core with no conversion, except that texts
+/// of the two other layouts (`string_view`, which polars gives, and
+/// `large_string`) become plain ones.
 ///
 /// A `list` or `tuple` of such objects yields all their batches in order:
 /// the way to hand one segment batches of different schemas (one parameter,
@@ -495,16 +502,58 @@ pub(crate) fn batches_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RecordBatc
         }
         return Ok(out);
     }
+    let batches = table_from_py(obj)?.batches;
+    batches.into_iter().map(plain_texts).collect()
+}
+
+/// One Arrow object as it is, its columns known also when it has no rows.
+pub(crate) fn table_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Table> {
     if obj.hasattr("__arrow_c_stream__")? {
         let reader = RecordBatchStreamReader::from_pyarrow_bound(obj)?;
-        let mut out = Vec::new();
-        for b in reader {
-            out.push(b.map_err(|e| ArrowError::new_err(e.to_string()))?);
-        }
-        Ok(out)
+        Ok(Table {
+            schema: reader.schema(),
+            batches: reader.collect::<Result<_, _>>().map_err(arrow_err)?,
+        })
+    } else if obj.hasattr("__arrow_c_array__")? {
+        let batch = RecordBatch::from_pyarrow_bound(obj)?;
+        Ok(Table {
+            schema: batch.schema(),
+            batches: vec![batch],
+        })
     } else {
-        Ok(vec![RecordBatch::from_pyarrow_bound(obj)?])
+        Err(PyTypeError::new_err(format!(
+            "expected an Arrow table (polars, pyarrow, or any object with __arrow_c_stream__ or \
+             __arrow_c_array__), not {}",
+            obj.get_type().name()?
+        )))
     }
+}
+
+fn arrow_err(e: arrow::error::ArrowError) -> PyErr {
+    ArrowError::new_err(e.to_string())
+}
+
+/// The batch with its texts in Arrow's `string` layout, the one the core
+/// takes; field names and metadata stay.
+fn plain_texts(batch: RecordBatch) -> PyResult<RecordBatch> {
+    let other = |t: &DataType| matches!(t, DataType::Utf8View | DataType::LargeUtf8);
+    let schema = batch.schema();
+    if !schema.fields().iter().any(|f| other(f.data_type())) {
+        return Ok(batch);
+    }
+    let mut fields = Vec::with_capacity(batch.num_columns());
+    let mut columns = Vec::with_capacity(batch.num_columns());
+    for (field, column) in schema.fields().iter().zip(batch.columns()) {
+        if other(field.data_type()) {
+            fields.push(field.as_ref().clone().with_data_type(DataType::Utf8));
+            columns.push(cast(column, &DataType::Utf8).map_err(arrow_err)?);
+        } else {
+            fields.push(field.as_ref().clone());
+            columns.push(column.clone());
+        }
+    }
+    let schema = Schema::new_with_metadata(fields, schema.metadata().clone());
+    RecordBatch::try_new(Arc::new(schema), columns).map_err(arrow_err)
 }
 
 /// `{position: [label, ...]}` -> the core's ordinal label domains

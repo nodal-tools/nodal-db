@@ -2401,7 +2401,7 @@ write.
 The `nodal_spine_import` package in `python/` imports a Spine Toolbox
 database into a new nodal-db file. In 0.1.0 it is not published as a
 package: run it from a checkout of this repository. It needs
-`spinedb_api` and the `nodal_db` package installed, and the checkout's
+`spinedb_api`, `pyarrow` and the `nodal_db` package installed, and the checkout's
 `python/` directory on the Python path (for example
 `PYTHONPATH=python python my_import.py`):
 
@@ -2853,5 +2853,7 @@ it aside, then compact again.
 The core and the Python package are built against one pinned Arrow
 version. Rust code should use the Arrow types re-exported from
 `nodal_db_core::duckdb::arrow`. Python code can pass any object that
-implements the Arrow PyCapsule interface; `pyarrow` 16 or later is
-required at runtime.
+implements the Arrow PyCapsule interface (polars, pyarrow and others).
+`pyarrow` 16 or later is needed only by the methods that return its objects
+(`query`, `read_parameter`, `read_values`, `parameter_defaults`) and comes
+with `pip install 'nodal-db[pyarrow]'`.

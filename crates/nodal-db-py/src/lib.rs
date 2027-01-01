@@ -36,7 +36,7 @@ use arrow::array::{RecordBatchIterator, RecordBatchReader};
 use arrow::record_batch::RecordBatch;
 use arrow_pyarrow::{IntoPyArrow, ToPyArrow};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyTypeError, PyUserWarning};
+use pyo3::exceptions::{PyException, PyImportError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
 
@@ -323,9 +323,10 @@ create_exception!(
     nodal_db,
     UnknownName,
     ApiError,
-    "A reading function was asked for a scenario or class that the file does \
-     not have (DbError::UnknownName). Attributes: `kind` (\"scenario\" or \
-     \"class\") and `name`, as given."
+    "A reading function was asked for a scenario, class or value key that the \
+     file does not have (DbError::UnknownName). Attributes: `kind` \
+     (\"scenario\", \"class\" or \"key\") and `name`, as given; for a key \
+     `class.entity / parameter / alternative`, with `#id` for what is missing."
 );
 create_exception!(
     nodal_db,
@@ -394,7 +395,7 @@ create_exception!(
      (DbError::Inconsistent; raised by a reader's functions). Attributes: \
      `what` (\"missing_class\", \"missing_value_list\", \
      \"missing_alternative\", \"duplicate_entity\", \"elements\", \
-     \"missing_owner\", \"two_values\"), `names` (the objects concerned; \
+     \"missing_owner\", \"two_values\", \"broken_value\"), `names` (the objects concerned; \
      what is missing stands as `#id`) and `keys` (for values: \
      `(parameter_id, entity_id, alternative_id)`)."
 );
@@ -411,6 +412,24 @@ use nodal_db_core::schema_init::EMBEDDED_SCHEMA;
 // ---------------------------------------------------------------------------
 // The handle
 // ---------------------------------------------------------------------------
+
+/// `pyarrow` is an optional package (`nodal-db[pyarrow]`): a method that
+/// returns its objects asks for it before it reads anything.
+fn need_pyarrow(py: Python<'_>, method: &str) -> PyResult<()> {
+    match py.import("pyarrow") {
+        Ok(_) => Ok(()),
+        Err(cause) if cause.is_instance_of::<PyImportError>(py) => {
+            let err = PyImportError::new_err(format!(
+                "Database.{method} returns a pyarrow object, and pyarrow cannot be imported \
+                 ({cause}): install it (pip install 'nodal-db[pyarrow]'), or read with \
+                 Database.reader(), whose tables need no other package"
+            ));
+            err.set_cause(py, Some(cause));
+            Err(err)
+        }
+        Err(e) => Err(e),
+    }
+}
 
 /// A lightweight handle: **it holds the database PATH only, never a
 /// connection.** Every method opens a fresh per-operation connection inside
@@ -516,6 +535,7 @@ impl Database {
         sql: String,
         trusted: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "query")?;
         let path = self.path.clone();
         let access = if trusted {
             Access::Trusted
@@ -599,6 +619,7 @@ impl Database {
         alternative: String,
         drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "read_parameter")?;
         let path = self.path.clone();
         let opts = api::ReadOptions { drop_cleared };
         let batch = py
@@ -635,6 +656,7 @@ impl Database {
         alternatives: Option<Vec<String>>,
         drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "read_values")?;
         let path = self.path.clone();
         let opts = api::ReadOptions { drop_cleared };
         let batch = py
@@ -1041,6 +1063,7 @@ impl Database {
         py: Python<'py>,
         class_name: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "parameter_defaults")?;
         let path = self.path.clone();
         let batch = py
             .detach(move || api::parameter_defaults(&path, class_name.as_deref()))
@@ -2092,6 +2115,8 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<reader::Reader>()?;
     m.add_class::<reader::ArrowTable>()?;
     m.add_class::<reader::Structure>()?;
+    m.add_class::<reader::Values>()?;
+    m.add_class::<reader::ValuePart>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_identifier, m)?)?;

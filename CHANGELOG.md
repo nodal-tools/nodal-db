@@ -51,8 +51,13 @@ direction (for an editor's entity table and network graph), none of which blocks
   numbers each, in the order of their keys. Their tables are a contract
   of the package: within a minor version they keep their columns, types,
   order and meaning. An unknown scenario, class or value key raises
-  `UnknownName`; a file that another program left broken raises `Inconsistent`, which says
-  what is wrong and where. New page: "Read a model".
+  `UnknownName`; a file that another program left broken raises
+  `Inconsistent`, which says what is wrong and where. New page: "Read a
+  model".
+- **The Python package has types**: a stub file for the whole module, for
+  editors and type checkers.
+- The Python writing functions take the texts of polars (`string_view`) and
+  `large_string`, so a polars table can be written as it is.
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
   `TimeLimit` and `Interrupted`, and `UnreplayableWal` for a `.wal` of
@@ -331,6 +336,12 @@ direction (for an editor's entity table and network graph), none of which blocks
 
 ### Changed
 
+- **`pyarrow` is optional in the Python package (behaviour change).**
+  `pip install nodal-db` no longer installs it. `query`, `read_parameter`,
+  `read_values` and `parameter_defaults` return its objects and raise
+  `ImportError`, which says what to install, where it is missing: use
+  `pip install 'nodal-db[pyarrow]'`. Writing and everything on a reader work
+  without it.
 - **Presentation never blocks a delete (behaviour change).** An
   entity's location (`entity_location`) and graph position
   (`entity_layout`), and a class's display-mode rows

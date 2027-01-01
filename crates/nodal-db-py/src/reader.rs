@@ -1,4 +1,4 @@
-//! `Reader` and `ArrowTable`: the core's `model_read::Reader` in Python.
+//! `Reader`, `Values` and `ArrowTable`: the core's `model_read` in Python.
 //! Marshaling and signals only.
 //!
 //! **Signals.** Python runs its signal handlers in the main thread, and only
@@ -12,6 +12,7 @@
 use std::ffi::CStr;
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arrow::array::{RecordBatchIterator, RecordBatchReader};
@@ -22,9 +23,10 @@ use pyo3::types::{PyBool, PyCapsule, PyDict, PyFloat, PyInt, PyString, PyType};
 use nodal_db_core::error::DbError;
 use nodal_db_core::model_read::{
     InterruptHandle, QueryValue, Reader as CoreReader, ReaderOpening, ReaderOptions,
-    Structure as CoreStructure, Table,
+    Structure as CoreStructure, Table, ValuePart as CorePart, Values as CoreValues, PART_SIZE,
 };
 
+use crate::convert::table_from_py;
 use crate::{db_err, ApiError, InternalError};
 
 /// How often the calling thread looks for signals.
@@ -95,7 +97,7 @@ fn seconds(name: &str, value: f64) -> PyResult<Duration> {
 /// the reader.
 #[pyclass(module = "nodal_db", frozen)]
 pub(crate) struct Reader {
-    core: CoreReader,
+    core: Arc<CoreReader>,
     handle: InterruptHandle,
 }
 
@@ -119,7 +121,10 @@ impl Reader {
         );
         let handle = opening.interrupt_handle();
         let core = run(py, &handle, move || opening.open())?;
-        Ok(Self { core, handle })
+        Ok(Self {
+            core: Arc::new(core),
+            handle,
+        })
     }
 }
 
@@ -203,6 +208,34 @@ impl Reader {
         .map(ArrowTable)
     }
 
+    /// The values of `keys`, as an iterator of `ValuePart`s. `keys` is any
+    /// Arrow table (polars, pyarrow, an `ArrowTable`) with the columns
+    /// `parameter_id`, `entity_id` and `alternative_id`: the rows of
+    /// `value_keys()` that you want. Other columns are ignored.
+    ///
+    /// Each key comes back once, whole and as it is stored: scalars first,
+    /// then entries, then series, in parts of about `part_size` single values
+    /// (a larger value is a part alone). An axis comes once, in the first part
+    /// that uses it. Other calls of the reader may run between two parts.
+    ///
+    /// A key that the file does not have raises `UnknownName` at once. A part
+    /// with values that do not fit together raises `Inconsistent`
+    /// (`what == "broken_value"`, all of them in `keys`); ask again without
+    /// these to read the rest.
+    #[pyo3(signature = (keys, part_size = PART_SIZE),
+           text_signature = "($self, keys, part_size=150000)")]
+    fn values(&self, py: Python<'_>, keys: &Bound<'_, PyAny>, part_size: u64) -> PyResult<Values> {
+        let keys = table_from_py(keys)?;
+        let core = self.core.clone();
+        let values = run(py, &self.handle, move || {
+            CoreValues::new(core, &keys, part_size)
+        })?;
+        Ok(Values {
+            core: Mutex::new(values),
+            handle: self.handle.clone(),
+        })
+    }
+
     /// Run one SQL query in the reader's state and return an `ArrowTable`.
     /// `values` are bound to the `?` of the query in order: numbers, texts,
     /// truth values or `None`.
@@ -258,6 +291,31 @@ impl Reader {
 
     fn __repr__(&self) -> String {
         format!("Reader({:?})", self.path())
+    }
+}
+
+/// The parts of `Reader.values(...)`, one after another. It needs its reader
+/// open: after the reader's end, the next part raises the reader's error. So
+/// does a part that failed when it is asked for again: the iteration ends only
+/// when every value was given.
+#[pyclass(module = "nodal_db", frozen)]
+pub(crate) struct Values {
+    core: Mutex<CoreValues<Arc<CoreReader>>>,
+    handle: InterruptHandle,
+}
+
+#[pymethods]
+impl Values {
+    fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<ValuePart>> {
+        run(py, &self.handle, || {
+            let mut parts = self.core.lock().unwrap_or_else(|p| p.into_inner());
+            parts.next().transpose()
+        })
+        .map(|part| part.map(ValuePart))
     }
 }
 
@@ -326,22 +384,23 @@ fn query_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<QueryValue>> {
 pub(crate) struct Structure(CoreStructure);
 
 macro_rules! tables {
-    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+    ($class:ident, $($(#[$doc:meta])* $name:ident),* $(,)?) => {
         #[pymethods]
-        impl Structure {
+        impl $class {
             $($(#[$doc])* #[getter] fn $name(&self) -> ArrowTable {
                 ArrowTable(self.0.$name.clone())
             })*
 
             fn __repr__(&self) -> String {
                 let tables = self.0.tables().map(|(n, t)| format!("{n}: {} rows", t.num_rows()));
-                format!("Structure({})", tables.join(", "))
+                format!(concat!(stringify!($class), "({})"), tables.join(", "))
             }
         }
     };
 }
 
 tables!(
+    Structure,
     /// The classes with their dimensions.
     classes,
     /// The class sets: dimensions that take entities of several classes.
@@ -360,6 +419,24 @@ tables!(
     scenarios,
     /// The name and value pairs of the metadata.
     metadata,
+);
+
+/// Some of the values that `Reader.values()` was asked for, all of one form:
+/// two of `scalars`, `series` and `entries` are empty.
+#[pyclass(module = "nodal_db", frozen)]
+pub(crate) struct ValuePart(CorePart);
+
+tables!(
+    ValuePart,
+    /// Single values, one row each; a cleared one too.
+    scalars,
+    /// Values with a number for each combination of their keys, one row each.
+    /// The last level runs fastest.
+    series,
+    /// Values with gaps, texts or mixed kinds: a row for each single value.
+    entries,
+    /// The axes that no part before this one has used, with their keys.
+    axes,
 );
 
 /// A table in Arrow's memory form. `polars.DataFrame(t)`, `pyarrow.table(t)`

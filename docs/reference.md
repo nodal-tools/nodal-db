@@ -84,6 +84,11 @@ support, or left without it by a rule change, is refused either way.
 
 ### Reading and previews
 
+`query`, `read_parameter`, `read_values` and `parameter_defaults` return
+pyarrow objects and need the optional package `pyarrow`
+(`pip install 'nodal-db[pyarrow]'`); without it they raise `ImportError`.
+Everything else works without it.
+
 | Method | What it returns |
 |---|---|
 | `reader(*, wait=2.0, time_limit=600.0, threads=1, memory_limit=None)` | A [`Reader`](#the-reader): one connection for several reads of the same state. |
@@ -123,6 +128,7 @@ for what that means for writers.
 | `entities(scenario=None, classes=None)` | The entities with their elements, and whether each is active in the scenario. |
 | `activity()` | What each alternative says about the activity of an entity. |
 | `value_keys(scenario=None, classes=None)` | One row for each stored value, with its size and whether it wins in the scenario. |
+| `values(keys, part_size=150000)` | An iterator over the values of these keys: each `ValuePart` has the tables `scalars`, `series`, `entries` and `axes`. |
 | `query(sql, values=())` | One SQL query, with `values` for its `?` (numbers, texts, truth values, `None`), as an `ArrowTable`. |
 | `interrupt()` | Stop the reader for good, from any thread: the running call and later ones raise `Interrupted`. |
 | `close()` | Release the file; may be repeated. The end of the `with` block does it too. |

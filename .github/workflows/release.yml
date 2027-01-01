@@ -161,7 +161,7 @@ jobs:
       - name: install the wheel and run the skin tests
         run: |
           python -m venv /tmp/venv
-          /tmp/venv/bin/pip install dist/*.whl "pytest" "duckdb==2.0.0" "polars"
+          /tmp/venv/bin/pip install dist/*.whl "pytest" "duckdb==2.0.0" "polars" "pyarrow"
           cd crates/nodal-db-py/tests
           /tmp/venv/bin/python -m pytest -q
 

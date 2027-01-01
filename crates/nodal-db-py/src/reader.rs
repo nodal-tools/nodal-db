@@ -67,9 +67,11 @@ fn run<T: Send>(
                     }
                 }
             }
+            // The core turns a panic of a call into an error; this is for the
+            // little that runs outside of one.
             let result = worker
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                .unwrap_or_else(|_| Err(DbError::Internal("a reader's thread panicked".into())));
             match raised {
                 Some(e) => Err(e),
                 None => result.map_err(db_err),

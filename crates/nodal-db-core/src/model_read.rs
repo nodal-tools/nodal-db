@@ -62,6 +62,7 @@ use crate::read_surface::{
 use crate::reader::{Call, Control, Session};
 
 mod functions;
+mod tables;
 mod values;
 pub use functions::Structure;
 pub use values::{ValuePart, Values, PART_SIZE};
@@ -202,6 +203,7 @@ impl FileState {
         if !is_current_schema_version(&schema_version) {
             return Err(schema_mismatch(path, schema_version));
         }
+        tables::check(conn)?;
         Ok(Self {
             head_commit: head_on(conn)?,
             properties: crate::property::read_all(conn)?
@@ -264,7 +266,9 @@ impl Reader {
     /// beside it that belongs to another file) or [`DbError::Damaged`]; with
     /// [`DbError::SchemaMismatch`] for another schema version
     /// ([`SchemaRemedy::of`] says what helps); and with [`DbError::Api`] for
-    /// a missing file or an option that makes no sense. The changes in a
+    /// a missing file or an option that makes no sense. A file whose columns
+    /// have other types than the schema's is
+    /// [`crate::error::InconsistentWhat::ColumnTypes`]. The changes in a
     /// `.wal` that a stopped program left are read; neither file is altered.
     pub fn open(path: &Path, options: ReaderOptions) -> Result<Self, DbError> {
         ReaderOpening::new(path, options).open()

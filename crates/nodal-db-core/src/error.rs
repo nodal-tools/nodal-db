@@ -489,6 +489,9 @@ impl UnknownKind {
 /// What is wrong in a [`DbError::Inconsistent`] file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InconsistentWhat {
+    /// A column that the reading functions need is missing or has another
+    /// type than the schema gives it (found at the opening).
+    ColumnTypes,
     /// A parameter, entity, dimension or class set names a class (or class
     /// set) that is not there.
     MissingClass,
@@ -512,7 +515,8 @@ pub enum InconsistentWhat {
 }
 
 impl InconsistentWhat {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::ColumnTypes,
         Self::MissingClass,
         Self::MissingValueList,
         Self::MissingAlternative,
@@ -526,6 +530,7 @@ impl InconsistentWhat {
     /// The word of the Python attribute `what`, such as `"missing_class"`.
     pub fn tag(self) -> &'static str {
         match self {
+            Self::ColumnTypes => "column_types",
             Self::MissingClass => "missing_class",
             Self::MissingValueList => "missing_value_list",
             Self::MissingAlternative => "missing_alternative",
@@ -606,6 +611,7 @@ fn inconsistent_message(what: InconsistentWhat, names: &[String]) -> String {
     /// How many names a message spells out.
     const SHOWN: usize = 10;
     let problem = match what {
+        InconsistentWhat::ColumnTypes => "a column is missing or has another type",
         InconsistentWhat::MissingClass => "a class is missing that is needed by",
         InconsistentWhat::MissingValueList => "a value list is missing that is needed by",
         InconsistentWhat::MissingAlternative => "a scenario's alternative is missing",

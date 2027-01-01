@@ -228,7 +228,7 @@ with db.reader() as r:
 | `UnknownName` | The model has no such scenario, class or value key: `kind`, `name`. |
 | `FileChanged` | The file was changed while the reader was open, usually because your program opened it in another way too. Read again with a new reader. |
 | `TimeLimit` | The reader was open longer than `time_limit` (600 s). |
-| `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where. For `broken_value`, `keys` lists the values of this part that cannot be read: ask again without them to read the rest. |
+| `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where (`column_types`: a column has another type than nodal-db gives it). For `broken_value`, `keys` lists the values of this part that cannot be read: ask again without them to read the rest. |
 
 All errors: [Exceptions](reference.md#exceptions).
 

@@ -26,7 +26,9 @@
 //! nothing of it is closed, joined or locked there (any mutex may have been
 //! held by a thread that the child does not have).
 
+use std::any::Any;
 use std::io::Read as _;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -293,6 +295,16 @@ impl Call<'_> {
     }
 }
 
+/// The error for a panic in a call, with its text.
+fn panicked(panic: &(dyn Any + Send)) -> DbError {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    DbError::Internal(format!(
+        "a reader's call panicked: {}",
+        text.unwrap_or("no text")
+    ))
+}
+
 /// An open file that several calls share, one after another, until `close`,
 /// the time limit or an interrupt. Dropping it closes it.
 pub(crate) struct Session {
@@ -381,7 +393,10 @@ impl Session {
         };
         let file = lease.file.as_ref().expect("the lease holds the file");
         let conn = &file.conn;
-        let result = f(&Call { conn, control });
+        // A panic in here is a fault of this library, not one of the caller's
+        // program, which shall be able to go on.
+        let work = AssertUnwindSafe(|| f(&Call { conn, control }));
+        let result = catch_unwind(work).unwrap_or_else(|panic| Err(panicked(&*panic)));
         // A stop that arrives from here on is for the next call.
         control.check()?;
         if file.changed() {
@@ -558,13 +573,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_that_panics_gives_the_file_back() {
+    fn a_call_that_panics_is_an_error_and_gives_the_file_back() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("m.duckdb");
         crate::schema_init::init_schema(&db).unwrap();
         let session = Session::open(Control::new(&db, None), Duration::ZERO, 1, None).unwrap();
-        let call = std::panic::AssertUnwindSafe(|| session.call::<()>(|_| panic!("in a call")));
-        std::panic::catch_unwind(call).unwrap_err();
+        let e = session.call::<()>(|_| panic!("in a {}", "call"));
+        assert!(
+            matches!(&e, Err(DbError::Internal(m)) if m.contains("panicked: in a call")),
+            "{e:?}"
+        );
         let one = session.call(|c| Ok(c.conn.query_row("SELECT 1", [], |r| r.get::<_, i32>(0))?));
         assert_eq!(one.unwrap(), 1);
         session.close();

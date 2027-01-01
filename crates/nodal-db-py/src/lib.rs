@@ -403,7 +403,7 @@ create_exception!(
     InternalError,
     "The file holds something that no nodal-db write leaves \
      (DbError::Inconsistent; raised by a reader's functions). Attributes: \
-     `what` (\"missing_class\", \"missing_value_list\", \
+     `what` (\"column_types\", \"missing_class\", \"missing_value_list\", \
      \"missing_alternative\", \"duplicate_entity\", \"elements\", \
      \"missing_owner\", \"two_values\", \"broken_value\"), `names` (the objects concerned; \
      what is missing stands as `#id`) and `keys` (for values: \

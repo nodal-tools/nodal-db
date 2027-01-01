@@ -1235,6 +1235,53 @@ fn winners_against_the_views(r: &Reader, scenario: &str, quoted: &str) {
 
 // --- content that no nodal-db write leaves -------------------------------------
 
+/// A table made anew by another program may have other types of columns, which
+/// no function can read.
+#[test]
+fn other_types_of_columns_are_named_at_the_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = model(dir.path());
+    for (table, change_of, wrong) in [
+        (
+            "value_scalar",
+            "REPLACE (parameter_definition_id::INTEGER AS parameter_definition_id)",
+            "value_scalar.parameter_definition_id (INTEGER, not BIGINT)",
+        ),
+        (
+            "value_array",
+            "REPLACE (\"values\"::FLOAT[] AS \"values\")",
+            "value_array.values (FLOAT[], not DOUBLE[])",
+        ),
+        (
+            "value_long",
+            "REPLACE (i1_pos::BIGINT AS i1_pos)",
+            "value_long.i1_pos (BIGINT, not INTEGER)",
+        ),
+        (
+            "value_long",
+            "EXCLUDE (v_str)",
+            "value_long.v_str (missing)",
+        ),
+    ] {
+        let db = dir.path().join("bad.duckdb");
+        std::fs::copy(&good, &db).unwrap();
+        change(
+            &db,
+            &format!(
+                "CREATE TABLE t AS SELECT * {change_of} FROM {table}; DROP TABLE {table};
+                 ALTER TABLE t RENAME TO {table}"
+            ),
+        );
+        match Reader::open(&db, ReaderOptions::default()).err().unwrap() {
+            DbError::Inconsistent { what, names, .. } => {
+                assert_eq!(what, What::ColumnTypes);
+                assert_eq!(names, [wrong]);
+            }
+            e => panic!("{table}: {e:?}"),
+        }
+    }
+}
+
 #[test]
 fn inconsistent_content_is_named() {
     let dir = tempfile::tempdir().unwrap();

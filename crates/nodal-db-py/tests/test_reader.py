@@ -6,6 +6,7 @@ another Python process where the skin has a part in it.
 """
 
 import gc
+import inspect
 import os
 import signal
 import subprocess
@@ -76,6 +77,7 @@ def test_reader_attributes_and_query(db):
             [2**62, "päivä", True, 0.5, None],
         )
         assert isinstance(t, nodal_db.ArrowTable)
+        assert str(inspect.signature(nodal_db.Reader.query)) == "(self, /, sql, values=())"
         assert (t.column_names, len(t)) == (["n", "s", "b", "f", "none"], 1)
     # A table outlives its reader and can be taken more than once.
     for _ in range(2):

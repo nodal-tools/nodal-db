@@ -161,7 +161,7 @@ impl Reader {
     /// and macros, also on a file with an older read surface, under the rules
     /// of the read surface. One query only: `SET`, `USE`, `CREATE TEMP ...` and several
     /// statements in one text raise `ApiError`.
-    #[pyo3(signature = (sql, values = None))]
+    #[pyo3(signature = (sql, values = None), text_signature = "($self, sql, values=())")]
     fn query(
         &self,
         py: Python<'_>,

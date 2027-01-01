@@ -879,6 +879,66 @@ fn any_choice_of_many_keys() {
     }
 }
 
+/// Every kind side by side, with more bytes of texts than are read at once.
+#[test]
+fn scalars_of_every_kind_in_many_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    let names: Vec<String> = (0..320).map(|i| format!("m{i:03}")).collect();
+    let mut changes = vec![class("many", &[], None), param("many", "any")];
+    changes.extend(names.iter().map(|n| entity("many", Some(n), &[])));
+    save(&db, changes, vec![]);
+    for alternative in ["Base", "high"] {
+        let numbers: Vec<f64> = (0..320).map(|i| f64::from(i) / 4.0).collect();
+        let columns: Vec<(&str, ArrayRef)> = vec![
+            ("entity", Arc::new(StringArray::from_iter_values(&names))),
+            ("value", floats(&numbers)),
+        ];
+        save(
+            &db,
+            vec![],
+            vec![segment("many", "any", alternative, columns)],
+        );
+    }
+    change(
+        &db,
+        "CREATE TABLE t AS
+           WITH k AS (SELECT *, (entity_id + alternative_id) % 8 AS k FROM value_scalar)
+           SELECT * EXCLUDE (k) REPLACE (
+             ['float', 'int', 'bool', 'string', 'date_time', 'duration', 'cleared', 'string'][k + 1]
+               AS value_kind,
+             CASE k WHEN 0 THEN v_float END AS v_float,
+             CASE k WHEN 1 THEN -entity_id END AS v_int,
+             CASE k WHEN 2 THEN entity_id % 3 = 0 END AS v_bool,
+             CASE k WHEN 3 THEN ['', 'ä', 'text ' || entity_id][entity_id % 3 + 1]
+                    WHEN 7 THEN repeat(chr((65 + entity_id % 26)::INTEGER), 500_000) END AS v_str,
+             CASE k WHEN 4 THEN TIMESTAMP '1969-12-31' + INTERVAL 1 HOUR * entity_id END
+               AS v_datetime,
+             CASE k WHEN 5 THEN 1 - entity_id % 3 END::INTEGER AS v_dur_months,
+             CASE k WHEN 5 THEN entity_id END AS v_dur_micros)
+           FROM k ORDER BY hash(entity_id, alternative_id);
+         DROP TABLE value_scalar; ALTER TABLE t RENAME TO value_scalar",
+    );
+    let r = open(&db);
+    let bytes = sql(&r, "SELECT sum(strlen(v_str)) >> 20 FROM value_scalar");
+    assert!(bytes[0][0].parse::<u32>().unwrap() > 32, "{bytes:?}");
+    // All, and so few that the texts are found by their keys.
+    for each in [1, 100] {
+        let keys = format!(
+            "SELECT parameter_definition_id AS parameter_id, entity_id, alternative_id
+             FROM value_keys WHERE (entity_id + alternative_id) % {each} = 3"
+        );
+        let keys = if each == 1 {
+            keys.replace("= 3", "= 0")
+        } else {
+            keys
+        };
+        let keys = r.query(&keys, &[]).unwrap();
+        let kinds = against_value_rows(&r, &keys);
+        assert!(each > 1 || kinds.len() >= 7, "{kinds:?}");
+    }
+}
+
 #[test]
 fn keys_that_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -996,6 +1056,18 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
         ),
         (
             "UPDATE value_scalar SET value_kind = 'colour' WHERE v_float = 1.5".into(),
+            vec!["plant__site.p1__s1 / flow / Base"],
+        ),
+        (
+            "UPDATE value_scalar SET value_kind = 'duration', v_dur_months = 1 WHERE v_float = 1.5"
+                .into(),
+            vec!["plant__site.p1__s1 / flow / Base"],
+        ),
+        (
+            "CREATE TABLE t AS FROM value_scalar; DROP TABLE value_scalar;
+             ALTER TABLE t RENAME TO value_scalar;
+             UPDATE value_scalar SET value_kind = NULL WHERE v_float = 1.5"
+                .into(),
             vec!["plant__site.p1__s1 / flow / Base"],
         ),
     ];

@@ -336,6 +336,13 @@ direction (for an editor's entity table and network graph), none of which blocks
   export`). Compaction and the extract carry it; it never blocks a
   delete.
 
+- **nodal-db runs on Windows.** The core, the command line and the Python
+  package are built and tested there. A file that another program holds is
+  told by the system's error code, whatever the language of the system, so
+  it is waited for and reported as `Busy` as on the other systems; compaction
+  and extract wait for a program that holds a file for a moment (a virus
+  scanner). A checkout of the sources needs no symbolic links.
+
 ### Changed
 
 - **`pyarrow` is optional in the Python package (behaviour change).**

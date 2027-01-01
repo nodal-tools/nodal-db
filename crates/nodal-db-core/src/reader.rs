@@ -38,6 +38,7 @@ use duckdb::Connection;
 
 use crate::conn::{file_stamp, open_for_reader, path_lock, FileStamp, PathGuard};
 use crate::error::{BusyHolder, DbError, NotNodalDb, WalOperation};
+use crate::held::kept_duckdb_out;
 
 /// How often an opening tries a busy file again.
 const RETRY_EVERY: Duration = Duration::from_millis(50);
@@ -206,7 +207,9 @@ impl Control {
                 None => BusyHolder::ThisProgram,
                 Some(held) => match open_for_reader(&self.path, threads, memory_limit) {
                     Ok(conn) => return OpenFile::new(&self.path, conn, held),
-                    Err(DbError::Duckdb(e)) if is_lock_busy(&e) => BusyHolder::OtherProgram,
+                    Err(DbError::Duckdb(e)) if is_busy(&self.path, false, &e) => {
+                        BusyHolder::OtherProgram
+                    }
                     // Still under the lock, with the failed connection gone:
                     // the one moment when the file may be looked at.
                     Err(DbError::Duckdb(e)) => return Err(sort_open_error(&self.path, e)),
@@ -468,6 +471,8 @@ impl Drop for Session {
 enum EngineError {
     LockBusy,
     PermissionDenied,
+    /// For a reason that only the system's own text tells.
+    CannotOpen,
     NotDuckdb,
     NewerDuckdb,
     ForeignWal,
@@ -499,6 +504,8 @@ fn engine_error(text: &str) -> EngineError {
         EngineError::NotDuckdb
     } else if has(&["Permission denied"]) {
         EngineError::PermissionDenied
+    } else if has(&["IO Error: Cannot open file "]) {
+        EngineError::CannotOpen
     } else if has(&[
         "Corrupt database file",
         "Could not read enough bytes from file",
@@ -509,10 +516,17 @@ fn engine_error(text: &str) -> EngineError {
     }
 }
 
-/// Is this DuckDB's "another program holds the lock"? Both the read-write
-/// and the read-only cases share the text.
-pub(crate) fn is_lock_busy(e: &duckdb::Error) -> bool {
-    engine_error(&e.to_string()) == EngineError::LockBusy
+/// Did DuckDB fail to open `db_path` (`write`: read-write) because another
+/// program holds it? On Linux and macOS DuckDB says so, in both cases with
+/// one text. On Windows it says only that it cannot open the file, followed
+/// by the system's text in the user's language; the system's code decides
+/// ([`kept_duckdb_out`]). The caller holds the path lock.
+pub(crate) fn is_busy(db_path: &Path, write: bool, e: &duckdb::Error) -> bool {
+    match engine_error(&e.to_string()) {
+        EngineError::LockBusy => true,
+        EngineError::CannotOpen => kept_duckdb_out(db_path, write),
+        _ => false,
+    }
 }
 
 /// A failed opening: may this user read the file and its WAL, is it a DuckDB
@@ -574,7 +588,7 @@ fn sort_query_error(path: &Path, e: duckdb::Error) -> DbError {
         }
         EngineError::Damaged => DbError::Damaged { path, cause },
         EngineError::OutOfMemory => DbError::OutOfMemory { path, cause },
-        EngineError::LockBusy | EngineError::Other => DbError::Duckdb(e),
+        EngineError::LockBusy | EngineError::CannotOpen | EngineError::Other => DbError::Duckdb(e),
     }
 }
 
@@ -635,6 +649,11 @@ mod tests {
             (
                 "IO Error: Cannot open file \"/m.duckdb\": Permission denied",
                 EngineError::PermissionDenied,
+            ),
+            (
+                "IO Error: Cannot open file \"C:\\m.duckdb\": Prosessi ei voi käyttää \
+                 tiedostoa, koska se on toisen prosessin käytössä.\r\n",
+                EngineError::CannotOpen,
             ),
             (
                 "IO Error: The file \"/m.duckdb\" exists, but it is not a valid DuckDB \

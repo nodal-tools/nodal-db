@@ -79,6 +79,8 @@ pub mod read_surface;
 /// errors.
 mod reader;
 
+mod held;
+
 pub mod model_read;
 
 pub mod axis;

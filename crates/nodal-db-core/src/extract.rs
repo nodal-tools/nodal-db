@@ -60,6 +60,7 @@ use duckdb::{params, Connection};
 use crate::compaction::{write_baseline, SCHEMA_VERSION};
 use crate::conn::{canonical_path_key, open_for_rebuild, path_lock, utf8_path};
 use crate::error::DbError;
+use crate::held::patiently;
 use crate::rebuild::{
     assert_temp_schema_version, attach_source_ro, check_catalog, check_selection, cluster_order,
     create_temp_db, discover_real_columns, fsync_dir, fsync_file, parent_dir, q, remove_orphan,
@@ -273,7 +274,7 @@ fn check_dest_free(dest: &Path) -> Result<(), DbError> {
 /// `fs::rename` silently overwrites, a hard link does not. On a filesystem
 /// without hard links this fails loudly and leaves no dest.
 fn publish_no_clobber(temp: &Path, dest: &Path) -> Result<(), DbError> {
-    match fs::hard_link(temp, dest) {
+    match patiently(|| fs::hard_link(temp, dest)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(DbError::Api(format!(
             "extract refused: destination {:?} appeared while the extract ran; it was \

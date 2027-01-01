@@ -79,13 +79,13 @@
 //! original and WAL untouched) rather than orphan it. It also aborts if the
 //! rebuilt temp's own WAL is not empty.
 //!
-//! **Windows single-writer assumption:** `rename`-over-an-open-file fails
-//! on Windows while any handle to the target is open. Both connections (the temp
-//! and the RO attach of the source) are closed before the rename, and the whole
-//! op holds the exclusive per-path lock + the source's file lock, so within the
-//! supported single-writer editor model no other handle is open. A sharing
-//! violation surfaces as an error and leaves the original intact — a failed
-//! compaction is never a lost DB.
+//! **On Windows** an open file can be replaced only if every program that has
+//! it open allows that. DuckDB does; most others do not. Both connections
+//! (the temp and the RO attach of the source) are closed before the rename;
+//! when another program holds the file, the rename is tried again for about
+//! 1.9 s (a virus scanner lets go within that time) and then surfaces as
+//! [`DbError::Busy`]. The original is intact then: a failed compaction is
+//! never a lost DB.
 //!
 //! ## Lock discipline
 //! Compaction is an exclusive whole-DB rewrite: it holds the per-path lock for
@@ -105,8 +105,9 @@ use std::path::{Path, PathBuf};
 
 use duckdb::{AccessMode, Connection};
 
-use crate::conn::{head_on, open_for_rebuild, open_with_retry, path_lock, utf8_path};
+use crate::conn::{head_on, open_for_rebuild, open_with_retry, path_lock, utf8_path, PATIENCE};
 use crate::error::{BusyHolder, DbError, WalOperation};
+use crate::held::{is_held, patiently};
 use crate::rebuild::{
     assert_temp_schema_version, attach_source_ro, check_catalog, cluster_order, create_temp_db,
     discover_real_columns, fsync_dir, fsync_file, parent_dir, q, remove_orphan, remove_temp,
@@ -706,21 +707,29 @@ fn compact_locked(db_path: &Path, trigger: CompactionTrigger) -> Result<Compacti
             temp_wal.display()
         )));
     }
-    if wal_path(db_path).exists() {
+    // Looked at again before every attempt of the rename (Windows, `held`).
+    crate::conn::forget_builtin_guard(&temp_path);
+    let swapped = patiently(|| match wal_path(db_path).exists() {
+        true => Ok(false),
+        false => fs::rename(&temp_path, db_path).map(|()| true),
+    });
+    if !matches!(swapped, Ok(true)) {
         remove_temp(&temp_path);
+        let waited = match swapped {
+            Err(source) if !is_held(db_path) => {
+                return Err(DbError::SchemaDir {
+                    path: temp_path.display().to_string(),
+                    source,
+                })
+            }
+            Err(_) => PATIENCE,
+            Ok(_) => std::time::Duration::ZERO,
+        };
         return Err(DbError::Busy {
             attempts: 1,
             path: db_path.to_path_buf(),
-            waited: std::time::Duration::ZERO,
+            waited,
             holder: BusyHolder::OtherProgram,
-        });
-    }
-    crate::conn::forget_builtin_guard(&temp_path);
-    if let Err(source) = fs::rename(&temp_path, db_path) {
-        remove_temp(&temp_path);
-        return Err(DbError::SchemaDir {
-            path: temp_path.display().to_string(),
-            source,
         });
     }
     fsync_dir(dir);

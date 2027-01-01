@@ -25,7 +25,7 @@ duckdb = pytest.importorskip("duckdb", reason="the [test] extra is not installed
 # 8 * 10^9 rows: many seconds on one thread.
 LONG_QUERY = "SELECT sum(a.range * b.range) FROM range(80000) a, range(100000) b"
 
-posix = pytest.mark.skipif(os.name != "posix", reason="POSIX signals and fork")
+posix = pytest.mark.skipif(os.name != "posix", reason="Windows has no fork and no SIGUSR1")
 
 
 @pytest.fixture
@@ -33,13 +33,14 @@ def db(tmp_path):
     return nodal_db.init(str(tmp_path / "m.duckdb"), default_alternative="Base")
 
 
-def python(code, *args):
+def python(code, *args, **options):
     """Start `code` in another Python process; it says "ready" first."""
     return subprocess.Popen(
         [sys.executable, "-c", code, *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        **options,
     )
 
 
@@ -49,7 +50,8 @@ try:
     duckdb.connect(sys.argv[1]).close()
     print("free")
 except duckdb.IOException as e:
-    print("busy" if "Could not set lock" in str(e) else e)
+    busy = "Cannot open file" if sys.platform == "win32" else "Could not set lock"
+    print("busy" if busy in str(e) else e)
 """
 
 
@@ -303,8 +305,17 @@ def test_collecting_a_reader_releases_the_file(db):
     assert another_program_finds(db) == "free"
 
 
+# Windows sends Ctrl+C to every program of a console, so this one gets a
+# console of its own and sends it there itself when it is told to.
 CTRL_C = """
-import sys, threading, time, nodal_db
+import os, signal, sys, threading, time, nodal_db
+if sys.platform == "win32":
+    import ctypes
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)  # not ignored
+    def send():
+        sys.stdin.readline()
+        os.kill(0, signal.CTRL_C_EVENT)
+    threading.Thread(target=send, daemon=True).start()
 db = nodal_db.open(sys.argv[1])
 what, sql = sys.argv[2:]
 try:
@@ -327,7 +338,6 @@ if what == "waiting":
 db.ensure_alternative("after", user="t")  # no wait: the file is free
 try:
     with open("/proc/self/task/%d/comm" % threading.get_native_id()):
-        import os
         names = [open("/proc/self/task/%s/comm" % t).read() for t in os.listdir("/proc/self/task")]
         print("left behind:", [n for n in names if n.startswith("nodal-db")])
 except FileNotFoundError:
@@ -335,14 +345,19 @@ except FileNotFoundError:
 """
 
 
-@posix
 @pytest.mark.parametrize("what", ["query", "waiting", "between calls"])
 def test_ctrl_c(db, what):
-    with python(CTRL_C, db.path, what, LONG_QUERY) as p:
+    windows = sys.platform == "win32"
+    options = {"creationflags": subprocess.CREATE_NEW_CONSOLE} if windows else {}
+    with python(CTRL_C, db.path, what, LONG_QUERY, **options) as p:
         assert p.stdout.readline() == "ready\n"
         time.sleep(0.3)  # into the query, the wait or the sleep
         sent = time.monotonic()
-        p.send_signal(signal.SIGINT)
+        if windows:
+            p.stdin.write("now\n")
+            p.stdin.flush()
+        else:
+            p.send_signal(signal.SIGINT)
         word, at = p.stdout.readline().split()
         assert word == "KeyboardInterrupt"
         assert float(at) - sent < 0.5

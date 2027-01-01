@@ -2649,6 +2649,8 @@ reader:
     program's lock on it, and another program could then write under the
     reader. Each call of the reader looks at the size and the times of the
     file and raises `FileChanged` if it is no longer the one that was opened.
+    On Windows the lock cannot be lost in this way; other programs can read
+    the file meanwhile, but not write it.
 
 ### Old files: refresh the read surface
 

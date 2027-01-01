@@ -32,6 +32,12 @@
 //!   any descriptor of a file drops every `fcntl` lock the process has on
 //!   it, so another program could write under the reader.
 //!
+//! - **On Windows** the file's lock is the way it is opened: a connection
+//!   that writes lets nobody else open the file, one that reads lets others
+//!   read. This holds against every program and within one process, and the
+//!   closing of another descriptor ends nothing. What a busy file looks like
+//!   there is in the `held` module.
+//!
 //! The write-conflict retry loop keys on the `Conflict` substring, not a full
 //! phrase: DuckDB's wording depends on the operation, not the version
 //! (`Conflict on update!` for an UPDATE, `Conflict on tuple deletion!` for a
@@ -53,13 +59,13 @@ use crate::MINIMUM_DUCKDB;
 /// 500 ms cap (~1.9 s worst case) — enough to ride out a short commit; a real
 /// solve-length write is the launching GUI's serialization cost.
 const MAX_ATTEMPTS: u32 = 8;
-const BACKOFF_START: Duration = Duration::from_millis(20);
-const BACKOFF_CAP: Duration = Duration::from_millis(500);
+pub(crate) const BACKOFF_START: Duration = Duration::from_millis(20);
+pub(crate) const BACKOFF_CAP: Duration = Duration::from_millis(500);
 
 /// How long an ordinary call waits while a [`crate::model_read::Reader`] of
 /// this program holds the file: what [`MAX_ATTEMPTS`] sleeps add up to for a
 /// file that another program holds.
-const READER_PATIENCE: Duration = Duration::from_millis(1_900);
+pub(crate) const PATIENCE: Duration = Duration::from_millis(1_900);
 
 /// Prepared-statement cache capacity of the write connection (see
 /// `run_txn_once`).
@@ -95,7 +101,7 @@ struct PathHolder {
     /// Which [`PathGuard`] releases it.
     token: u64,
     /// Taken by a [`crate::model_read::Reader`], which keeps it between
-    /// calls: an ordinary call waits for it only [`READER_PATIENCE`].
+    /// calls: an ordinary call waits for it only [`PATIENCE`].
     reader: bool,
 }
 
@@ -135,7 +141,7 @@ impl PathLock {
 
     /// For one ordinary open-use-close on `db_path`: waits for another
     /// ordinary call as long as it runs, and for a reader
-    /// [`READER_PATIENCE`] in all, then fails with [`DbError::Busy`]
+    /// [`PATIENCE`] in all, then fails with [`DbError::Busy`]
     /// (`this_program`).
     pub(crate) fn acquire(self: &Arc<Self>, db_path: &Path) -> Result<PathGuard, DbError> {
         let pid = std::process::id();
@@ -146,7 +152,7 @@ impl PathLock {
             match slot.filter(|h| h.pid == pid) {
                 None => return Ok(self.take(&mut slot, false)),
                 Some(h) if h.reader => {
-                    if waited >= READER_PATIENCE {
+                    if waited >= PATIENCE {
                         return Err(DbError::Busy {
                             attempts: 1,
                             path: db_path.to_path_buf(),
@@ -157,7 +163,7 @@ impl PathLock {
                     let since = Instant::now();
                     slot = self
                         .freed
-                        .wait_timeout(slot, READER_PATIENCE - waited)
+                        .wait_timeout(slot, PATIENCE - waited)
                         .unwrap_or_else(|p| p.into_inner())
                         .0;
                     waited += since.elapsed();
@@ -468,6 +474,7 @@ pub(crate) fn open_with_retry_as(
     lockdown: Lockdown<'_>,
 ) -> Result<Connection, DbError> {
     utf8_path(db_path)?;
+    let write = matches!(mode, AccessMode::ReadWrite);
     let start = Instant::now();
     let mut backoff = BACKOFF_START;
     for attempt in 1..=MAX_ATTEMPTS {
@@ -479,7 +486,7 @@ pub(crate) fn open_with_retry_as(
                 secure_opened(&conn, db_path, lockdown, before)?;
                 return Ok(conn);
             }
-            Err(e) if crate::reader::is_lock_busy(&e) => {
+            Err(e) if crate::reader::is_busy(db_path, write, &e) => {
                 if attempt == MAX_ATTEMPTS {
                     return Err(DbError::Busy {
                         attempts: MAX_ATTEMPTS,
@@ -536,7 +543,8 @@ pub(crate) fn open_for_reader(
 }
 
 /// The on-disk state of one database file, as the shadowing guard's cache
-/// key: `(len, mtime, and on Unix dev, inode, ctime)` of the file and of its
+/// key: `(len, mtime, on Unix dev, inode, ctime, and on Windows the time of
+/// creation, which a copy put in the file's place has anew)` of the file and of its
 /// `<db>.wal` (`None` when absent).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp([Option<StatKey>; 2]);
@@ -547,6 +555,8 @@ struct StatKey {
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
     unix: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: u64,
 }
 
 fn stat_key(path: &Path) -> Option<StatKey> {
@@ -559,6 +569,8 @@ fn stat_key(path: &Path) -> Option<StatKey> {
             use std::os::unix::fs::MetadataExt;
             (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
         },
+        #[cfg(windows)]
+        created: std::os::windows::fs::MetadataExt::creation_time(&m),
     })
 }
 

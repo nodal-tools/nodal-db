@@ -1,0 +1,367 @@
+//! Reading a whole model: [`Reader`], one read-only connection on which
+//! several reads see the same state of the file.
+//!
+//! Every other read of the core opens the file, reads and closes it
+//! (`conn`), so two of them may see two commits. A reader keeps the file
+//! open instead: from [`Reader::open`] to its close nobody can write it, in
+//! this program or another. That is one operation, so it is bounded: a
+//! reader has a time limit ([`ReaderOptions::time_limit`], 600 s unless the
+//! caller says otherwise), after which it releases the file by itself, and a
+//! reader that was forgotten does not block every save for ever.
+//!
+//! The answer does not depend on the read-surface revision of the file: a
+//! file that brings another one than this build's is read through temporary
+//! copies of this build's views and macros.
+//!
+//! ```no_run
+//! use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions};
+//! # fn main() -> Result<(), nodal_db_core::error::DbError> {
+//! let reader = Reader::open("model.duckdb".as_ref(), ReaderOptions::default())?;
+//! println!("commit {}", reader.head_commit());
+//! let table = reader.query(
+//!     "SELECT entity_byname FROM entity_details WHERE class_name = ?",
+//!     &[QueryValue::Text("unit".into())],
+//! )?;
+//! println!("{} entities", table.num_rows());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! What a caller must know:
+//! - **While a reader is open, every other nodal-db call of this program on
+//!   the same file** (a write, a read, a second reader) fails with
+//!   [`DbError::Busy`] after its usual wait (1.9 s). Do not open the file
+//!   with another library in the same program meanwhile, not even to read it:
+//!   on Linux, closing it there ends this program's lock on the file, and
+//!   another program could write under the reader.
+//! - A reader belongs to the process that opened it. After a `fork`, the
+//!   child cannot use it and opens its own; the parent's stays as it was.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use duckdb::arrow::datatypes::SchemaRef;
+use duckdb::arrow::record_batch::RecordBatch;
+use duckdb::types::{ToSql, ToSqlOutput, Value};
+
+use crate::compaction::{is_current_schema_version, SCHEMA_VERSION};
+use crate::conn::{assert_min_version, has_commit_table, head_on, require_db_file, utf8_path};
+use crate::error::{DbError, NotNodalDb, SchemaRemedy};
+use crate::read_surface::{check_on, install_overlay, is_one_query, SurfaceStatus};
+use crate::reader::{Call, Control, Session};
+
+/// How a [`Reader`] opens the file and how much it may take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderOptions {
+    /// How long to wait for a file that is in use: a try every 50 ms, then
+    /// [`DbError::Busy`]. Zero tries once. Default 2 s.
+    pub wait: Duration,
+    /// How long the reader may hold the file, from its opening to its close,
+    /// the caller's pauses included. When it ends, the running query is
+    /// stopped and the file is released, also when no call runs; every later
+    /// call fails with [`DbError::TimeLimit`]. `None` is no limit: the
+    /// caller then answers for it that the file is released. Default 600 s.
+    pub time_limit: Option<Duration>,
+    /// DuckDB's threads (at least 1). Default 1, which is as fast for the
+    /// reads of a model.
+    pub threads: u64,
+    /// DuckDB's `memory_limit`, in its own words (`"4GiB"`); `None` is the
+    /// process's ([`crate::conn::set_resource_limits`]) or DuckDB's own. A
+    /// reader never spills to disk: a query that needs more fails with
+    /// [`DbError::OutOfMemory`].
+    pub memory_limit: Option<String>,
+}
+
+impl Default for ReaderOptions {
+    fn default() -> Self {
+        Self {
+            wait: Duration::from_secs(2),
+            time_limit: Some(Duration::from_secs(600)),
+            threads: 1,
+            memory_limit: None,
+        }
+    }
+}
+
+/// Stops a [`Reader`] from any thread. Cheap to clone; outliving the reader
+/// does no harm.
+#[derive(Clone)]
+pub struct InterruptHandle(Arc<Control>);
+
+impl InterruptHandle {
+    /// Stop the reader for good: its opening, the running call and all later
+    /// ones fail with [`DbError::Interrupted`], and the file is released as
+    /// soon as the running query has ended (DuckDB looks for the interrupt
+    /// many times a second). Returns at once. On a reader that has ended
+    /// already, nothing happens.
+    pub fn interrupt(&self) {
+        self.0.interrupt();
+    }
+}
+
+/// A [`Reader`] about to be opened: gives the [`InterruptHandle`] that can
+/// stop the wait for a busy file too. [`Reader::open`] is the short form.
+pub struct ReaderOpening {
+    control: Arc<Control>,
+    path: PathBuf,
+    options: ReaderOptions,
+}
+
+impl ReaderOpening {
+    /// Nothing is checked or opened yet.
+    pub fn new(path: &Path, options: ReaderOptions) -> Self {
+        Self {
+            control: Control::new(path, options.time_limit),
+            path: path.to_path_buf(),
+            options,
+        }
+    }
+
+    /// The handle that stops the opening and then the reader.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        InterruptHandle(self.control.clone())
+    }
+
+    /// Open the file and check it (see [`Reader::open`]).
+    pub fn open(self) -> Result<Reader, DbError> {
+        let Self {
+            control,
+            path,
+            options,
+        } = self;
+        if options.threads == 0 {
+            return Err(DbError::Api("threads must be at least 1".into()));
+        }
+        if options.time_limit == Some(Duration::ZERO) {
+            return Err(DbError::Api(
+                "time_limit must be longer than 0 (or none for no limit)".into(),
+            ));
+        }
+        if utf8_path(&path)?.contains('?') {
+            return Err(DbError::Api(format!(
+                "the database path {:?} contains a '?', which DuckDB cannot open; rename it",
+                path.display().to_string()
+            )));
+        }
+        require_db_file(&path)?;
+        let session = Session::open(
+            control,
+            options.wait,
+            options.threads,
+            options.memory_limit.as_deref(),
+        )?;
+        // On an error the session drops, which closes the file.
+        let state = session.call(|call| FileState::check(call, &path))?;
+        Ok(Reader {
+            session,
+            path,
+            state,
+            own_surface: AtomicBool::new(false),
+        })
+    }
+}
+
+/// What a reader knows about its file from the opening on.
+struct FileState {
+    schema_version: String,
+    head_commit: i64,
+    properties: Vec<(String, String)>,
+}
+
+impl FileState {
+    /// Is this a nodal-db file of this build's schema? Then what it says of
+    /// itself.
+    fn check(call: &Call<'_>, path: &Path) -> Result<Self, DbError> {
+        let conn = call.conn;
+        assert_min_version(conn)?;
+        let version = crate::property::schema_version_any(conn);
+        // Listed only when the version is not there.
+        if !matches!(version, Ok(Some(_))) && !has_commit_table(conn) {
+            return Err(DbError::NotNodalDb {
+                path: path.to_path_buf(),
+                reason: NotNodalDb::NoTables,
+            });
+        }
+        let schema_version = version?.unwrap_or_default();
+        if !is_current_schema_version(&schema_version) {
+            return Err(schema_mismatch(path, schema_version));
+        }
+        Ok(Self {
+            head_commit: head_on(conn)?,
+            properties: crate::property::read_all(conn)?
+                .into_iter()
+                .map(|(key, value, _owner)| (key, value))
+                .collect(),
+            schema_version,
+        })
+    }
+}
+
+fn schema_mismatch(path: &Path, found: String) -> DbError {
+    let remedy = match SchemaRemedy::of(&found) {
+        SchemaRemedy::Recreate => {
+            "the file is older: re-create it (init + import) with this nodal-db"
+        }
+        SchemaRemedy::Update => "the file is newer: update nodal-db",
+    };
+    DbError::SchemaMismatch {
+        message: format!(
+            "{} has database schema version {found:?}, this nodal-db reads \
+             \"{SCHEMA_VERSION}\"; {remedy}",
+            path.display()
+        ),
+        found,
+        expected: SCHEMA_VERSION.to_string(),
+    }
+}
+
+/// One read-only connection on which a model is read (module docs). Calls
+/// from several threads run one after another. Dropping it closes it.
+///
+/// The reading functions are methods of this type. Each runs its queries in
+/// one `Session::call` and returns [`Table`]s.
+pub struct Reader {
+    session: Session,
+    path: PathBuf,
+    state: FileState,
+    /// The connection has this build's whole read surface
+    /// ([`Reader::use_own_surface`]).
+    own_surface: AtomicBool,
+}
+
+impl Reader {
+    /// Open `path`, waiting [`ReaderOptions::wait`] while it is in use.
+    ///
+    /// Fails with [`DbError::Busy`]; for a file that cannot be read with
+    /// [`DbError::NoPermission`], [`DbError::NotNodalDb`],
+    /// [`DbError::NewerDuckdb`], [`DbError::UnreplayableWal`] (a `.wal`
+    /// beside it that belongs to another file) or [`DbError::Damaged`]; with
+    /// [`DbError::SchemaMismatch`] for another schema version
+    /// ([`SchemaRemedy::of`] says what helps); and with [`DbError::Api`] for
+    /// a missing file or an option that makes no sense. The changes in a
+    /// `.wal` that a stopped program left are read; neither file is altered.
+    pub fn open(path: &Path, options: ReaderOptions) -> Result<Self, DbError> {
+        ReaderOpening::new(path, options).open()
+    }
+
+    /// The path the reader was opened with.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The file's `schema_version`, which is this build's
+    /// ([`SCHEMA_VERSION`]).
+    pub fn schema_version(&self) -> &str {
+        &self.state.schema_version
+    }
+
+    /// The newest commit id (0 on an empty log). Give it to
+    /// [`crate::types::WriteOptions::expect_commit`] to write only if nobody
+    /// has committed since this read.
+    pub fn head_commit(&self) -> i64 {
+        self.state.head_commit
+    }
+
+    /// The file's current database properties, `(key, value)` by key.
+    pub fn properties(&self) -> &[(String, String)] {
+        &self.state.properties
+    }
+
+    /// The handle that stops this reader from another thread.
+    pub fn interrupt_handle(&self) -> InterruptHandle {
+        InterruptHandle(self.session.control().clone())
+    }
+
+    /// Release the file, once the running call has ended. May be repeated.
+    /// Later calls fail with [`DbError::Api`].
+    pub fn close(&self) {
+        self.session.close();
+    }
+
+    /// Make sure, once per reader, that the connection has this build's
+    /// whole read surface: the file's own when it is this build's, temporary
+    /// copies over it when it is older, newer or changed. The copies cost a
+    /// few tenths of a second, which is why only the calls that may need any
+    /// view at all ask for them, and only on such a file.
+    fn use_own_surface(&self, call: &Call<'_>) -> Result<(), DbError> {
+        // The calls run one after another.
+        if !self.own_surface.load(Ordering::Relaxed) {
+            if check_on(call.conn)?.status != SurfaceStatus::Current {
+                install_overlay(call.conn, None)?;
+            }
+            self.own_surface.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Run one SQL query in the reader's state, with `values` for its `?`
+    /// in order. For what the reading functions leave out: it reads this
+    /// build's views and macros, under the rules of the read surface. On a
+    /// file with another read surface than this build's, the first query
+    /// costs a few tenths of a second more.
+    ///
+    /// One query only. Anything else (several statements, `SET`, `USE`,
+    /// `CREATE TEMP …`) is refused with [`DbError::Api`], as it would change
+    /// the state that the reader's other calls read.
+    pub fn query(&self, sql: &str, values: &[QueryValue]) -> Result<Table, DbError> {
+        if !is_one_query(sql) {
+            return Err(DbError::Api(
+                "a reader's query takes one SQL query (SELECT, WITH, FROM, VALUES, DESCRIBE, \
+                 …) and no other statement"
+                    .into(),
+            ));
+        }
+        self.session.call(|call| {
+            self.use_own_surface(call)?;
+            let mut stmt = call.conn.prepare(sql)?;
+            let arrow = stmt.query_arrow(duckdb::params_from_iter(values))?;
+            let schema = arrow.get_schema();
+            let mut batches = Vec::new();
+            for batch in arrow {
+                // The conversion to Arrow is not DuckDB's to interrupt.
+                call.check()?;
+                batches.push(batch);
+            }
+            Ok(Table { schema, batches })
+        })
+    }
+}
+
+/// A value for a `?` of [`Reader::query`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum QueryValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl ToSql for QueryValue {
+    fn to_sql(&self) -> duckdb::Result<ToSqlOutput<'_>> {
+        Ok(match self {
+            Self::Null => ToSqlOutput::Owned(Value::Null),
+            Self::Bool(v) => ToSqlOutput::from(*v),
+            Self::Int(v) => ToSqlOutput::from(*v),
+            Self::Float(v) => ToSqlOutput::from(*v),
+            Self::Text(v) => ToSqlOutput::from(v.as_str()),
+        })
+    }
+}
+
+/// One table of a read, as Arrow batches. `schema` holds for an empty table
+/// too.
+#[derive(Clone, Debug)]
+pub struct Table {
+    pub schema: SchemaRef,
+    pub batches: Vec<RecordBatch>,
+}
+
+impl Table {
+    /// The rows of all batches.
+    pub fn num_rows(&self) -> usize {
+        self.batches.iter().map(RecordBatch::num_rows).sum()
+    }
+}

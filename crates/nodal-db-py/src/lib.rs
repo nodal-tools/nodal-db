@@ -70,7 +70,10 @@ create_exception!(
     Busy,
     NodalDbError,
     "The database file is locked by another connection (DbError::Busy). \
-     Retry shortly; hold no long-lived handles yourself."
+     Retry shortly; hold no long-lived handles yourself. Attributes: `path`, \
+     `waited` (seconds) and `holder`: \"other_program\", or \"this_program\" \
+     when this program itself has the file open in a `Database.reader` (close \
+     it first)."
 );
 create_exception!(
     nodal_db,
@@ -102,8 +105,9 @@ create_exception!(
     ApiError,
     "The database file was made by another nodal-db schema version \
      (DbError::SchemaMismatch): a write failed on it, or compaction, extract \
-     or erase refused it. Attributes: `found` (the file's schema_version) and \
-     `expected` (this build's). Re-create the database with this build \
+     or erase refused it, or a reader. Attributes: `found` (the file's \
+     schema_version), `expected` (this build's) and `remedy` (\"recreate\": the \
+     file is older, \"update\": it is newer, use a newer nodal-db). Re-create the database with this build \
      (init + import), or use a build matching the file. A subclass of \
      ApiError, so `except ApiError` still catches it."
 );
@@ -299,7 +303,57 @@ create_exception!(
      generation of this file's WAL, an unreadable one, or a failed read-write \
      open of the file. Nothing was changed and the WAL was not deleted. \
      Attributes: `wal` (its path) and `cause` (the reason). Not retryable as \
-     is: move the WAL aside, then compact."
+     is: move the WAL aside, then compact. A reader raises it too, for a WAL \
+     of another file."
+);
+create_exception!(
+    nodal_db,
+    NotNodalDb,
+    ApiError,
+    "The file is not a nodal-db database (DbError::NotNodalDb; raised by a \
+     reader). Attributes: `path` and `reason` (\"not_duckdb\": not a DuckDB \
+     file, an empty file included; \"no_tables\": a DuckDB file without \
+     nodal-db's tables)."
+);
+create_exception!(
+    nodal_db,
+    Damaged,
+    DatabaseError,
+    "DuckDB cannot read the file's content: it was cut short or overwritten \
+     (DbError::Damaged; raised by a reader). Attributes: `path` and `cause`. \
+     Restore the file from a copy."
+);
+create_exception!(
+    nodal_db,
+    NoPermission,
+    DatabaseError,
+    "This user may not read the database file or its `.wal` \
+     (DbError::NoPermission; raised by a reader). Attributes: `path` (the one \
+     of the two) and `cause`."
+);
+create_exception!(
+    nodal_db,
+    OutOfMemory,
+    DatabaseError,
+    "A reader's query needed more memory than the reader may use \
+     (DbError::OutOfMemory). Attributes: `path` and `cause`. The reader stays \
+     open; give a larger `memory_limit` or ask for less at a time."
+);
+create_exception!(
+    nodal_db,
+    TimeLimit,
+    NodalDbError,
+    "A reader's `time_limit` ended (DbError::TimeLimit): its running query was \
+     stopped and the file released. Attributes: `path` and `limit` (seconds). \
+     Final for this reader; open a new one."
+);
+create_exception!(
+    nodal_db,
+    Interrupted,
+    NodalDbError,
+    "A reader was stopped by its `interrupt()` (DbError::Interrupted). \
+     Attributes: `path` and `limit` (the reader's time limit in seconds, or \
+     None). Final for this reader; open a new one."
 );
 create_exception!(
     nodal_db,
@@ -2013,6 +2067,12 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SchemaError", py.get_type::<SchemaError>())?;
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;
     m.add("UnreplayableWal", py.get_type::<UnreplayableWal>())?;
+    m.add("NotNodalDb", py.get_type::<NotNodalDb>())?;
+    m.add("Damaged", py.get_type::<Damaged>())?;
+    m.add("NoPermission", py.get_type::<NoPermission>())?;
+    m.add("OutOfMemory", py.get_type::<OutOfMemory>())?;
+    m.add("TimeLimit", py.get_type::<TimeLimit>())?;
+    m.add("Interrupted", py.get_type::<Interrupted>())?;
     m.add("ShadowedBuiltin", py.get_type::<ShadowedBuiltin>())?;
     m.add(
         "TemplateStampedRename",

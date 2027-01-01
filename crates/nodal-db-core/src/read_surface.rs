@@ -475,6 +475,38 @@ fn lex(sql: &str) -> Vec<Lexeme> {
     out
 }
 
+/// Is `sql` one query, by its first word and with nothing after a `;`? For a
+/// connection that outlives the query ([`crate::model_read::Reader::query`]),
+/// where another statement could change what the next query reads.
+pub(crate) fn is_one_query(sql: &str) -> bool {
+    const FIRST_WORDS: [&str; 12] = [
+        "select",
+        "with",
+        "from",
+        "values",
+        "table",
+        "describe",
+        "show",
+        "summarize",
+        "explain",
+        "pivot",
+        "unpivot",
+        "(",
+    ];
+    let lexemes: Vec<&str> = lex(sql)
+        .iter()
+        .filter(|l| !matches!(l.kind, Lx::LineComment | Lx::BlockComment | Lx::Space))
+        .map(|l| &sql[l.start..l.end])
+        .collect();
+    // SQL keywords, not names (engine rule 8).
+    #[allow(clippy::disallowed_methods)]
+    let known = lexemes
+        .first()
+        .is_some_and(|w| FIRST_WORDS.contains(&w.to_ascii_lowercase().as_str()));
+    let statement_end = lexemes.iter().position(|l| *l == ";");
+    known && statement_end.is_none_or(|i| lexemes[i..].iter().all(|l| *l == ";"))
+}
+
 /// The `-- @surface: <class>` tag of a line comment, if it is one.
 fn surface_tag(comment: &str) -> Option<&str> {
     comment
@@ -1101,6 +1133,30 @@ mod tests {
         let v = build_version();
         assert_eq!(v.ddl_hash.len(), 16, "{v}");
         assert!(v.contract_major >= 0 && v.revision >= 1, "{v}");
+    }
+
+    #[test]
+    fn one_query_is_told_from_other_statements() {
+        for sql in [
+            "SELECT 1",
+            "-- what\n/* why; */ select ';' AS x;\n ; -- end",
+            "(SELECT 1) UNION (SELECT 2)",
+            "WITH a AS (SELECT 1) FROM a",
+            "from entity",
+        ] {
+            assert!(is_one_query(sql), "{sql}");
+        }
+        for sql in [
+            "",
+            "-- SELECT",
+            "SET threads = 4",
+            "BEGIN",
+            "DROP VIEW v",
+            "SELECT 1; DROP VIEW v",
+            "CREATE TEMP TABLE t AS SELECT 1",
+        ] {
+            assert!(!is_one_query(sql), "{sql}");
+        }
     }
 
     #[test]

@@ -185,12 +185,12 @@ pub fn extract(src: &Path, dest: &Path, opts: &ExtractOpts) -> Result<ExtractRep
     // In-process exclusion for both paths, taken in a fixed order so two
     // concurrent extracts can never deadlock on each other.
     let (first, second) = if src_key < dest_key {
-        (path_lock(src), path_lock(dest))
+        (src, dest)
     } else {
-        (path_lock(dest), path_lock(src))
+        (dest, src)
     };
-    let _g1 = first.lock().unwrap_or_else(|p| p.into_inner());
-    let _g2 = second.lock().unwrap_or_else(|p| p.into_inner());
+    let _g1 = path_lock(first).acquire(first)?;
+    let _g2 = path_lock(second).acquire(second)?;
 
     check_dest_free(dest)?;
     sweep_orphan_extract_temps(dest);

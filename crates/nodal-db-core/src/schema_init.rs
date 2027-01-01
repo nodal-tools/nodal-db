@@ -248,8 +248,7 @@ pub fn init_schema_from_dir_with_default(
     default_alternative: Option<&str>,
 ) -> Result<(), DbError> {
     // Same in-process per-path serialization as every other open (conn F1).
-    let lock = crate::conn::path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::conn::path_lock(db_path).acquire(db_path)?;
     let conn = crate::conn::open_fresh(db_path)?;
     apply_schema_from(&conn, dir)?;
     if let Some(name) = default_alternative {
@@ -266,8 +265,7 @@ pub fn init_schema_from_sources_with_default(
     sources: &[(&str, &str)],
     default_alternative: Option<&str>,
 ) -> Result<(), DbError> {
-    let lock = crate::conn::path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::conn::path_lock(db_path).acquire(db_path)?;
     let conn = crate::conn::open_fresh(db_path)?;
     let mut sorted: Vec<&(&str, &str)> = sources.iter().collect();
     sorted.sort_by_key(|(name, _)| *name);

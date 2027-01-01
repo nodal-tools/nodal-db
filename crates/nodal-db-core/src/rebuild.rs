@@ -618,8 +618,13 @@ pub(crate) fn attach_source_ro(conn: &Connection, src_path: &Path) -> Result<(),
     let lit = path.replace('\'', "''");
     let sql = format!("ATTACH '{lit}' AS {SRC} (READ_ONLY)");
     conn.execute_batch(&sql).map_err(|e| {
-        if e.to_string().contains("Could not set lock") {
-            DbError::Busy { attempts: 1 }
+        if crate::reader::is_lock_busy(&e) {
+            DbError::Busy {
+                attempts: 1,
+                path: src_path.to_path_buf(),
+                waited: std::time::Duration::ZERO,
+                holder: crate::error::BusyHolder::OtherProgram,
+            }
         } else {
             DbError::Duckdb(e)
         }

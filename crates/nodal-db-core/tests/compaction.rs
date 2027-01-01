@@ -694,7 +694,7 @@ fn assert_refused_untouched(db: &Path, wal_bytes: &[u8], cause_part: &str) {
     let before = std::fs::read(db).unwrap();
     let err = compact(db).expect_err("an unreplayable wal must refuse compaction");
     match &err {
-        DbError::UnreplayableWal { wal, cause } => {
+        DbError::UnreplayableWal { wal, cause, .. } => {
             assert_eq!(wal, &wal_of(db));
             assert!(cause.contains(cause_part), "unexpected cause: {cause}");
         }

@@ -106,7 +106,7 @@ use std::path::{Path, PathBuf};
 use duckdb::{AccessMode, Connection};
 
 use crate::conn::{head_on, open_for_rebuild, open_with_retry, path_lock, utf8_path};
-use crate::error::DbError;
+use crate::error::{BusyHolder, DbError, WalOperation};
 use crate::rebuild::{
     assert_temp_schema_version, attach_source_ro, check_catalog, cluster_order, create_temp_db,
     discover_real_columns, fsync_dir, fsync_file, parent_dir, q, remove_orphan, remove_temp,
@@ -520,8 +520,7 @@ fn compact_locked(db_path: &Path, trigger: CompactionTrigger) -> Result<Compacti
     // self-check and swap. Non-reentrant — nothing below may call a `conn`
     // helper that re-takes this lock (that is why we use `open_with_retry`
     // directly, never `with_read`).
-    let lock = path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = path_lock(db_path).acquire(db_path)?;
 
     // Best-effort sweep of abandoned temps from a prior crashed run (§3). They
     // are always incomplete-and-orphaned; the live DB is authoritative.
@@ -709,7 +708,12 @@ fn compact_locked(db_path: &Path, trigger: CompactionTrigger) -> Result<Compacti
     }
     if wal_path(db_path).exists() {
         remove_temp(&temp_path);
-        return Err(DbError::Busy { attempts: 1 });
+        return Err(DbError::Busy {
+            attempts: 1,
+            path: db_path.to_path_buf(),
+            waited: std::time::Duration::ZERO,
+            holder: BusyHolder::OtherProgram,
+        });
     }
     crate::conn::forget_builtin_guard(&temp_path);
     if let Err(source) = fs::rename(&temp_path, db_path) {
@@ -830,6 +834,7 @@ fn fold_stale_wal(db_path: &Path) -> Result<(), DbError> {
     let refuse = |cause: String| DbError::UnreplayableWal {
         wal: wal.clone(),
         cause,
+        operation: WalOperation::Compact,
     };
     let conn = match open_with_retry(db_path, AccessMode::ReadWrite) {
         Ok(conn) => conn,

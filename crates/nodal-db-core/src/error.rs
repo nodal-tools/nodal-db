@@ -8,6 +8,8 @@
 use crate::encoding::EncodeError;
 use crate::types::{ObjectKind, StructuralKind};
 use crate::MINIMUM_DUCKDB;
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// The one error type of the core: every fallible public function returns
 /// it. Match on the variant to tell retryable states ([`DbError::Busy`],
@@ -19,11 +21,17 @@ pub enum DbError {
     /// budget: another connection holds the file. Because an idle read-only
     /// handle starves every commit, this is a first-class, user-visible
     /// (and retryable) state, never a stack trace.
-    #[error(
-        "database busy: could not acquire the lock after {attempts} attempts \
-             (another read-only or read-write connection holds the file)"
-    )]
-    Busy { attempts: u32 },
+    ///
+    /// `holder` says who: another program, or this one, which has a
+    /// [`crate::model_read::Reader`] open on the file (retrying helps only
+    /// once that reader is closed). `waited` is the time spent waiting.
+    #[error("{}", busy_message(*attempts, path, *waited, *holder))]
+    Busy {
+        attempts: u32,
+        path: PathBuf,
+        waited: Duration,
+        holder: BusyHolder,
+    },
 
     /// The bundled DuckDB is older than the line the schema semantics were
     /// verified on (mirrors `build.py`'s version gate).
@@ -125,10 +133,62 @@ pub enum DbError {
     /// a person decides whether its content matters. Not retryable as is;
     /// move the WAL aside, then compact. `cause` is DuckDB's or the core's
     /// reason.
-    #[error("{} could not be replayed or removed: {cause}; move it aside to compact", wal.display())]
+    ///
+    /// A [`crate::model_read::Reader`] raises it too, for a WAL that DuckDB
+    /// cannot replay when it opens the file; `operation` says which of the
+    /// two it was.
+    #[error("{}", unreplayable_wal_message(wal, cause, *operation))]
     UnreplayableWal {
-        wal: std::path::PathBuf,
+        wal: PathBuf,
         cause: String,
+        operation: WalOperation,
+    },
+
+    /// A [`crate::model_read::Reader`] was asked to open a file that is not
+    /// a nodal-db database; `reason` says what it is instead.
+    #[error("{}", not_nodal_db_message(path, *reason))]
+    NotNodalDb { path: PathBuf, reason: NotNodalDb },
+
+    /// A file in a storage format of a newer DuckDB than the bundled one
+    /// (a reader's opening). Use a newer nodal-db.
+    #[error(
+        "{} was written by a newer DuckDB than this nodal-db's; use a newer nodal-db ({cause})",
+        path.display()
+    )]
+    NewerDuckdb { path: PathBuf, cause: String },
+
+    /// DuckDB cannot read the file's content (cut short, overwritten, a
+    /// checksum that does not match), at a reader's opening or in one of its
+    /// queries. `cause` is DuckDB's text.
+    #[error("{} is damaged: {cause}", path.display())]
+    Damaged { path: PathBuf, cause: String },
+
+    /// This user may not read `path`: the database file, or its `.wal`
+    /// (a reader's opening).
+    #[error("no permission to read {}: {cause}", path.display())]
+    NoPermission { path: PathBuf, cause: String },
+
+    /// A reader's query needed more memory than its `memory_limit`. A reader
+    /// never spills to disk. The reader stays open.
+    #[error("out of memory while reading {}: {cause}", path.display())]
+    OutOfMemory { path: PathBuf, cause: String },
+
+    /// The reader's time limit ended: it stopped the running query and
+    /// released the file. Final; open a new reader.
+    #[error(
+        "the time limit of {} s ended: the reader of {} has released the file; \
+         open a new one (with a longer time limit, if it needs one)",
+        limit.as_secs_f64(),
+        path.display()
+    )]
+    TimeLimit { path: PathBuf, limit: Duration },
+
+    /// The reader was interrupted ([`crate::model_read::InterruptHandle`]).
+    /// Final; open a new reader. `limit` is the time limit it had.
+    #[error("the reader of {} was interrupted", path.display())]
+    Interrupted {
+        path: PathBuf,
+        limit: Option<Duration>,
     },
 
     /// The database file defines a macro (`kind`: "macro" or "table
@@ -319,6 +379,126 @@ pub enum DbError {
     /// An Arrow compute/project error while slicing the write batch per entity.
     #[error(transparent)]
     Arrow(#[from] duckdb::arrow::error::ArrowError),
+}
+
+/// Who holds a busy file ([`DbError::Busy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusyHolder {
+    /// Another program.
+    OtherProgram,
+    /// This program: a [`crate::model_read::Reader`] is open on the file, or
+    /// (for a reader that waits to open) another call of this program runs.
+    ThisProgram,
+}
+
+impl BusyHolder {
+    /// `"other_program"` or `"this_program"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::OtherProgram => "other_program",
+            Self::ThisProgram => "this_program",
+        }
+    }
+}
+
+/// What a [`DbError::UnreplayableWal`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalOperation {
+    /// Compaction, which folds the WAL into the file first.
+    Compact,
+    /// Opening a [`crate::model_read::Reader`].
+    Read,
+}
+
+/// Why a file is no nodal-db database ([`DbError::NotNodalDb`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNodalDb {
+    /// Not a DuckDB file at all (an empty file included).
+    NotDuckdb,
+    /// A DuckDB file without nodal-db's tables.
+    NoTables,
+}
+
+impl NotNodalDb {
+    /// `"not_duckdb"` or `"no_tables"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::NotDuckdb => "not_duckdb",
+            Self::NoTables => "no_tables",
+        }
+    }
+}
+
+/// What helps with a file of another schema version
+/// ([`DbError::SchemaMismatch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaRemedy {
+    /// The file is older: re-create it (init and import) with this build.
+    Recreate,
+    /// The file is newer: use a newer nodal-db.
+    Update,
+}
+
+impl SchemaRemedy {
+    /// The remedy for a file whose `schema_version` is `found`. The versions
+    /// before 7 were texts such as `0.6-metadata`, which count as older, as
+    /// does a missing one.
+    pub fn of(found: &str) -> Self {
+        match found.parse::<u32>() {
+            Ok(v) if v > crate::compaction::SCHEMA_VERSION => Self::Update,
+            _ => Self::Recreate,
+        }
+    }
+
+    /// `"recreate"` or `"update"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Recreate => "recreate",
+            Self::Update => "update",
+        }
+    }
+}
+
+fn busy_message(
+    attempts: u32,
+    path: &std::path::Path,
+    waited: Duration,
+    holder: BusyHolder,
+) -> String {
+    match holder {
+        BusyHolder::OtherProgram => format!(
+            "database busy: could not acquire the lock after {attempts} attempts \
+             (another read-only or read-write connection holds the file)"
+        ),
+        BusyHolder::ThisProgram => format!(
+            "database busy: {} is in use by this program (an open reader, or another \
+             call); close the reader first (waited {:.1} s)",
+            path.display(),
+            waited.as_secs_f64()
+        ),
+    }
+}
+
+fn unreplayable_wal_message(wal: &std::path::Path, cause: &str, operation: WalOperation) -> String {
+    match operation {
+        WalOperation::Compact => format!(
+            "{} could not be replayed or removed: {cause}; move it aside to compact",
+            wal.display()
+        ),
+        WalOperation::Read => format!(
+            "{} does not belong to the database file: {cause}; move it aside to read \
+             the file without it",
+            wal.display()
+        ),
+    }
+}
+
+fn not_nodal_db_message(path: &std::path::Path, reason: NotNodalDb) -> String {
+    let what = match reason {
+        NotNodalDb::NotDuckdb => "it is not a DuckDB file",
+        NotNodalDb::NoTables => "it is a DuckDB file without nodal-db's tables",
+    };
+    format!("{} is not a nodal-db database: {what}", path.display())
 }
 
 /// [`DbError::CoveredWrite`]'s payload, boxed out of the enum so a

@@ -15,7 +15,7 @@ use nodal_db_core::api::{DeleteKey, Segment};
 use nodal_db_core::canon::LabelDomain;
 use nodal_db_core::compaction::{CompactionReport, CompactionTrigger};
 use nodal_db_core::erasure::{ErasePreview, EraseReport};
-use nodal_db_core::error::DbError;
+use nodal_db_core::error::{DbError, SchemaRemedy};
 use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
@@ -31,8 +31,9 @@ use nodal_db_core::types::{
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, RelevanceViolation, SchemaError,
-    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename,
+    CoveredWrite, Damaged, DatabaseError, InternalError, Interrupted, NoPermission, NotNodalDb,
+    OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError, SchemaMismatch,
+    ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, TimeLimit,
     UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
     WriteAndDeleteSameKey,
 };
@@ -42,7 +43,16 @@ use crate::{
 pub(crate) fn db_err(e: DbError) -> PyErr {
     let msg = e.to_string();
     match e {
-        DbError::Busy { .. } => Busy::new_err(msg),
+        DbError::Busy {
+            path,
+            waited,
+            holder,
+            ..
+        } => with_attributes(Busy::new_err(msg), |v| {
+            v.setattr("path", path.display().to_string())?;
+            v.setattr("waited", waited.as_secs_f64())?;
+            v.setattr("holder", holder.tag())
+        }),
         DbError::Conflict { .. } => Conflict::new_err(msg),
         DbError::Api(_) => ApiError::new_err(msg),
         DbError::ValueMetadataUnstated { count, sample, .. } => {
@@ -96,8 +106,24 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             found, expected, ..
         } => read_surface_stale_err(msg, found, expected),
         DbError::VersionTooOld { .. } => VersionTooOld::new_err(msg),
+        DbError::NewerDuckdb { path, cause } => {
+            path_cause_err(VersionTooOld::new_err(msg), path, cause)
+        }
+        DbError::Damaged { path, cause } => path_cause_err(Damaged::new_err(msg), path, cause),
+        DbError::NoPermission { path, cause } => {
+            path_cause_err(NoPermission::new_err(msg), path, cause)
+        }
+        DbError::OutOfMemory { path, cause } => {
+            path_cause_err(OutOfMemory::new_err(msg), path, cause)
+        }
+        DbError::NotNodalDb { path, reason } => with_attributes(NotNodalDb::new_err(msg), |v| {
+            v.setattr("path", path.display().to_string())?;
+            v.setattr("reason", reason.tag())
+        }),
+        DbError::TimeLimit { path, limit } => ended_err(TimeLimit::new_err(msg), path, Some(limit)),
+        DbError::Interrupted { path, limit } => ended_err(Interrupted::new_err(msg), path, limit),
         DbError::SchemaDir { .. } => SchemaError::new_err(msg),
-        DbError::UnreplayableWal { wal, cause } => unreplayable_wal_err(msg, wal, cause),
+        DbError::UnreplayableWal { wal, cause, .. } => unreplayable_wal_err(msg, wal, cause),
         DbError::TemplateStampedRename(d) => template_stamped_rename_err(msg, *d),
         DbError::TemplateStampedPurge(d) => template_stamped_purge_err(msg, *d),
         DbError::UndeclaredValueType(d) => undeclared_value_type_err(msg, *d),
@@ -111,6 +137,32 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             InternalError::new_err(msg)
         }
     }
+}
+
+/// `err` with the attributes that `set` gives it. Best-effort: the message
+/// carries the same information in any case.
+fn with_attributes(err: PyErr, set: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<()>) -> PyErr {
+    Python::attach(|py| {
+        let _ = set(err.value(py).as_any());
+    });
+    err
+}
+
+/// An exception carrying `path` and `cause` (DuckDB's or the system's text).
+fn path_cause_err(err: PyErr, path: std::path::PathBuf, cause: String) -> PyErr {
+    with_attributes(err, |v| {
+        v.setattr("path", path.display().to_string())?;
+        v.setattr("cause", cause)
+    })
+}
+
+/// A reader's end: an exception carrying `path` and `limit` (its time limit
+/// in seconds).
+fn ended_err(err: PyErr, path: std::path::PathBuf, limit: Option<std::time::Duration>) -> PyErr {
+    with_attributes(err, |v| {
+        v.setattr("path", path.display().to_string())?;
+        v.setattr("limit", limit.map(|l| l.as_secs_f64()))
+    })
 }
 
 /// A `RelevanceViolation` exception carrying `violations` (a list of
@@ -268,12 +320,13 @@ fn undeclared_value_type_err(
 }
 
 /// A `SchemaMismatch` exception carrying `found` / `expected` (the file's
-/// and this build's `schema_version`) as attributes.
+/// and this build's `schema_version`) and `remedy` as attributes.
 fn schema_mismatch_err(msg: String, found: String, expected: String) -> PyErr {
     let err = SchemaMismatch::new_err(msg);
     Python::attach(|py| {
         let v = err.value(py);
         // Best-effort: the message carries both versions in any case.
+        let _ = v.setattr("remedy", SchemaRemedy::of(&found).tag());
         let _ = v.setattr("found", found);
         let _ = v.setattr("expected", expected);
     });

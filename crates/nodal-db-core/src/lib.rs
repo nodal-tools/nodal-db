@@ -74,6 +74,13 @@ pub mod conn;
 
 pub mod read_surface;
 
+/// The parts of [`model_read::Reader`] that are not about the model: the
+/// held connection and its lock, the guard thread, the sorting of DuckDB's
+/// errors.
+mod reader;
+
+pub mod model_read;
+
 pub mod axis;
 
 pub mod history;

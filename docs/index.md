@@ -141,6 +141,8 @@ for existing files.
 
 - [Features](features.md) — a tour of what nodal-db does, with a diagram
   of how history and erasure work.
+- [Read a model](read_a_model.md) — the classes, entities, scenarios and
+  values of a file as tables, in Python or Rust.
 - [Using nodal-db](usage.md) — create a database, import data, query it,
   and the rules integrators must follow.
 - [Schema](schema.md) — the generated entity-relationship diagram of the

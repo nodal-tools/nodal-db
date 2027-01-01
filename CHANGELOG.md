@@ -42,6 +42,15 @@ direction (for an editor's entity table and network graph), none of which blocks
   from another thread, and Ctrl+C ends a running query and the wait for a
   busy file. While a reader is open, other calls of the same program on the
   file raise `Busy` after 1.9 s.
+- **Functions that read a model**, without SQL: `structure()`,
+  `entities(scenario, classes)`, `activity()` and
+  `value_keys(scenario, classes)` on a reader, in Python and Rust. They give
+  the classes, parameters, alternatives and scenarios, which entities are
+  active in a scenario, and which values it has. Their tables are a contract
+  of the package: within a minor version they keep their columns, types,
+  order and meaning. An unknown scenario or class raises `UnknownName`; a
+  file that another program left broken raises `Inconsistent`, which says
+  what is wrong and where. New page: "Read a model".
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
   `TimeLimit` and `Interrupted`, and `UnreplayableWal` for a `.wal` of

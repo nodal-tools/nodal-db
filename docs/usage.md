@@ -2583,7 +2583,11 @@ are deterministic functions that must give identical results for every
 writer. The conformance vectors in `conformance/` define them; any
 implementation that touches canonical data must reproduce them exactly.
 
-### Reading: SQL is the interface
+### Reading
+
+**To read a model in Python or Rust, start with
+[Read a model](read_a_model.md)**: its functions give the classes, entities,
+scenarios and values as tables, without SQL. Use SQL for everything else.
 
 Which versions a file and a build carry, and what a new release means
 for existing files, is on [Versions and compatibility](versions.md).
@@ -2609,7 +2613,7 @@ reader:
     with db.reader(wait=20) as r:
         classes = pl.DataFrame(r.query("SELECT * FROM entity_class_current"))
         units = pl.DataFrame(
-            r.query("SELECT * FROM entity_details WHERE class_name = ?", ["unit"])
+            r.query("SELECT * FROM entity_details WHERE class = ?", ["unit"])
         )
         head = r.head_commit   # for expect_commit= of a later write
     ```
@@ -2619,7 +2623,7 @@ reader:
     ```rust
     let reader = Reader::open(db_path, ReaderOptions::default())?;
     let units = reader.query(
-        "SELECT * FROM entity_details WHERE class_name = ?",
+        "SELECT * FROM entity_details WHERE class = ?",
         &[QueryValue::Text("unit".into())],
     )?;
     ```

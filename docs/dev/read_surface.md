@@ -1,5 +1,9 @@
 # The read surface
 
+To read a model in Python or Rust, use the
+[reading functions](../read_a_model.md). Use SQL for other languages, for
+single questions, history, audits and display data.
+
 Reading a nodal-db database is reading SQL: the views and table macros
 of [`schema/070`–`130_*.sql`](https://github.com/nodal-tools/nodal-db/tree/main/schema)
 are the public read interface, for any language and any DuckDB client.

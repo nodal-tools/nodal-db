@@ -198,7 +198,7 @@ Cargo workspace, three crates: `nodal-db-core`, `nodal-db-cli`,
 | `error` | The one `DbError` for the database-facing layer. |
 | `schema_init` | Apply `schema/*.sql` in numbered order (`build.py` in Rust) and the embedded schema list. |
 | `conn` | Connection discipline: open-work-close, a per-path in-process lock, bounded-backoff retry, write transactions that stamp the commit row. |
-| `model_read` | The public `Reader`: one read-only connection on which a whole model is read, the checks of its opening, `query`. |
+| `model_read` | The public `Reader`: one read-only connection on which a whole model is read, the checks of its opening, `query`; in `functions` the reading functions, whose tables `model_read_contract.tsv` fixes. |
 | `reader` | What holds a `Reader` together: the kept connection with its path lock, the guard thread (time limit, interrupt), and the one function that sorts DuckDB's error texts. |
 | `axis` | Content-verified axis deduplication (the hash narrows, byte equality decides). |
 | `history` | The history write protocol: from/to close-out, array `_hist` pre-image, version counter, tier transitions; the columnar-bind bulk inserts; one set-based writer per tier and the set-based delete (rounds per commit). |

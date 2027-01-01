@@ -119,13 +119,18 @@ for what that means for writers.
 |---|---|
 | `path`, `schema_version`, `head_commit` | The file's path, its schema version (a text) and its newest commit id, which fits `expect_commit`. |
 | `properties` | The current database properties, as a dict. |
+| `structure()` | A `Structure`: the tables `classes`, `class_sets`, `parameters`, `types`, `value_lists`, `list_members`, `alternatives`, `scenarios` and `metadata`. |
+| `entities(scenario=None, classes=None)` | The entities with their elements, and whether each is active in the scenario. |
+| `activity()` | What each alternative says about the activity of an entity. |
+| `value_keys(scenario=None, classes=None)` | One row for each stored value, with its size and whether it wins in the scenario. |
 | `query(sql, values=())` | One SQL query, with `values` for its `?` (numbers, texts, truth values, `None`), as an `ArrowTable`. |
 | `interrupt()` | Stop the reader for good, from any thread: the running call and later ones raise `Interrupted`. |
 | `close()` | Release the file; may be repeated. The end of the `with` block does it too. |
 
 An `ArrowTable` has `column_names`, `len()` and the Arrow PyCapsule
 interface: `polars.DataFrame(t)` and `pyarrow.table(t)` take it. It outlives
-the reader.
+the reader. [Read a model](read_a_model.md) shows the functions in use and has
+[all columns](read_a_model.md#all-columns).
 
 ### Exceptions
 
@@ -140,6 +145,7 @@ NodalDbError
 │   ├── Stale               expect_commit did not match the head (expected, found)
 │   ├── SchemaMismatch      the file has another schema version (found, expected, remedy; strings)
 │   ├── NotNodalDb          the file is no nodal-db database (path, reason)
+│   ├── UnknownName         a reader has no such scenario or class (kind, name)
 │   ├── CoveredWrite        a write and an object delete covering it in one call
 │   ├── WriteAndDeleteSameKey  a write and a delete of the same value in one call
 │   ├── ClearUnknownReferent   a clear names a class, parameter, alternative or entity that does not exist
@@ -163,6 +169,7 @@ NodalDbError
 ├── CanonError              a value could not be canonicalized or encoded
 ├── ArrowError              an Arrow import or compute error
 └── InternalError           damaged stored data or a failed internal check
+    └── Inconsistent        a reader found content that no nodal-db write leaves (what, names, keys)
 ```
 
 `ReadSurfaceStaleWarning` (a `UserWarning`) is issued once per process

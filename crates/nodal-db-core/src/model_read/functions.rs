@@ -14,10 +14,12 @@
 //! one column more than their table, which says whether the row is sound; only
 //! when one is not does a second query ask for the names.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use duckdb::arrow::array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 
+use super::values::{bad_values, KeysOf, SIZE};
 use super::{prepare, run, Reader, Table};
 use crate::error::{DbError, InconsistentWhat, UnknownKind};
 use crate::reader::Call;
@@ -271,7 +273,7 @@ ORDER BY e.id",
 }
 
 /// The value keys, without reading a series: the size of one is the product
-/// of the lengths of its axes. The last column says whether the parameter,
+/// of the lengths of its axes (null beyond 64 bits). The last column says whether the parameter,
 /// the entity (of the parameter's class) and the alternative are there.
 fn value_keys_sql(scenario: Option<i64>, classes: Option<&[i64]>) -> String {
     let chosen = match classes {
@@ -315,13 +317,7 @@ WITH v AS (
   GROUP BY ALL
   UNION ALL
   SELECT parameter_definition_id, entity_id, alternative_id, 'series',
-         coalesce(x1.length, 1)::BIGINT * coalesce(x2.length, 1) * coalesce(x3.length, 1)
-           * coalesce(x4.length, 1)
-  FROM value_array
-  LEFT JOIN axis x1 ON x1.id = axis1_id
-  LEFT JOIN axis x2 ON x2.id = axis2_id
-  LEFT JOIN axis x3 ON x3.id = axis3_id
-  LEFT JOIN axis x4 ON x4.id = axis4_id
+         {SIZE}
   WHERE TRUE {chosen}
 )
 SELECT v.parameter_definition_id AS parameter_id, v.entity_id, v.alternative_id, v.form, v.size,
@@ -403,6 +399,24 @@ pub(super) fn all_true(marks: &[ArrayRef]) -> bool {
             .downcast_ref::<BooleanArray>()
             .is_some_and(|m| m.null_count() == 0 && m.true_count() == m.len())
     })
+}
+
+/// Axes whose combinations no 64 bits count belong to no value: the keys of
+/// these, if there are any, as an error.
+fn too_large(call: &Call<'_>, keys: &Table) -> Result<(), DbError> {
+    let mut bad = BTreeSet::new();
+    for batch in &keys.batches {
+        let sizes = batch.column(4);
+        if sizes.null_count() > 0 {
+            let ids = KeysOf::new(batch);
+            let rows = (0..batch.num_rows()).filter(|&row| sizes.is_null(row));
+            bad.extend(rows.map(|row| ids.at(row)));
+        }
+    }
+    match bad.is_empty() {
+        true => Ok(()),
+        false => Err(bad_values(call, InconsistentWhat::BrokenValue, bad)),
+    }
 }
 
 /// Does a key of three ids, the first columns, stand in two rows of the
@@ -613,6 +627,7 @@ impl Reader {
             }
             let sql = value_keys_sql(scenario, classes.as_deref());
             let (table, marks) = split_last(run(call, &sql, [])?)?;
+            too_large(call, &table)?;
             let sound = all_true(&marks);
             if sound && !key_twice(&table) {
                 return Ok(table);

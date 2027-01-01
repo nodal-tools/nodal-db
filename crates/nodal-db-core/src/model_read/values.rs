@@ -342,14 +342,14 @@ impl<'a> Finder<'a> {
 }
 
 /// The three ids columns at the front of a batch.
-struct KeysOf<'a>([&'a [i64]; 3]);
+pub(super) struct KeysOf<'a>([&'a [i64]; 3]);
 
 impl<'a> KeysOf<'a> {
-    fn new(batch: &'a RecordBatch) -> Self {
+    pub(super) fn new(batch: &'a RecordBatch) -> Self {
         Self([0, 1, 2].map(|c| &**longs(batch, c).values()))
     }
 
-    fn at(&self, row: usize) -> Key {
+    pub(super) fn at(&self, row: usize) -> Key {
         (self.0[0][row], self.0[1][row], self.0[2][row])
     }
 }
@@ -418,7 +418,7 @@ fn key_lists(keys: impl Iterator<Item = Key> + Clone) -> [Value; 3] {
     ]
 }
 
-fn bad_values(call: &Call<'_>, what: InconsistentWhat, keys: BTreeSet<Key>) -> DbError {
+pub(super) fn bad_values(call: &Call<'_>, what: InconsistentWhat, keys: BTreeSet<Key>) -> DbError {
     let keys: Vec<Key> = keys.into_iter().collect();
     match names_of(call, &keys) {
         Ok(names) => inconsistent(what, names, keys),
@@ -801,14 +801,17 @@ impl AxisRow {
 }
 
 /// The table of these axes, and what the values need of them. An axis that is
-/// missing, of an unknown kind, without all its keys or longer than `longest`
-/// is in neither: every value that uses it is broken.
+/// missing, of an unknown kind, without all its keys or longer than its number
+/// in `longest` is in neither: every value that uses it is broken.
+///
+/// The bound comes from what the file really holds for the values. The keys
+/// of a regular axis are made here from its start and step, so the length
+/// that it claims would otherwise decide how much memory that takes.
 fn load_axes(
     call: &Call<'_>,
-    ids: BTreeSet<i64>,
-    longest: usize,
+    longest: &HashMap<i64, u64>,
 ) -> Result<(Table, HashMap<i64, Axis>), DbError> {
-    if ids.is_empty() {
+    if longest.is_empty() {
         return Ok((table(axes_schema(), None)?, HashMap::new()));
     }
     let mut stmt = prepare(
@@ -818,7 +821,7 @@ fn load_axes(
          FROM axis WHERE id = ANY(?::BIGINT[]) ORDER BY id",
     )?;
     let rows = stmt
-        .query_map([id_list(ids)], |r| {
+        .query_map([id_list(longest.keys().copied())], |r| {
             Ok(AxisRow {
                 id: r.get(0)?,
                 kind: r.get(1)?,
@@ -832,7 +835,10 @@ fn load_axes(
                 step_float: r.get(9)?,
             })
         })?
-        .filter(|row| !row.as_ref().is_ok_and(|a| a.length as usize > longest))
+        .filter(|row| {
+            let fits = |a: &AxisRow| u64::try_from(a.length).is_ok_and(|n| n <= longest[&a.id]);
+            row.as_ref().map_or(true, fits)
+        })
         .collect::<Result<Vec<AxisRow>, _>>()?;
 
     let mut regular: HashMap<i64, Keys> = HashMap::new();
@@ -1040,7 +1046,7 @@ fn read_scalars(call: &Call<'_>, keys: &[Key], plan: &Plan) -> Result<Read, DbEr
     }
     let mut columns = key_columns(keys.iter().map(|k| (*k, 1)), keys.len());
     columns.extend(value_columns(&found, 4, &plan.kinds[0], &rows)?);
-    let mut read = Read::new(load_axes(call, BTreeSet::new(), 0)?)?;
+    let mut read = Read::new(load_axes(call, &HashMap::new())?)?;
     read.part.scalars = table(scalars_schema(), Some(columns))?;
     Ok(read)
 }
@@ -1075,6 +1081,10 @@ fn value_columns(
         .collect()
 }
 
+/// An axis of entries may have so many keys for each entry. nodal-db writes at
+/// most one; the rest is room for a file of another writer.
+const SPARE_KEYS: u64 = 16;
+
 /// The columns of the query of [`read_entries`] before the value columns.
 const ENTRY_COLUMNS: &str = "parameter_definition_id, entity_id, alternative_id,
     parameter_type_id, axis1_id, axis2_id, axis3_id, axis4_id, i1_pos, i2_pos, i3_pos, i4_pos";
@@ -1096,9 +1106,15 @@ fn read_entries(
     let found = run(call, &sql, duckdb::params_from_iter(bound))?;
 
     let mut bad = BTreeSet::new();
-    let ids = values.iter().flat_map(|v| &v.axes).copied();
-    let new = ids.filter(|id| !known.contains_key(id)).collect();
-    let (axes_table, axes) = load_axes(call, new, usize::MAX)?;
+    // An axis has the keys that its value uses, so no more than its entries.
+    let mut longest: HashMap<i64, u64> = HashMap::new();
+    for value in values {
+        for id in value.axes.iter().filter(|id| !known.contains_key(id)) {
+            let most = longest.entry(*id).or_default();
+            *most = most.saturating_add(value.size.saturating_mul(SPARE_KEYS));
+        }
+    }
+    let (axes_table, axes) = load_axes(call, &longest)?;
     let axis = |id: &i64| known.get(id).or_else(|| axes.get(id));
 
     /// What entries share: the axes, level by level, and the names of these.
@@ -1308,11 +1324,18 @@ fn read_series(
     let at = |place: usize| place - ahead.series.start;
     let mut stored = ahead.numbers[at(part.start)..at(part.end)].to_vec();
 
-    let ids = values.iter().flat_map(|v| v.axes.iter().flatten()).copied();
-    let new = ids.filter(|id| !known.contains_key(id)).collect();
     // An axis is no longer than the numbers of a value that it belongs to.
-    let longest = stored.iter().flatten().map(|p| p.len()).max();
-    let (axes_table, axes) = load_axes(call, new, longest.unwrap_or_default())?;
+    let mut longest: HashMap<i64, u64> = HashMap::new();
+    for (value, payload) in values.iter().zip(&stored) {
+        let numbers = payload.as_ref().map_or(0, |p| p.len()) as u64;
+        for id in value.axes.iter().flatten() {
+            if !known.contains_key(id) {
+                let most = longest.entry(*id).or_default();
+                *most = numbers.max(*most);
+            }
+        }
+    }
+    let (axes_table, axes) = load_axes(call, &longest)?;
     let axis = |id: &i64| known.get(id).or_else(|| axes.get(id));
 
     let mut bad = BTreeSet::new();

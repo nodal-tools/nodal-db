@@ -1032,6 +1032,45 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
 }
 
 /// The cells of one value may be bound to different axes: each row says which.
+/// What a small file says about the length of an axis does not decide how much
+/// memory a read takes, and sizes beyond 64 bits name their value.
+#[test]
+fn an_axis_that_claims_a_huge_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = model(dir.path());
+    let axis = "INSERT INTO axis (id, kind, length, content_hash, p_start_int, p_step_int)
+                VALUES (99, 'integer', 2147483647, 0, 0, 1)";
+    for (bind, name, by_keys) in [
+        ("UPDATE value_long SET axis1_id = 99", "gaps", false),
+        ("UPDATE value_array SET axis1_id = 99", "output", false),
+        (
+            "UPDATE value_array SET axis1_id = 99, axis2_id = 99, axis3_id = 99",
+            "output",
+            true,
+        ),
+    ] {
+        let db = dir.path().join("bad.duckdb");
+        std::fs::copy(&good, &db).unwrap();
+        let keys = open(&db).value_keys(None, None).unwrap();
+        change(&db, &format!("{axis}; {bind}"));
+        let r = open(&db);
+        let broken = |e: DbError| match e {
+            DbError::Inconsistent { what, names, keys } => {
+                assert_eq!(what, What::BrokenValue);
+                assert!(names[0].contains(name), "{names:?}");
+                assert_eq!(keys.len(), 1);
+            }
+            e => panic!("{bind}: {e:?}"),
+        };
+        assert_eq!(r.value_keys(None, None).is_err(), by_keys, "{bind}");
+        if by_keys {
+            broken(r.value_keys(None, None).unwrap_err());
+        }
+        let parts: Result<Vec<_>, _> = r.values(&keys, PART_SIZE).unwrap().collect();
+        broken(parts.unwrap_err());
+    }
+}
+
 #[test]
 fn entries_of_one_value_on_two_axes() {
     let dir = tempfile::tempdir().unwrap();

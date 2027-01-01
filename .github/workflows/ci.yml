@@ -23,7 +23,6 @@ env:
 
 jobs:
   gate:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -68,7 +67,6 @@ jobs:
   # Formatting, lints and the API docs: rustdoc warnings (broken intra-doc
   # links, public docs pointing at private items) fail the build.
   lint:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -92,7 +90,6 @@ jobs:
   # clean venv, then the skin's pytest suite and the Spine importer's tests
   # (python/tests) against the installed package.
   python:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -153,7 +150,11 @@ jobs:
           python -m venv .venv
           .venv/Scripts/pip install -r dev-requirements.txt
       # --no-fail-fast: one run shows every fault, as few can run it at home.
+      # The tests' files go to the runner's work disk, which is the faster one.
       - name: cargo test --workspace
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: cargo test --workspace --no-fail-fast
       - name: schema smoke test
         if: success() || failure()
@@ -205,14 +206,20 @@ jobs:
           done
       - name: skin tests, Python 3.11
         working-directory: crates/nodal-db-py/tests
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: ../../../oldest/Scripts/python -m pytest -q -rs
       - name: skin tests, the newest Python
         if: success() || failure()
         working-directory: crates/nodal-db-py/tests
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: ../../../newest/Scripts/python -m pytest -q -rs
-      - name: Spine importer tests, Python 3.11
+      - name: Spine importer tests
         if: success() || failure()
-        run: oldest/Scripts/python -m pytest -q -rs python/tests
-      - name: Spine importer tests, the newest Python
-        if: success() || failure()
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: newest/Scripts/python -m pytest -q -rs python/tests

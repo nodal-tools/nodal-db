@@ -14,13 +14,16 @@
 //! copies of this build's views and macros.
 //!
 //! ```no_run
-//! use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions};
+//! use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions, PART_SIZE};
 //! # fn main() -> Result<(), nodal_db_core::error::DbError> {
 //! let reader = Reader::open("model.duckdb".as_ref(), ReaderOptions::default())?;
 //! let structure = reader.structure()?;
 //! println!("{} classes", structure.classes.num_rows());
 //! let units = reader.entities(Some("high demand"), Some(&["unit"]))?;
 //! println!("{} units", units.num_rows());
+//! for part in reader.values(&reader.value_keys(None, Some(&["unit"]))?, PART_SIZE)? {
+//!     println!("{} time series", part?.series.num_rows());
+//! }
 //! // For what the functions leave out:
 //! let located = reader.query(
 //!     "SELECT entity FROM entity_details WHERE class = ? AND lat IS NOT NULL",
@@ -58,7 +61,9 @@ use crate::read_surface::{
 use crate::reader::{Call, Control, Session};
 
 mod functions;
+mod values;
 pub use functions::Structure;
+pub use values::{ValuePart, Values, PART_SIZE};
 
 /// How a [`Reader`] opens the file and how much it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -361,8 +366,13 @@ impl Reader {
 
 /// Run one query and take its whole result.
 fn run(call: &Call<'_>, sql: &str, values: &[QueryValue]) -> Result<Table, DbError> {
+    run_with(call, sql, duckdb::params_from_iter(values))
+}
+
+/// [`run`] with parameters of any kind.
+fn run_with(call: &Call<'_>, sql: &str, params: impl duckdb::Params) -> Result<Table, DbError> {
     let mut stmt = call.conn.prepare(sql)?;
-    let arrow = stmt.query_arrow(duckdb::params_from_iter(values))?;
+    let arrow = stmt.query_arrow(params)?;
     let schema = arrow.get_schema();
     let mut batches = Vec::new();
     for batch in arrow {

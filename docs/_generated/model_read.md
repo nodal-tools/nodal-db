@@ -134,3 +134,63 @@
 | `size` | `int64` |  |
 | `rank` | `int32` | yes |
 | `wins` | `bool` | yes |
+
+### `values().scalars`
+
+| Column | Type | May be null |
+|---|---|---|
+| `parameter_id` | `int64` |  |
+| `entity_id` | `int64` |  |
+| `alternative_id` | `int64` |  |
+| `value_kind` | `string` |  |
+| `v_float` | `double` | yes |
+| `v_int` | `int64` | yes |
+| `v_bool` | `bool` | yes |
+| `v_str` | `string` | yes |
+| `v_datetime` | `timestamp[us]` | yes |
+| `v_dur_months` | `int32` | yes |
+| `v_dur_micros` | `int64` | yes |
+
+### `values().series`
+
+| Column | Type | May be null |
+|---|---|---|
+| `parameter_id` | `int64` |  |
+| `entity_id` | `int64` |  |
+| `alternative_id` | `int64` |  |
+| `value_kind` | `string` |  |
+| `axis_ids` | `list<int64>` |  |
+| `level_names` | `list<string>` |  |
+| `numbers` | `list<double>` | yes |
+| `whole_numbers` | `list<int64>` | yes |
+
+### `values().entries`
+
+| Column | Type | May be null |
+|---|---|---|
+| `parameter_id` | `int64` |  |
+| `entity_id` | `int64` |  |
+| `alternative_id` | `int64` |  |
+| `axis_ids` | `list<int64>` |  |
+| `level_names` | `list<string>` |  |
+| `at` | `list<int32>` |  |
+| `value_kind` | `string` |  |
+| `v_float` | `double` | yes |
+| `v_int` | `int64` | yes |
+| `v_bool` | `bool` | yes |
+| `v_str` | `string` | yes |
+| `v_datetime` | `timestamp[us]` | yes |
+| `v_dur_months` | `int32` | yes |
+| `v_dur_micros` | `int64` | yes |
+
+### `values().axes`
+
+| Column | Type | May be null |
+|---|---|---|
+| `id` | `int64` |  |
+| `kind` | `string` |  |
+| `texts` | `list<string>` | yes |
+| `times` | `list<timestamp[us]>` | yes |
+| `end_times` | `list<timestamp[us]>` | yes |
+| `whole_numbers` | `list<int64>` | yes |
+| `numbers` | `list<double>` | yes |

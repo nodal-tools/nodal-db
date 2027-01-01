@@ -4,14 +4,16 @@
 //! `NODAL_DB_EXAMPLES`, the tables against `model_read_contract.tsv`, and
 //! files that SQL made inconsistent.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use duckdb::arrow::array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, TimestampMicrosecondArray,
+    Array, ArrayRef, AsArray, BooleanArray, Float64Array, Int64Array, StringArray,
+    TimestampMicrosecondArray,
 };
-use duckdb::arrow::datatypes::DataType;
+use duckdb::arrow::compute::filter_record_batch;
+use duckdb::arrow::datatypes::{DataType, Int64Type};
 use duckdb::arrow::record_batch::RecordBatch;
 use duckdb::arrow::util::display::{ArrayFormatter, FormatOptions};
 use duckdb::Connection;
@@ -19,7 +21,7 @@ use duckdb::Connection;
 use nodal_db_core::api::{clear_values, commit, ChangeSet, DeleteKey, Segment};
 use nodal_db_core::canon::LabelDomain;
 use nodal_db_core::error::{DbError, InconsistentWhat as What, UnknownKind};
-use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions, Table};
+use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions, Table, ValuePart, PART_SIZE};
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::template::ir::parse_str;
 use nodal_db_core::template::reconcile::{apply, ApplyOptions, MigrationRegistry};
@@ -295,7 +297,7 @@ fn entities_and_activity_of_the_small_model() {
 
 /// `parameter/entity/alternative` of each row.
 fn named(r: &Reader, keys: &Table) -> Vec<String> {
-    let names = |t: &Table| -> std::collections::HashMap<String, String> {
+    let names = |t: &Table| -> HashMap<String, String> {
         column(t, "id").into_iter().zip(column(t, "name")).collect()
     };
     let s = r.structure().unwrap();
@@ -425,6 +427,744 @@ fn the_files_own_views_are_not_read() {
         let n = r.query("SELECT * FROM entity_activation_in('up')", &[]);
         assert_eq!(n.unwrap().num_rows(), 4);
     }
+}
+
+// --- the values ------------------------------------------------------------------
+
+/// A row: the three ids, then key and value columns.
+type Row = Vec<String>;
+
+/// Every table of every part, joined, as rows of texts.
+fn all_parts(parts: &[ValuePart]) -> [Vec<Row>; 4] {
+    [0, 1, 2, 3].map(|t| {
+        let tables = parts.iter().map(|p| p.tables()[t].1);
+        tables.flat_map(rows).collect()
+    })
+}
+
+fn values_of(r: &Reader, keys: &Table) -> Vec<ValuePart> {
+    let parts: Result<Vec<_>, _> = r.values(keys, PART_SIZE).unwrap().collect();
+    parts.unwrap()
+}
+
+/// The rows from the fourth column on: without the three ids.
+fn no_ids(rows: &[Row]) -> Vec<&[String]> {
+    rows.iter().map(|r| &r[3..]).collect()
+}
+
+/// A change by SQL, as no nodal-db write makes it.
+fn change(db: &Path, sql: &str) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute_batch(sql)
+        .unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    conn.close().unwrap();
+}
+
+#[test]
+fn values_of_the_small_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(&model(dir.path()));
+    let keys = r.value_keys(None, None).unwrap();
+    let parts = values_of(&r, &keys);
+    let ids: Vec<Row> = rows(&keys).iter().map(|k| k[..3].to_vec()).collect();
+    let [scalars, series, entries, axes] = all_parts(&parts);
+    // Ids of the keys: capacity (three), note (two), output, gaps, flow.
+    let found = |rows: &[Row]| -> Vec<Row> { rows.iter().map(|r| r[..3].to_vec()).collect() };
+    assert_eq!(found(&scalars), [&ids[..5], &ids[7..]].concat());
+    assert_eq!(found(&series), ids[5..6]);
+    assert_eq!(found(&entries), [&ids[6..7]; 3].concat());
+    let float = |v: &str| ["float", v, "-", "-", "-", "-", "-", "-"].map(String::from);
+    assert_eq!(
+        no_ids(&scalars),
+        [
+            float("10.0"),
+            float("12.0"),
+            float("5.0"),
+            ["string", "-", "-", "-", "old", "-", "-", "-"].map(String::from),
+            ["cleared", "-", "-", "-", "-", "-", "-", "-"].map(String::from),
+            float("1.5"),
+        ]
+    );
+    let id: HashMap<&str, &str> = axes.iter().map(|a| (&*a[2], &*a[0])).collect();
+    let (season, a, b) = (id["[winter, autumn, summer]"], id["[x, y]"], id["[n, m]"]);
+    assert_eq!(axes.len(), 3);
+    assert!(axes.iter().all(|a| a[1] == "label" && a[3..] == ["-"; 4]));
+    assert_eq!(
+        no_ids(&series),
+        [[
+            "float",
+            &format!("[{season}]"),
+            "[season]",
+            "[3.0, 1.0, 2.0]",
+            "-"
+        ]]
+    );
+    let gaps = |at: &str, v: &str| -> Row {
+        let keys = [format!("[{a}, {b}]"), "[a, b]".into(), at.into()];
+        [&keys[..], &float(v)].concat()
+    };
+    assert_eq!(
+        no_ids(&entries),
+        [
+            gaps("[0, 0]", "2.0"),
+            gaps("[0, 1]", "1.0"),
+            gaps("[1, 0]", "3.0")
+        ]
+    );
+
+    // No keys, no parts; a key that is asked for twice comes once.
+    assert!(values_of(&r, &r.value_keys(None, Some(&[])).unwrap()).is_empty());
+    let twice = Table {
+        batches: [&keys.batches[..], &keys.batches[..]].concat(),
+        ..keys
+    };
+    assert_eq!(all_parts(&values_of(&r, &twice)), all_parts(&parts));
+}
+
+/// Stored at `pos`, presented by `ordinal`: the numbers go with the keys.
+#[test]
+fn numbers_follow_the_order_of_the_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    let grid = segment(
+        "plant",
+        "grid",
+        "Base",
+        vec![
+            ("entity", texts(&["p1"; 6])),
+            ("a", texts(&["x", "x", "x", "y", "y", "y"])),
+            ("b", texts(&["k", "l", "m", "k", "l", "m"])),
+            ("value", floats(&[1., 2., 3., 4., 5., 6.])),
+        ],
+    );
+    save(&db, vec![param("plant", "grid")], vec![grid]);
+    change(
+        &db,
+        "UPDATE axis_label SET ordinal = ordinal + 100;
+         UPDATE axis_label SET ordinal = CASE label
+           WHEN 'winter' THEN 2 WHEN 'autumn' THEN 0 WHEN 'summer' THEN 1
+           WHEN 'k' THEN 2 WHEN 'l' THEN 1 WHEN 'm' THEN 0 ELSE ordinal - 100 END
+         WHERE label NOT IN ('n') AND axis_id NOT IN
+           (SELECT axis_id FROM axis_label WHERE label = 'n');
+         UPDATE axis_label SET ordinal = ordinal - 100 WHERE ordinal >= 100;",
+    );
+    let r = open(&db);
+    let [_, series, _, axes] = all_parts(&values_of(&r, &r.value_keys(None, None).unwrap()));
+    let of = |s: &Row| -> Vec<&str> {
+        let ids = s[4].trim_matches(['[', ']']).split(", ");
+        ids.map(|id| &*axes.iter().find(|a| a[0] == id).unwrap()[2])
+            .collect()
+    };
+    assert_eq!(series[0][6], "[1.0, 2.0, 3.0]");
+    assert_eq!(of(&series[0]), ["[autumn, summer, winter]"]);
+    assert_eq!(series[1][6], "[3.0, 2.0, 1.0, 6.0, 5.0, 4.0]");
+    assert_eq!(of(&series[1]), ["[x, y]", "[m, l, k]"]);
+    against_value_rows(&r, &r.value_keys(None, None).unwrap());
+}
+
+/// One axis of every kind, regular and not, and a value of every kind.
+#[test]
+fn every_kind_of_key_and_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    let mut changes = vec![param("plant", "k"), param("plant", "four")];
+    changes.extend((0..11).map(|i| entity("plant", Some(&format!("k{i:02}")), &[])));
+    let (mut level, mut numbers) = ([vec![], vec![], vec![], vec![]], vec![]);
+    for i in 0..16 {
+        for (l, keys) in level.iter_mut().enumerate() {
+            keys.push(["x", "y"][(i >> (3 - l)) & 1]);
+        }
+        numbers.push(f64::from(i as i32));
+    }
+    let four = segment(
+        "plant",
+        "four",
+        "Base",
+        vec![
+            ("entity", texts(&["p1"; 16])),
+            ("a", texts(&level[0])),
+            ("b", texts(&level[1])),
+            ("c", texts(&level[2])),
+            ("d", texts(&level[3])),
+            ("value", floats(&numbers)),
+        ],
+    );
+    save(&db, changes, vec![four]);
+    // Axes 101 to 111, one for each of k00 to k10; k10 has one entry of each
+    // kind of value.
+    change(
+        &db,
+        "INSERT INTO axis (id, kind, length, content_hash, p_start_ts, p_step_months, p_step_micros)
+           VALUES (101, 'datetime', 3, 1, TIMESTAMP '1969-12-31', 1, 0);
+         INSERT INTO axis (id, kind, length, content_hash, p_start_int, p_step_int)
+           VALUES (102, 'integer', 2, 2, 9007199254740993, 2);
+         INSERT INTO axis (id, kind, length, content_hash, p_start_dbl, p_step_dbl)
+           VALUES (103, 'float', 3, 3, 0.1, 0.1);
+         INSERT INTO axis (id, kind, length, content_hash) VALUES
+           (104, 'datetime', 2, 4), (105, 'integer', 2, 5), (106, 'float', 2, 6),
+           (107, 'period', 2, 7), (108, 'time_pattern', 2, 8), (109, 'label', 2, 9),
+           (110, 'label', 1, 10), (111, 'label', 8, 11);
+         INSERT INTO axis_datetime VALUES
+           (104, 0, TIMESTAMP '1899-12-31 23:59:59.999999'), (104, 1, TIMESTAMP '2024-02-29');
+         INSERT INTO axis_integer VALUES (105, 0, -5), (105, 1, 9223372036854775807);
+         INSERT INTO axis_float VALUES (106, 0, -0.5), (106, 1, 1e300);
+         INSERT INTO axis_period VALUES
+           (107, 0, TIMESTAMP '2025-01-01', TIMESTAMP '2030-01-01', 5),
+           (107, 1, TIMESTAMP '2030-01-01', TIMESTAMP '2031-01-01', NULL);
+         INSERT INTO axis_time_pattern
+           (axis_id, pos, ordinal, term_no, clause_no, unit, range_start, range_end) VALUES
+           (108, 0, 1, 1, 0, 'M', 1, 4), (108, 0, 1, 2, 0, 'WD', 1, 5), (108, 0, 1, 3, 1, 'M', 9, 10),
+           (108, 1, 0, 1, 0, 'h', 1, 24);
+         INSERT INTO axis_label (axis_id, pos, label, ordinal) VALUES
+           (109, 0, '1', 0), (109, 1, '1.0', 1), (110, 0, 'ä', 0);
+         INSERT INTO axis_label (axis_id, pos, label, ordinal)
+           SELECT 111, i, 'e' || i, 7 - i FROM range(8) t(i);
+         CREATE TEMP TABLE o AS
+           SELECT e.id AS e, p.id AS p, row_number() OVER (ORDER BY e.name) + 100 AS axis
+           FROM entity e, parameter_definition p WHERE p.name = 'k' AND e.name LIKE 'k%';
+         INSERT INTO value_array (entity_id, parameter_definition_id, alternative_id,
+             valid_from_commit, version, axis1_id, \"values\", values_int)
+           SELECT e, p, 1, 1, 1, axis,
+             CASE WHEN axis <> 102 THEN ['1.5', 'nan', '-inf'][:length]::DOUBLE[] END,
+             CASE WHEN axis = 102 THEN [9007199254740993, -9223372036854775808] END
+           FROM o JOIN axis ON axis.id = axis WHERE axis < 111;
+         INSERT INTO value_long (entity_id, parameter_definition_id, alternative_id,
+             valid_from_commit, version, axis1_id, i1_pos, value_kind, v_float, v_int, v_bool,
+             v_str, v_datetime, v_dur_months, v_dur_micros)
+           SELECT e, p, 1, 1, 1, axis, v.* FROM o, (VALUES
+             (0, 'float', 'inf'::DOUBLE, NULL, NULL, NULL, NULL, NULL, NULL),
+             (1, 'int', NULL, 9007199254740993, NULL, NULL, NULL, NULL, NULL),
+             (2, 'bool', NULL, NULL, FALSE, NULL, NULL, NULL, NULL),
+             (3, 'string', NULL, NULL, NULL, '12', NULL, NULL, NULL),
+             (4, 'date_time', NULL, NULL, NULL, NULL, TIMESTAMP '1969-07-20 20:17:40', NULL, NULL),
+             (5, 'duration', NULL, NULL, NULL, NULL, NULL, 14, -1),
+             (7, 'string', NULL, NULL, NULL, '', NULL, NULL, NULL)) v
+           WHERE axis = 111;",
+    );
+    let r = open(&db);
+    let keys = r.value_keys(None, None).unwrap();
+    let parts = values_of(&r, &keys);
+    let [_, series, entries, axes] = all_parts(&parts);
+    let axis = |id: &str| axes.iter().find(|a| a[0] == id).unwrap()[1..].join(" ");
+    for (id, keys) in [
+        (
+            "101",
+            "datetime - [1969-12-31T00:00:00, 1970-01-31T00:00:00, 1970-02-28T00:00:00] - - -",
+        ),
+        (
+            "102",
+            "integer - - - [9007199254740993, 9007199254740995] -",
+        ),
+        ("103", "float - - - - [0.1, 0.2, 0.30000000000000004]"),
+        (
+            "104",
+            "datetime - [1899-12-31T23:59:59.999999, 2024-02-29T00:00:00] - - -",
+        ),
+        ("105", "integer - - - [-5, 9223372036854775807] -"),
+        ("106", "float - - - - [-0.5, 1e300]"),
+        (
+            "107",
+            "period - [2025-01-01T00:00:00, 2030-01-01T00:00:00] \
+             [2030-01-01T00:00:00, 2031-01-01T00:00:00] - -",
+        ),
+        ("108", "time_pattern [h1-24, M1-4;WD1-5,M9-10] - - - -"),
+        ("109", "label [1, 1.0] - - - -"),
+        ("110", "label [ä] - - - -"),
+        ("111", "label [e7, e6, e5, e4, e3, e2, e1, e0] - - - -"),
+    ] {
+        assert_eq!(axis(id), keys, "{id}");
+    }
+    let of = |id: &str| {
+        let row = series.iter().find(|s| s[4] == format!("[{id}]")).unwrap();
+        [&*row[3], &*row[5], &*row[6], &*row[7]].join(" ")
+    };
+    assert_eq!(of("101"), "float [-] [1.5, NaN, -inf] -");
+    assert_eq!(
+        of("102"),
+        "int [-] - [9007199254740993, -9223372036854775808]"
+    );
+    assert_eq!(
+        of("108"),
+        "float [-] [NaN, 1.5] -",
+        "the second position comes first"
+    );
+    assert_eq!(of("110"), "float [-] [1.5] -");
+    let k10: Vec<String> = entries
+        .iter()
+        .filter(|e| e[3] == "[111]")
+        .map(|e| e[5..].join(" "))
+        .collect();
+    assert_eq!(
+        k10,
+        [
+            "[0] string - - -  - - -",
+            "[2] duration - - - - - 14 -1",
+            "[3] date_time - - - - 1969-07-20T20:17:40 - -",
+            "[4] string - - - 12 - - -",
+            "[5] bool - - false - - - -",
+            "[6] int - 9007199254740993 - - - - -",
+            "[7] float inf - - - - - -",
+        ]
+    );
+    let four = series.iter().find(|s| s[5] == "[a, b, c, d]").unwrap();
+    let written: Vec<String> = (0..16).map(|i| format!("{i}.0")).collect();
+    assert_eq!(four[6], format!("[{}]", written.join(", ")));
+    against_value_rows(&r, &keys);
+    check_contract(&r);
+}
+
+/// Three series of 100 numbers over one axis.
+fn three_series(dir: &Path) -> PathBuf {
+    let db = model(dir);
+    let names = ["a1", "a2", "a3"];
+    let mut changes = vec![class("long", &[], None), param("long", "series")];
+    changes.extend(names.map(|n| entity("long", Some(n), &[])));
+    let entity: Vec<&str> = names.iter().flat_map(|n| [*n; 100]).collect();
+    let hour = Int64Array::from_iter_values((0..300).map(|i| i % 100));
+    let number: Vec<f64> = (0..300).map(f64::from).collect();
+    let columns: Vec<(&str, ArrayRef)> = vec![
+        ("entity", texts(&entity)),
+        ("hour", Arc::new(hour)),
+        ("value", floats(&number)),
+    ];
+    save(&db, changes, vec![]);
+    save(
+        &db,
+        vec![],
+        vec![segment("long", "series", "Base", columns)],
+    );
+    db
+}
+
+#[test]
+fn parts_hold_whole_values_and_axes_come_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(&three_series(dir.path()));
+    let keys = r.value_keys(None, Some(&["long"])).unwrap();
+    let sizes = |part_size| -> (Vec<usize>, Vec<usize>) {
+        let parts = r.values(&keys, part_size).unwrap();
+        parts
+            .map(|p| p.unwrap())
+            .map(|p| (p.series.num_rows(), p.axes.num_rows()))
+            .unzip()
+    };
+    assert_eq!(sizes(150), (vec![1, 1, 1], vec![1, 0, 0]));
+    assert_eq!(sizes(200), (vec![2, 1], vec![1, 0]));
+    assert_eq!(sizes(1), (vec![1, 1, 1], vec![1, 0, 0]), "never split");
+    assert_eq!(sizes(u64::MAX), (vec![3], vec![1]));
+    let none = r.values(&keys, 0).err().unwrap();
+    assert!(matches!(none, DbError::Api(_)), "{none}");
+
+    // Other calls between the parts, another iteration among them.
+    let all = r.value_keys(None, None).unwrap();
+    let whole = all_parts(&values_of(&r, &all));
+    let mut parts = vec![];
+    for part in r.values(&all, 2).unwrap() {
+        assert_eq!(sql(&r, "SELECT 1"), [["1"]]);
+        let mut other = r.values(&keys, 100).unwrap();
+        assert_eq!(other.next().unwrap().unwrap().axes.num_rows(), 1);
+        r.entities(Some("up"), None).unwrap();
+        parts.push(part.unwrap());
+    }
+    assert_eq!(parts.len(), 3 + 1 + 4);
+    assert_eq!(all_parts(&parts), whole);
+
+    // A reader that was stopped gives an error for the part, not an end.
+    let mut parts = r.values(&keys, 100).unwrap();
+    parts.next().unwrap().unwrap();
+    r.interrupt_handle().interrupt();
+    for _ in 0..2 {
+        let e = parts.next().unwrap().unwrap_err();
+        assert!(matches!(e, DbError::Interrupted { .. }), "{e}");
+    }
+}
+
+#[test]
+fn keys_that_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = open(&model(dir.path()));
+    let asked = |text: &str| {
+        let keys = r.query(text, &[]).unwrap();
+        r.values(&keys, PART_SIZE).err().map(|e| match e {
+            DbError::UnknownName { kind, name } => format!("{kind:?} {name}"),
+            DbError::Api(message) => message,
+            e => panic!("{e}"),
+        })
+    };
+    // `capacity` is 1, `p1` 1, `p2` 2, `high` 2.
+    const SELECT: &str = "SELECT 1 AS other, 2 AS alternative_id, 1 AS parameter_id,";
+    assert_eq!(asked(&format!("{SELECT} 1 AS entity_id")), None);
+    for (entity, name) in [
+        ("2 AS entity_id", "Key plant.p2 / capacity / high"),
+        ("99::UTINYINT AS entity_id", "Key #99 / capacity / high"),
+        ("NULL::BIGINT AS entity_id", "an id in the keys is null"),
+        (
+            "1.0::DOUBLE AS entity_id",
+            "the column \"entity_id\" of the keys holds Float64, not whole numbers",
+        ),
+        (
+            "1 AS entity",
+            "the keys have no column \"entity_id\"; give rows of value_keys()",
+        ),
+    ] {
+        assert_eq!(asked(&format!("{SELECT} {entity}")).unwrap(), name);
+    }
+}
+
+#[test]
+fn broken_values_are_named_and_the_rest_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = three_series(dir.path());
+    const OUTPUT: &str = "plant.p1 / output / Base";
+    const GAPS: &str = "plant.p1 / gaps / Base";
+    const LONG: [&str; 3] = [
+        "long.a1 / series / Base",
+        "long.a2 / series / Base",
+        "long.a3 / series / Base",
+    ];
+    let output_axis = "(SELECT axis1_id FROM value_array WHERE len(\"values\") = 3)";
+    let entity = |name: &str| format!("entity_id = (SELECT id FROM entity WHERE name = '{name}')");
+    let cases: Vec<(String, Vec<&str>)> = vec![
+        (
+            "UPDATE value_array SET \"values\" = \"values\"[:2] WHERE len(\"values\") = 3".into(),
+            vec![OUTPUT],
+        ),
+        (
+            "UPDATE value_array SET \"values\" = [1, NULL, 2] WHERE len(\"values\") = 3".into(),
+            vec![OUTPUT],
+        ),
+        (
+            format!(
+                "UPDATE value_array SET \"values\" = \"values\"[:99] WHERE {}; \
+                 UPDATE value_array SET \"values\" = \"values\" || [1.0] WHERE {}",
+                entity("a1"),
+                entity("a3")
+            ),
+            vec![LONG[0], LONG[2]],
+        ),
+        (
+            format!("UPDATE axis SET kind = 'colour' WHERE id = {output_axis}"),
+            vec![OUTPUT],
+        ),
+        (
+            format!("UPDATE axis SET length = 2000000000 WHERE id = {output_axis}"),
+            vec![OUTPUT],
+        ),
+        (
+            "UPDATE axis SET p_step_int = NULL WHERE kind = 'integer'".into(),
+            LONG.to_vec(),
+        ),
+        (
+            "UPDATE axis SET p_start_int = 9223372036854775800 WHERE kind = 'integer'".into(),
+            LONG.to_vec(),
+        ),
+        (
+            "DELETE FROM axis_label WHERE label = 'winter'".into(),
+            vec![OUTPUT],
+        ),
+        (
+            "UPDATE axis_label SET pos = 7 WHERE label = 'winter'".into(),
+            vec![OUTPUT],
+        ),
+        (
+            "DELETE FROM axis_label WHERE label = 'm'".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_long SET i2_pos = 2 WHERE v_float = 1".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_long SET i1_pos = -1 WHERE v_float = 1".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_long SET i3_pos = 1 WHERE v_float = 1".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_long SET axis3_id = axis2_id, axis2_id = NULL".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_long SET value_kind = 'int' WHERE v_float = 1".into(),
+            vec![GAPS],
+        ),
+        (
+            "UPDATE value_scalar SET v_float = NULL WHERE v_float IN (10, 5)".into(),
+            vec!["plant.p1 / capacity / Base", "plant.p2 / capacity / Base"],
+        ),
+        (
+            "UPDATE value_scalar SET value_kind = 'colour' WHERE v_float = 1.5".into(),
+            vec!["plant__site.p1__s1 / flow / Base"],
+        ),
+    ];
+    for (i, (sql, bad)) in cases.iter().enumerate() {
+        let db = dir.path().join(format!("bad{i}.duckdb"));
+        std::fs::copy(&good, &db).unwrap();
+        change(&db, sql);
+        let r = open(&db);
+        let keys = r.value_keys(None, None).unwrap();
+        let total = keys.num_rows();
+        // Twice: the part that failed is not passed over.
+        let mut parts = r.values(&keys, PART_SIZE).unwrap();
+        let mut broken = vec![];
+        for _ in 0..2 {
+            let error = parts.by_ref().find_map(Result::err).unwrap();
+            let DbError::Inconsistent { what, names, keys } = error else {
+                panic!("{sql}: {error}")
+            };
+            assert_eq!(
+                (what, &names),
+                (
+                    What::BrokenValue,
+                    &bad.iter().map(|b| b.to_string()).collect()
+                ),
+                "{sql}"
+            );
+            assert_eq!(keys.len(), bad.len());
+            broken = keys;
+        }
+        let without: Vec<String> = broken.iter().map(|k| format!("{k:?}")).collect();
+        let keys = format!(
+            "SELECT parameter_definition_id AS parameter_id, entity_id, alternative_id
+             FROM value_keys WHERE (parameter_definition_id, entity_id, alternative_id)
+               NOT IN ({})",
+            without.join(", ")
+        );
+        let keys = r.query(&keys, &[]).unwrap();
+        assert_eq!(keys.num_rows(), total - bad.len());
+        if sql.contains("p_start_int") {
+            // `value_rows` as a whole fails on a key beyond its type.
+            unfolded(&r, &keys, PART_SIZE);
+        } else {
+            against_value_rows(&r, &keys);
+        }
+    }
+
+    let db = dir.path().join("two.duckdb");
+    std::fs::copy(&good, &db).unwrap();
+    let r = open(&good);
+    let keys = r.value_keys(None, None).unwrap();
+    drop(r);
+    change(
+        &db,
+        "INSERT INTO value_scalar (entity_id, parameter_definition_id, alternative_id,
+           valid_from_commit, version, value_kind, v_float)
+         SELECT entity_id, parameter_definition_id, alternative_id, 1, 1, 'float', 1.0
+         FROM value_array WHERE len(\"values\") = 3",
+    );
+    match open(&db).values(&keys, PART_SIZE).err() {
+        Some(DbError::Inconsistent { what, names, keys }) => {
+            assert_eq!(
+                (what, &*names, keys.len()),
+                (What::TwoValues, &[OUTPUT.into()][..], 1)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The cells of one value may be bound to different axes: each row says which.
+#[test]
+fn entries_of_one_value_on_two_axes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    change(
+        &db,
+        "INSERT INTO axis (id, kind, length, content_hash, p_start_int, p_step_int)
+           VALUES (50, 'integer', 2, 1, 7, 1);
+         UPDATE value_long SET axis1_id = 50 WHERE v_float = 1;",
+    );
+    let r = open(&db);
+    let keys = r.value_keys(None, None).unwrap();
+    let [_, _, entries, axes] = all_parts(&values_of(&r, &keys));
+    let found: Vec<_> = entries
+        .iter()
+        .map(|e| (e[3].starts_with("[50, "), &*e[5], &*e[7]))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (false, "[0, 0]", "2.0"),
+            (true, "[0, 1]", "1.0"),
+            (false, "[1, 0]", "3.0")
+        ]
+    );
+    assert_eq!(axes.len(), 4);
+    against_value_rows(&r, &keys);
+}
+
+/// The values of `keys` as one row for each single value: the three ids, for
+/// each of four levels the key (text, time, end, whole number, number), and
+/// the value columns. Ordered.
+fn unfolded(r: &Reader, keys: &Table, part_size: u64) -> Vec<Row> {
+    let none = || "-".to_string();
+    // Of each axis the columns of its keys.
+    let mut axes: HashMap<i64, Vec<Row>> = HashMap::new();
+    let mut out = vec![];
+    for part in r.values(keys, part_size).unwrap() {
+        let part = part.unwrap();
+        let forms = [&part.scalars, &part.series, &part.entries];
+        assert_eq!(forms.iter().filter(|t| t.num_rows() > 0).count(), 1);
+        for batch in &part.axes.batches {
+            for (row, id) in ids_of(batch, 0).iter().enumerate() {
+                let keys = (2..7).map(|c| items(batch.column(c), row)).collect();
+                assert!(axes.insert(*id, keys).is_none(), "axis {id} came twice");
+            }
+        }
+        // The keys at a place, filled up to four levels.
+        let place = |used: &[i64], at: &[usize]| -> Row {
+            let mut cells = vec![];
+            for (id, &at) in used.iter().zip(at) {
+                let key = axes[id].iter();
+                cells.extend(key.map(|k| k.get(at).cloned().unwrap_or_else(none)));
+            }
+            cells.resize(4 * 5, none());
+            cells
+        };
+        for row in rows(&part.scalars) {
+            out.push([&row[..3], &place(&[], &[]), &row[3..]].concat());
+        }
+        for batch in &part.entries.batches {
+            let all = rows(&Table {
+                schema: batch.schema(),
+                batches: vec![batch.clone()],
+            });
+            for (i, row) in all.iter().enumerate() {
+                let used = batch.column(3).as_list::<i32>().value(i);
+                let at = items(batch.column(5), i);
+                let at: Vec<usize> = at.iter().map(|a| a.parse().unwrap()).collect();
+                let place = place(used.as_primitive::<Int64Type>().values(), &at);
+                out.push([&row[..3], &place, &row[6..]].concat());
+            }
+        }
+        for batch in &part.series.batches {
+            for row in 0..batch.num_rows() {
+                let ids = [0, 1, 2].map(|c| ids_of(batch, c)[row].to_string());
+                let used = batch.column(4).as_list::<i32>().value(row);
+                let used = used.as_primitive::<Int64Type>().values();
+                let lengths: Vec<usize> = used
+                    .iter()
+                    .map(|id| axes[id].iter().map(Vec::len).max().unwrap())
+                    .collect();
+                let whole = batch.column(6).is_null(row);
+                let numbers = items(batch.column(if whole { 7 } else { 6 }), row);
+                assert_eq!(numbers.len(), lengths.iter().product::<usize>());
+                for (i, number) in numbers.into_iter().enumerate() {
+                    // The last level is the fastest.
+                    let mut rest = i;
+                    let mut at = vec![0; lengths.len()];
+                    for level in (0..lengths.len()).rev() {
+                        at[level] = rest % lengths[level];
+                        rest /= lengths[level];
+                    }
+                    let mut value = vec![none(); 8];
+                    value[0] = if whole { "int" } else { "float" }.into();
+                    value[if whole { 2 } else { 1 }] = number;
+                    out.push([&ids[..], &place(used, &at), &value].concat());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn ids_of(batch: &RecordBatch, column: usize) -> &[i64] {
+    batch.column(column).as_primitive::<Int64Type>().values()
+}
+
+/// The items of a list as texts; none of a null one.
+fn items(lists: &ArrayRef, row: usize) -> Vec<String> {
+    if lists.is_null(row) {
+        return vec![];
+    }
+    let list = lists.as_list::<i32>().value(row);
+    let options = FormatOptions::default().with_null("-");
+    let text = ArrayFormatter::try_new(&list, &options).unwrap();
+    (0..list.len()).map(|i| text.value(i).to_string()).collect()
+}
+
+/// The columns of [`unfolded`] after the ids, from `value_rows` or
+/// `resolved_value_rows`.
+fn unfolded_sql() -> String {
+    let level = |n| format!("idx{n}_text, idx{n}_ts, idx{n}_end_ts, idx{n}_num, idx{n}_coord");
+    format!("{}, {VALUE}", [1, 2, 3, 4].map(level).join(", "))
+}
+
+/// The values of `keys`, in parts of several sizes, against `value_rows`, and
+/// their axes against `axis_position`. Returns the kinds of both.
+fn against_value_rows(r: &Reader, keys: &Table) -> BTreeSet<String> {
+    let [scalars, series, entries, mut axes] = all_parts(&values_of(r, keys));
+    let values = [(scalars, 3), (series, 3), (entries, 6)];
+    let of_column = |(t, c): &(Vec<Row>, usize)| t.iter().map(|row| row[*c].clone()).collect();
+    let mut kinds: BTreeSet<String> = values.iter().flat_map::<Vec<_>, _>(of_column).collect();
+    kinds.extend(axes.iter().map(|a| format!("{} keys", a[1])));
+    axes.sort();
+    let list =
+        |key| format!("CASE WHEN count({key}) > 0 THEN list({key} ORDER BY ordinal, pos) END");
+    let mut expected = sql(
+        r,
+        &format!(
+            "SELECT axis_id, any_value(kind), {} FROM axis_position GROUP BY axis_id",
+            ["label", "ts", "end_ts", "num", "coord"]
+                .map(list)
+                .join(", ")
+        ),
+    );
+    expected.retain(|e| axes.iter().any(|a| a[0] == e[0]));
+    expected.sort();
+    assert_eq!(axes, expected, "{}", r.path().display());
+
+    let of: BTreeSet<Row> = rows(keys).iter().map(|k| k[..3].to_vec()).collect();
+    let mut expected = sql(
+        r,
+        &format!(
+            "SELECT parameter_definition_id, entity_id, alternative_id, {} FROM value_rows",
+            unfolded_sql()
+        ),
+    );
+    expected.retain(|row| of.contains(&row[..3]));
+    expected.sort();
+    for part_size in [PART_SIZE, 7] {
+        let found = unfolded(r, keys, part_size);
+        let wrong = found.iter().zip(&expected).find(|(a, b)| a != b);
+        assert_eq!(wrong, None, "{}", r.path().display());
+        assert_eq!(found.len(), expected.len(), "{}", r.path().display());
+    }
+    kinds
+}
+
+/// The values that win in a scenario, against `resolved_value_rows`.
+fn winners_against_the_views(r: &Reader, scenario: &str, quoted: &str) {
+    let keys = r.value_keys(Some(scenario), None).unwrap();
+    let batches = keys.batches.iter().map(|batch| {
+        let wins = batch.column(6).as_boolean();
+        filter_record_batch(batch, wins).unwrap()
+    });
+    let wins = Table {
+        batches: batches.collect(),
+        ..keys
+    };
+    let mut expected = sql(
+        r,
+        &format!(
+            "SELECT p.id, e.id, a.id, {}
+             FROM resolved_value_rows({quoted}) v
+             JOIN entity_class_current c ON c.name = v.entity_class
+             JOIN parameter_definition_current p
+               ON p.name = v.parameter AND p.entity_class_id = c.id
+             JOIN entity_current e ON e.name = v.entity AND e.entity_class_id = c.id
+             JOIN alternative_current a ON a.name = v.alternative",
+            unfolded_sql()
+        ),
+    );
+    expected.sort();
+    let mut found = unfolded(r, &wins, PART_SIZE);
+    // The view leaves out the values that the scenario clears.
+    found.retain(|row| row[23] != "cleared");
+    assert!(found == expected, "{}: {scenario}", r.path().display());
 }
 
 // --- content that no nodal-db write leaves -------------------------------------
@@ -764,6 +1504,10 @@ fn check_against_views(db: &Path, chosen: impl Fn(usize) -> bool) -> BTreeSet<St
             .filter(|k| owners.contains(&k[1]))
             .collect();
         assert_eq!(rows(&r.value_keys(asked, Some(&chosen)).unwrap()), some);
+        match asked {
+            None => seen.extend(against_value_rows(&r, &keys)),
+            Some(name) => winners_against_the_views(&r, name, &quoted),
+        }
     }
     check_contract(&r);
     seen
@@ -824,6 +1568,15 @@ fn check_contract(r: &Reader) {
         ("activity", "-", &a),
         ("value_keys", "-", &k),
     ]);
+    let parts = values_of(r, &k);
+    for (i, name) in ["scalars", "series", "entries", "axes"].iter().enumerate() {
+        // The table of every part, with rows or without.
+        let of_part = parts.iter().map(|p| p.tables()[i]);
+        tables.extend(of_part.map(|(n, t)| {
+            assert_eq!(n, *name);
+            ("values", n, t)
+        }));
+    }
     let mut found = vec![];
     for (function, name, table) in tables {
         for (i, field) in table.schema.fields().iter().enumerate() {
@@ -845,9 +1598,11 @@ fn check_contract(r: &Reader) {
             }
         }
     }
+    let mut seen = BTreeSet::new();
+    found.retain(|line| seen.insert(line.clone()));
     let written: Vec<[String; 5]> = CONTRACT
         .lines()
-        .filter(|l| !l.starts_with('#'))
+        .filter(|l| !l.starts_with('#') && !(parts.is_empty() && l.starts_with("values\t")))
         .skip(1)
         .map(|l| {
             let cells: Vec<&str> = l.split('\t').collect();
@@ -907,6 +1662,20 @@ impl Random {
 /// Words with letters that have two Unicode forms, or a case of their own.
 const WORDS: &[&str] = &[
     "käyttö", "Ünit", "Łódź", "ÉTÉ", "σας", "水力", "o'hara", "x y", "Plain",
+];
+
+/// Texts that look like numbers among them, and whole numbers beyond 2^53.
+const TEXTS: &[&str] = &["käyttö", "水力", "", "1", "1.0", "true", "NaN", "a, b]"];
+const WHOLE_NUMBERS: &[i64] = &[0, 1, -7, 9_007_199_254_740_993, i64::MAX, i64::MIN];
+const NUMBERS: &[f64] = &[
+    0.25,
+    -1.5,
+    3.0,
+    1e300,
+    5e-324,
+    f64::NAN,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
 ];
 
 const PARAMETERS: [&str; 2] = ["free", "Määrä"];
@@ -1049,18 +1818,53 @@ fn random_batch(g: &mut Random, kinds: &[&str], entities: &[String]) -> RecordBa
     let n = cells.len();
     let values: ArrayRef = match g.below(5) {
         0 => Arc::new(Int64Array::from_iter_values(
-            (0..n).map(|_| g.below(9) as i64),
+            (0..n).map(|_| *g.pick(WHOLE_NUMBERS)),
         )),
         1 => Arc::new(BooleanArray::from_iter((0..n).map(|_| Some(g.one_in(2))))),
-        2 => texts(&(0..n).map(|_| *g.pick(WORDS)).collect::<Vec<_>>()),
+        2 => texts(&(0..n).map(|_| *g.pick(TEXTS)).collect::<Vec<_>>()),
         3 => Arc::new(TimestampMicrosecondArray::from_iter_values(
-            (0..n).map(|_| g.below(9) as i64 * 3_600_000_000),
+            (0..n).map(|_| (g.below(9) as i64 - 4) * 3_600_000_001),
         )),
-        _ => floats(&(0..n).map(|_| g.below(9) as f64 / 4.).collect::<Vec<_>>()),
+        _ => floats(&(0..n).map(|_| *g.pick(NUMBERS)).collect::<Vec<_>>()),
     };
     columns.push(("value".into(), values));
     RecordBatch::try_from_iter(columns).unwrap()
 }
+
+/// What the API does not write, by SQL: every kind of axis, keys in another
+/// order than they are stored in, mixed kinds and durations. The axes change
+/// by their id, so values that share one still do.
+const OTHER_KINDS: &str = "
+CREATE TEMP TABLE x AS SELECT id, kind, length, id % 5 AS n FROM axis;
+DELETE FROM axis_integer WHERE axis_id IN (SELECT id FROM x WHERE n < 4);
+UPDATE axis SET p_start_int = NULL, p_step_int = NULL
+  WHERE id IN (SELECT id FROM x WHERE kind = 'integer' AND n < 4);
+UPDATE axis SET kind = 'float', p_start_dbl = -0.1, p_step_dbl = 0.1
+  WHERE id IN (SELECT id FROM x WHERE kind = 'integer' AND n = 0);
+UPDATE axis SET kind = 'datetime', p_start_ts = '1969-12-31 06:00', p_step_months = 1,
+  p_step_micros = 1 WHERE id IN (SELECT id FROM x WHERE kind = 'integer' AND n = 1);
+UPDATE axis SET kind = 'datetime' WHERE id IN (SELECT id FROM x WHERE kind = 'integer' AND n = 2);
+INSERT INTO axis_datetime SELECT id, i, TIMESTAMP '1950-01-01' + to_days((i * i * 9000)::INTEGER)
+  FROM x, range(length) t(i) WHERE kind = 'integer' AND n = 2;
+UPDATE axis SET kind = 'period' WHERE id IN (SELECT id FROM x WHERE kind = 'integer' AND n = 3);
+INSERT INTO axis_period SELECT id, i, TIMESTAMP '1960-01-01' + to_years((10 * i)::INTEGER),
+    TIMESTAMP '1965-01-01' + to_years((10 * i)::INTEGER), NULL
+  FROM x, range(length) t(i) WHERE kind = 'integer' AND n = 3;
+DELETE FROM axis_label WHERE axis_id IN (SELECT id FROM x WHERE n = 0);
+UPDATE axis SET kind = 'time_pattern'
+  WHERE id IN (SELECT id FROM x WHERE kind = 'label' AND n = 0);
+INSERT INTO axis_time_pattern
+    (axis_id, pos, ordinal, term_no, clause_no, unit, range_start, range_end)
+  SELECT id, i, (i + 1) % length, term, term // 3, ['M', 'h', 'WD'][term], 1 + i, 3 + i
+  FROM x, range(length) t(i), range(1, 4) u(term) WHERE kind = 'label' AND n = 0;
+UPDATE axis_label SET ordinal = -1 - ordinal WHERE axis_id IN (SELECT id FROM x WHERE n < 3);
+UPDATE axis_label SET ordinal = 100
+  WHERE pos = 0 AND axis_id IN (SELECT id FROM x WHERE n = 3);
+UPDATE value_long SET value_kind = 'bool', v_str = NULL, v_bool = TRUE
+  WHERE value_kind = 'string' AND i1_pos = 1;
+UPDATE value_scalar SET value_kind = 'duration', v_str = NULL, v_dur_months = entity_id,
+  v_dur_micros = -1 WHERE value_kind = 'string' AND entity_id % 2 = 0;
+";
 
 /// Model number `seed`, in `db`, a copy of an empty database.
 fn random_model(db: &Path, seed: u64) {
@@ -1206,6 +2010,7 @@ fn random_model(db: &Path, seed: u64) {
         commit(db, set, U, "", WriteOptions::default())
             .unwrap_or_else(|e| panic!("model {seed}: {e}"));
     }
+    change(db, OTHER_KINDS);
 }
 
 /// Models `from..to`, on a few threads.
@@ -1246,20 +2051,35 @@ fn random_models(from: u64, to: u64) {
         "scalar wins",
         "series wins",
         "entries wins",
+        "bool",
+        "date_time",
+        "duration",
+        "float",
+        "int",
+        "string",
+        "datetime keys",
+        "float keys",
+        "integer keys",
+        "label keys",
+        "period keys",
+        "time_pattern keys",
     ] {
         assert!(seen.contains(expected), "no {expected} in {seen:?}");
     }
 }
 
+/// Few models, side by side: some seconds. They have every form and kind of
+/// value and axis and every source of activity (asserted above).
 #[test]
 fn generated_models_against_the_views() {
-    random_models(0, 200);
+    random_models(0, 24);
 }
 
+/// The rare combinations: some ten minutes.
 #[test]
 #[ignore = "slow: pre-release tier"]
 fn many_generated_models_against_the_views() {
-    random_models(200, 5200);
+    random_models(24, 1024);
 }
 
 /// `QueryValue` binds what a reading function returned.

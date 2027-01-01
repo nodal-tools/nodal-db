@@ -43,13 +43,15 @@ direction (for an editor's entity table and network graph), none of which blocks
   busy file. While a reader is open, other calls of the same program on the
   file raise `Busy` after 1.9 s.
 - **Functions that read a model**, without SQL: `structure()`,
-  `entities(scenario, classes)`, `activity()` and
-  `value_keys(scenario, classes)` on a reader, in Python and Rust. They give
-  the classes, parameters, alternatives and scenarios, which entities are
-  active in a scenario, and which values it has. Their tables are a contract
+  `entities(scenario, classes)`, `activity()`,
+  `value_keys(scenario, classes)` and `values(keys)` on a reader, in Python
+  and Rust. They give the classes, parameters, alternatives and scenarios,
+  which entities are active in a scenario, which values it has, and the
+  values themselves in parts of a few MiB: time series as one list of
+  numbers each, in the order of their keys. Their tables are a contract
   of the package: within a minor version they keep their columns, types,
-  order and meaning. An unknown scenario or class raises `UnknownName`; a
-  file that another program left broken raises `Inconsistent`, which says
+  order and meaning. An unknown scenario, class or value key raises
+  `UnknownName`; a file that another program left broken raises `Inconsistent`, which says
   what is wrong and where. New page: "Read a model".
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,

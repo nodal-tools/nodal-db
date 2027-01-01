@@ -191,8 +191,9 @@ pub enum DbError {
         limit: Option<Duration>,
     },
 
-    /// A reading function of a reader was asked for a scenario or class that
-    /// the file does not have. `name` is the name as given.
+    /// A reading function of a reader was asked for a scenario, class or value
+    /// key that the file does not have. `name` is the name as given; for a key,
+    /// `class.entity / parameter / alternative`, with `#id` for what is missing.
     #[error("the database has no {} {name:?}", kind.tag())]
     UnknownName { kind: UnknownKind, name: String },
 
@@ -455,14 +456,17 @@ impl NotNodalDb {
 pub enum UnknownKind {
     Scenario,
     Class,
+    /// A `(parameter, entity, alternative)` without a value.
+    Key,
 }
 
 impl UnknownKind {
-    /// `"scenario"` or `"class"`.
+    /// `"scenario"`, `"class"` or `"key"`.
     pub fn tag(self) -> &'static str {
         match self {
             Self::Scenario => "scenario",
             Self::Class => "class",
+            Self::Key => "key",
         }
     }
 }
@@ -486,10 +490,14 @@ pub enum InconsistentWhat {
     MissingOwner,
     /// Two values for one key, or two defaults for one parameter.
     TwoValues,
+    /// A value whose content and keys do not fit together: an axis is missing,
+    /// incomplete or of an unknown kind, the number of numbers is not that of
+    /// the combinations of keys, an entry has no key, or content is missing.
+    BrokenValue,
 }
 
 impl InconsistentWhat {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MissingClass,
         Self::MissingValueList,
         Self::MissingAlternative,
@@ -497,6 +505,7 @@ impl InconsistentWhat {
         Self::Elements,
         Self::MissingOwner,
         Self::TwoValues,
+        Self::BrokenValue,
     ];
 
     /// The word of the Python attribute `what`, such as `"missing_class"`.
@@ -509,6 +518,7 @@ impl InconsistentWhat {
             Self::Elements => "elements",
             Self::MissingOwner => "missing_owner",
             Self::TwoValues => "two_values",
+            Self::BrokenValue => "broken_value",
         }
     }
 }
@@ -588,6 +598,9 @@ fn inconsistent_message(what: InconsistentWhat, names: &[String]) -> String {
         InconsistentWhat::Elements => "the elements are not those of the class",
         InconsistentWhat::MissingOwner => "the parameter, entity or alternative is missing of",
         InconsistentWhat::TwoValues => "there are two values for",
+        InconsistentWhat::BrokenValue => {
+            "the keys or the content are missing or do not fit together in"
+        }
     };
     let more = match names.len().saturating_sub(SHOWN) {
         0 => String::new(),

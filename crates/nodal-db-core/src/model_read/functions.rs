@@ -1,5 +1,6 @@
 //! The reading functions of [`Reader`]: [`Reader::structure`],
 //! [`Reader::entities`], [`Reader::activity`], [`Reader::value_keys`].
+//! ([`Reader::values`] is in `values.rs`.)
 //!
 //! Their tables are a contract of the package, written down in
 //! `model_read_contract.tsv` (columns in order, types, which may be null);
@@ -338,7 +339,7 @@ ORDER BY 1, 2, 3"
 
 /// The unsound rows of `keys` (a query with the three ids and `sound`), or
 /// those whose key stands twice: the ids and the name.
-fn bad_keys_sql(keys: &str, twice: bool) -> String {
+pub(super) fn bad_keys_sql(keys: &str, twice: bool) -> String {
     let (distinct, which) = if twice {
         ("DISTINCT", "times > 1")
     } else {
@@ -374,16 +375,16 @@ fn texts(call: &Call<'_>, sql: &str) -> Result<Vec<String>, DbError> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn inconsistent(what: InconsistentWhat, names: Vec<String>) -> DbError {
-    DbError::Inconsistent {
-        what,
-        names,
-        keys: Vec::new(),
-    }
+pub(super) fn inconsistent(
+    what: InconsistentWhat,
+    names: Vec<String>,
+    keys: Vec<(i64, i64, i64)>,
+) -> DbError {
+    DbError::Inconsistent { what, names, keys }
 }
 
 /// Take the last column off a table.
-fn split_last(table: Table) -> Result<(Table, Vec<ArrayRef>), DbError> {
+pub(super) fn split_last(table: Table) -> Result<(Table, Vec<ArrayRef>), DbError> {
     let last = table.schema.fields().len() - 1;
     let kept: Vec<usize> = (0..last).collect();
     let mut marks = Vec::with_capacity(table.batches.len());
@@ -396,7 +397,7 @@ fn split_last(table: Table) -> Result<(Table, Vec<ArrayRef>), DbError> {
     Ok((Table { schema, batches }, marks))
 }
 
-fn all_true(marks: &[ArrayRef]) -> bool {
+pub(super) fn all_true(marks: &[ArrayRef]) -> bool {
     marks.iter().all(|m| {
         m.as_any()
             .downcast_ref::<BooleanArray>()
@@ -429,6 +430,7 @@ fn id_of(call: &Call<'_>, kind: UnknownKind, name: &str) -> Result<i64, DbError>
     let table = match kind {
         UnknownKind::Scenario => "scenario",
         UnknownKind::Class => "entity_class",
+        UnknownKind::Key => return Err(DbError::Internal("a value key has no name".into())),
     };
     let sql = format!(
         "SELECT min(id) FROM {table} WHERE valid_to_commit IS NULL AND lower(name) = lower(?)"
@@ -458,7 +460,11 @@ fn scenario_id(call: &Call<'_>, name: Option<&str>) -> Result<Option<i64>, DbErr
     if missing.is_empty() {
         Ok(Some(id))
     } else {
-        Err(inconsistent(InconsistentWhat::MissingAlternative, missing))
+        Err(inconsistent(
+            InconsistentWhat::MissingAlternative,
+            missing,
+            vec![],
+        ))
     }
 }
 
@@ -492,7 +498,7 @@ impl Reader {
                     .map(|(_, name)| name.clone())
                     .collect();
                 if !names.is_empty() {
-                    return Err(inconsistent(what, names));
+                    return Err(inconsistent(what, names, vec![]));
                 }
             }
             let table = |sql| run(call, sql, &[]);
@@ -554,7 +560,7 @@ impl Reader {
             )?;
             // An entity that is there twice is one name.
             names.dedup();
-            Err(inconsistent(what, names))
+            Err(inconsistent(what, names, vec![]))
         })
     }
 
@@ -581,7 +587,7 @@ impl Reader {
                      WHERE NOT k.sound ORDER BY k.entity_id, k.alternative_id"
                 ),
             )?;
-            Err(inconsistent(InconsistentWhat::MissingOwner, names))
+            Err(inconsistent(InconsistentWhat::MissingOwner, names, vec![]))
         })
     }
 
@@ -620,18 +626,19 @@ impl Reader {
                 // An entity that is there twice doubles its values.
                 let twice = texts(call, TWICE_THERE)?;
                 if !twice.is_empty() {
-                    return Err(inconsistent(InconsistentWhat::DuplicateEntity, twice));
+                    return Err(inconsistent(
+                        InconsistentWhat::DuplicateEntity,
+                        twice,
+                        vec![],
+                    ));
                 }
             }
-            Err(DbError::Inconsistent {
-                what: if sound {
-                    InconsistentWhat::TwoValues
-                } else {
-                    InconsistentWhat::MissingOwner
-                },
-                names,
-                keys,
-            })
+            let what = if sound {
+                InconsistentWhat::TwoValues
+            } else {
+                InconsistentWhat::MissingOwner
+            };
+            Err(inconsistent(what, names, keys))
         })
     }
 }

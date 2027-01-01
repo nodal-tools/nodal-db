@@ -36,9 +36,9 @@ use nodal_db_core::types::{
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, Damaged, DatabaseError, Inconsistent, InternalError, Interrupted, NoPermission,
-    NotNodalDb, OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError, SchemaMismatch,
-    ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, TimeLimit,
+    CoveredWrite, Damaged, DatabaseError, FileChanged, Inconsistent, InternalError, Interrupted,
+    NoPermission, NotNodalDb, OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError,
+    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, TimeLimit,
     UndeclaredValueType, UnknownName, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
     WriteAndDeleteSameKey,
 };
@@ -138,6 +138,7 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
         }
         DbError::TimeLimit { path, limit } => ended_err(TimeLimit::new_err(msg), path, Some(limit)),
         DbError::Interrupted { path, limit } => ended_err(Interrupted::new_err(msg), path, limit),
+        DbError::FileChanged { path } => file_changed_err(msg, path),
         DbError::SchemaDir { .. } => SchemaError::new_err(msg),
         DbError::UnreplayableWal { wal, cause, .. } => unreplayable_wal_err(msg, wal, cause),
         DbError::TemplateStampedRename(d) => template_stamped_rename_err(msg, *d),
@@ -351,6 +352,15 @@ fn schema_mismatch_err(msg: String, found: String, expected: String) -> PyErr {
 
 /// An `UnreplayableWal` exception carrying `wal` (the WAL's path, as a str)
 /// and `cause` as attributes.
+fn file_changed_err(msg: String, path: std::path::PathBuf) -> PyErr {
+    let err = FileChanged::new_err(msg);
+    Python::attach(|py| {
+        // Best-effort: the message has it in any case.
+        let _ = err.value(py).setattr("path", path.display().to_string());
+    });
+    err
+}
+
 fn unreplayable_wal_err(msg: String, wal: std::path::PathBuf, cause: String) -> PyErr {
     let err = UnreplayableWal::new_err(msg);
     Python::attach(|py| {

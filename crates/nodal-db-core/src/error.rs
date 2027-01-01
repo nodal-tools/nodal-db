@@ -191,6 +191,21 @@ pub enum DbError {
         limit: Option<Duration>,
     },
 
+    /// The database file, or its `.wal`, was changed, replaced or removed
+    /// while a [`crate::model_read::Reader`] was open on it, so what the call
+    /// has read may be of two states and is not given. Final; open a new
+    /// reader.
+    ///
+    /// Nobody can write the file under an open reader, unless this program has
+    /// itself opened the file another way and closed it again: on Linux that
+    /// ends the reader's lock.
+    #[error(
+        "{} was changed while its reader was open, so what was read is not valid; open a new \
+         reader, and do not open the file in any other way meanwhile (no copy, no hash)",
+        path.display()
+    )]
+    FileChanged { path: PathBuf },
+
     /// A reading function of a reader was asked for a scenario, class or value
     /// key that the file does not have. `name` is the name as given; for a key,
     /// `class.entity / parameter / alternative`, with `#id` for what is missing.

@@ -60,7 +60,8 @@ direction (for an editor's entity table and network graph), none of which blocks
   `large_string`, so a polars table can be written as it is.
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
-  `TimeLimit` and `Interrupted`, and `UnreplayableWal` for a `.wal` of
+  `TimeLimit`, `Interrupted` and `FileChanged` (the file was changed while the
+  reader was open on it), and `UnreplayableWal` for a `.wal` of
   another file and `VersionTooOld` for a file of a newer DuckDB (`path`).
   For every call, `Busy` has the attributes `path`, `waited` and `holder`
   (`"other_program"` or `"this_program"`), and `SchemaMismatch` has `remedy`

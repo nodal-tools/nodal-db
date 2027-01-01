@@ -151,7 +151,7 @@ NodalDbError
 │   ├── Stale               expect_commit did not match the head (expected, found)
 │   ├── SchemaMismatch      the file has another schema version (found, expected, remedy; strings)
 │   ├── NotNodalDb          the file is no nodal-db database (path, reason)
-│   ├── UnknownName         a reader has no such scenario or class (kind, name)
+│   ├── UnknownName         a reader has no such scenario, class or value key (kind, name)
 │   ├── CoveredWrite        a write and an object delete covering it in one call
 │   ├── WriteAndDeleteSameKey  a write and a delete of the same value in one call
 │   ├── ClearUnknownReferent   a clear names a class, parameter, alternative or entity that does not exist
@@ -170,6 +170,7 @@ NodalDbError
 │   └── OutOfMemory         a reader's query needs more memory (path, cause)
 ├── ShadowedBuiltin         the file defines a macro named like a DuckDB built-in
 ├── UnreplayableWal         a leftover WAL that cannot be replayed (wal, cause)
+├── FileChanged             the file was changed under an open reader (path)
 ├── TimeLimit               a reader's time limit ended (path, limit)
 ├── Interrupted             a reader was stopped by interrupt() (path, limit)
 ├── CanonError              a value could not be canonicalized or encoded
@@ -180,7 +181,7 @@ NodalDbError
 
 `ReadSurfaceStaleWarning` (a `UserWarning`) is issued once per process
 and file when a file's read surface is older than this build's.
-`NotNodalDb`, `Damaged`, `NoPermission`, `OutOfMemory`, `TimeLimit` and
+`NotNodalDb`, `Damaged`, `NoPermission`, `OutOfMemory`, `FileChanged`, `TimeLimit` and
 `Interrupted` come from a [reader](#the-reader); the other calls report the
 same states as `ApiError` or `DatabaseError`. `Busy.holder` is
 `"other_program"`, or `"this_program"` while this program has a reader open

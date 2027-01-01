@@ -370,6 +370,16 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    FileChanged,
+    NodalDbError,
+    "The file was changed, replaced or removed while a reader was open on it \
+     (DbError::FileChanged), so what the call has read is not given. It \
+     happens when this program opens and closes the file in another way \
+     meanwhile (the `duckdb` module, a copy, a hash), which on Linux ends the \
+     reader's lock. Attribute: `path`. Final for this reader; open a new one."
+);
+create_exception!(
+    nodal_db,
     CanonError,
     NodalDbError,
     "A canonicalization-pipeline error (DbError::Canon / DbError::Encode)."
@@ -572,10 +582,10 @@ impl Database {
     ///
     /// Until it is closed nobody can write the file, and every other call of
     /// this program on the file raises `Busy` (`holder == "this_program"`)
-    /// after 1.9 s. Do not open the file with the `duckdb` module in the
-    /// same program meanwhile, not even to read it: closing it there ends
-    /// this program's lock on the file (Linux), and another program could
-    /// write under the reader.
+    /// after 1.9 s. Do not open the file in any other way in the same
+    /// program meanwhile (the `duckdb` module, a copy, a hash): closing it
+    /// there ends this program's lock on the file (Linux), and another program
+    /// could write under the reader, whose calls then raise `FileChanged`.
     ///
     /// - `wait`: seconds to wait for a file that is in use, then `Busy`
     ///   (0: one try).
@@ -2167,6 +2177,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Damaged", py.get_type::<Damaged>())?;
     m.add("NoPermission", py.get_type::<NoPermission>())?;
     m.add("OutOfMemory", py.get_type::<OutOfMemory>())?;
+    m.add("FileChanged", py.get_type::<FileChanged>())?;
     m.add("TimeLimit", py.get_type::<TimeLimit>())?;
     m.add("Interrupted", py.get_type::<Interrupted>())?;
     m.add("ShadowedBuiltin", py.get_type::<ShadowedBuiltin>())?;

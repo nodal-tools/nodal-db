@@ -11,6 +11,12 @@
 //! [`Session::close`]. So the file is released exactly once, and never while
 //! a query runs on it.
 //!
+//! **A changed file.** The lock can be lost without a word: any `open` and
+//! `close` of the file in this process ends it (`conn` module docs). So each
+//! call compares the state of the file with that of the opening
+//! ([`OpenFile::changed`]), and what it has read counts only if they are the
+//! same.
+//!
 //! **Interrupts.** DuckDB's interrupt stops only the query of that moment: one
 //! sent just before a query starts is lost. The guard thread therefore repeats
 //! it until the running call has given the file back.
@@ -28,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use duckdb::Connection;
 
-use crate::conn::{open_for_reader, path_lock, PathGuard};
+use crate::conn::{file_stamp, open_for_reader, path_lock, FileStamp, PathGuard};
 use crate::error::{BusyHolder, DbError, NotNodalDb, WalOperation};
 
 /// How often an opening tries a busy file again.
@@ -42,7 +48,28 @@ const INTERRUPT_EVERY: Duration = Duration::from_millis(5);
 /// in this order: the lock is released once the file is closed.
 struct OpenFile {
     conn: Connection,
+    /// The absolute path, as the program may change its folder, and the state
+    /// of the file under the lock.
+    opened: (PathBuf, Option<FileStamp>),
     _lock: PathGuard,
+}
+
+impl OpenFile {
+    fn new(path: &Path, conn: Connection, lock: PathGuard) -> Self {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let stamp = file_stamp(&path);
+        Self {
+            conn,
+            opened: (path, stamp),
+            _lock: lock,
+        }
+    }
+
+    /// Is the file, or its WAL, another than at the opening? Looks at size,
+    /// times and identity; opens nothing.
+    fn changed(&self) -> bool {
+        file_stamp(&self.opened.0) != self.opened.1
+    }
 }
 
 /// Why a session ended before its `close`. The first reason stays.
@@ -172,7 +199,7 @@ impl Control {
             let holder = match lock.acquire_for_reader(left.min(RETRY_EVERY)) {
                 None => BusyHolder::ThisProgram,
                 Some(held) => match open_for_reader(&self.path, threads, memory_limit) {
-                    Ok(conn) => return Ok(OpenFile { conn, _lock: held }),
+                    Ok(conn) => return Ok(OpenFile::new(&self.path, conn, held)),
                     Err(DbError::Duckdb(e)) if is_lock_busy(&e) => BusyHolder::OtherProgram,
                     // Still under the lock, with the failed connection gone:
                     // the one moment when the file may be looked at.
@@ -315,7 +342,8 @@ impl Session {
 
     /// Run `f` on the connection once the calls before it have ended. A
     /// session that is stopped while `f` runs gives the stop's error,
-    /// whatever `f` returned. `f` must not call the same session.
+    /// whatever `f` returned, and so does a file that was changed meanwhile
+    /// ([`DbError::FileChanged`]). `f` must not call the same session.
     pub(crate) fn call<T>(
         &self,
         f: impl FnOnce(&Call<'_>) -> Result<T, DbError>,
@@ -351,10 +379,16 @@ impl Session {
             control,
             file: Some(file),
         };
-        let conn = &lease.file.as_ref().expect("the lease holds the file").conn;
+        let file = lease.file.as_ref().expect("the lease holds the file");
+        let conn = &file.conn;
         let result = f(&Call { conn, control });
         // A stop that arrives from here on is for the next call.
         control.check()?;
+        if file.changed() {
+            return Err(DbError::FileChanged {
+                path: control.path.clone(),
+            });
+        }
         drop(lease);
         result.map_err(|e| match e {
             DbError::Duckdb(e) => sort_query_error(&control.path, e),

@@ -347,6 +347,30 @@ fn a_waiting_write_goes_on_when_the_reader_closes() {
     });
 }
 
+/// A second connection of this program, when closed, takes the lock away
+/// (Linux), so the file can change under the reader. Every call then fails.
+#[test]
+fn a_file_changed_under_the_reader_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = new_db(dir.path(), "m.duckdb");
+    let r = open(&db);
+    let keys = r.value_keys(None, None).unwrap();
+    std::fs::read(&db).unwrap();
+    r.structure().unwrap();
+
+    let other = Connection::open(&db).unwrap();
+    other
+        .execute_batch("CREATE TABLE more AS FROM range(100000)")
+        .unwrap();
+    other.close().unwrap();
+    let changed = |e: DbError| matches!(e, DbError::FileChanged { path } if path == db);
+    assert!(changed(r.structure().unwrap_err()));
+    assert!(changed(r.query("SELECT 1", &[]).unwrap_err()));
+    assert!(changed(r.values(&keys, 1).err().unwrap()));
+    r.close();
+    open(&db).structure().unwrap();
+}
+
 #[test]
 fn a_panic_and_a_failed_opening_release_the_file() {
     let dir = tempfile::tempdir().unwrap();

@@ -107,6 +107,22 @@ def test_arguments_that_make_no_sense(db, call, text):
         call(db)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="closing a file ends its locks")
+def test_a_file_changed_under_the_reader(db, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with nodal_db.open(os.path.basename(db.path)).reader() as r:
+        os.mkdir("elsewhere")
+        os.chdir("elsewhere")
+        r.structure()
+        with open(db.path, "rb") as f:
+            f.read(12)
+        r.structure()
+        write = "import sys, duckdb; duckdb.connect(sys.argv[1]).execute('CREATE TABLE t (i INT)')"
+        subprocess.run([sys.executable, "-c", write, db.path], check=True)
+        with pytest.raises(nodal_db.FileChanged, match="no copy, no hash"):
+            r.value_keys()
+
+
 def test_query_reaches_polars_without_pyarrow(db):
     pytest.importorskip("polars", reason="polars is not installed")
     code = """

@@ -57,6 +57,12 @@ file meanwhile, so read first, leave the block, and then compute. `wait` is
 how many seconds to wait for a file that is in use. More about it:
 [Several reads of one state](usage.md#several-reads-of-one-state-a-reader).
 
+!!! warning "Do not open the file in any other way inside the block"
+    No copy, no hash, no `open(path)`, no `duckdb` module on it in your
+    program: do these before or after the block. On Linux, closing the file
+    there ends the reader's lock without a word, and another program could then
+    write. The reader notices a changed file and raises `FileChanged`.
+
 Each table is an `ArrowTable`. `polars.DataFrame(t)` and `pyarrow.table(t)`
 take it, `pyarrow.table(t).to_pandas()` gives a pandas table, and it stays
 valid after the block.
@@ -220,6 +226,7 @@ with db.reader() as r:
 | `SchemaMismatch` | The file belongs to another version of nodal-db; `remedy` says what helps. |
 | `NotNodalDb` | The file is something else. |
 | `UnknownName` | The model has no such scenario, class or value key: `kind`, `name`. |
+| `FileChanged` | The file was changed while the reader was open, usually because your program opened it in another way too. Read again with a new reader. |
 | `TimeLimit` | The reader was open longer than `time_limit` (600 s). |
 | `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where. For `broken_value`, `keys` lists the values of this part that cannot be read: ask again without them to read the rest. |
 

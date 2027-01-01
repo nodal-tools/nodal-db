@@ -38,9 +38,10 @@
 //! - **While a reader is open, every other nodal-db call of this program on
 //!   the same file** (a write, a read, a second reader) fails with
 //!   [`DbError::Busy`] after its usual wait (1.9 s). Do not open the file
-//!   with another library in the same program meanwhile, not even to read it:
-//!   on Linux, closing it there ends this program's lock on the file, and
-//!   another program could write under the reader.
+//!   in any other way in the same program meanwhile (another library, a copy,
+//!   a hash, a look at its first bytes): on Linux, closing it there ends this
+//!   program's lock on the file, and another program could write under the
+//!   reader. The calls of the reader then fail with [`DbError::FileChanged`].
 //! - A reader belongs to the process that opened it. After a `fork`, the
 //!   child cannot use it and opens its own; the parent's stays as it was.
 

@@ -2642,11 +2642,13 @@ reader:
 - Ctrl+C stops a running query. From another thread, `r.interrupt()` does;
   both are final for the reader.
 
-!!! warning "Not the `duckdb` module on the same file in the same program"
-    While a reader is open, do not open its file with the `duckdb` module
-    (or another library) in the same program, not even to read it. On
-    Linux, closing that second connection ends the program's lock on the
-    file, and another program could then write under the reader.
+!!! warning "Do not open the file in any other way meanwhile"
+    While a reader is open, do not open its file in the same program in any
+    other way: not with the `duckdb` module, not to copy it, to hash it or to
+    look at its first bytes. On Linux, closing the file there ends the
+    program's lock on it, and another program could then write under the
+    reader. Each call of the reader looks at the size and the times of the
+    file and raises `FileChanged` if it is no longer the one that was opened.
 
 ### Old files: refresh the read surface
 

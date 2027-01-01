@@ -779,6 +779,72 @@ fn parts_hold_whole_values_and_axes_come_once() {
     }
 }
 
+/// Values of each form for 300 entities in two alternatives, written one after
+/// the other and then put in no order: whatever keys are asked for, and in
+/// parts of any size, they are those of the view.
+#[test]
+fn any_choice_of_many_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    let names: Vec<String> = (0..300).map(|i| format!("m{i:03}")).collect();
+    let mut changes = vec![class("many", &[], None)];
+    changes.extend(["one", "text", "short"].map(|p| param("many", p)));
+    changes.extend(names.iter().map(|n| entity("many", Some(n), &[])));
+    save(&db, changes, vec![]);
+    for (a, alternative) in ["Base", "high"].into_iter().enumerate() {
+        let of = |cells: usize| -> Vec<(&str, ArrayRef)> {
+            let entity = names.iter().flat_map(|n| vec![n.as_str(); cells]);
+            let key = (0..300).flat_map(|_| 0..cells as i64);
+            vec![
+                ("entity", Arc::new(StringArray::from_iter_values(entity))),
+                ("key", Arc::new(Int64Array::from_iter_values(key))),
+            ]
+        };
+        let number =
+            |cells: usize| floats(&(0..300 * cells).map(|i| (i + a) as f64).collect::<Vec<_>>());
+        let text = (0..900).map(|i| format!("t{}", i + a));
+        let mut one = of(1);
+        one[1] = ("value", number(1));
+        let mut text_of = of(3);
+        text_of.push(("value", Arc::new(StringArray::from_iter_values(text))));
+        let mut short = of(24);
+        short.push(("value", number(24)));
+        let segments = [("one", one), ("text", text_of), ("short", short)]
+            .map(|(parameter, columns)| segment("many", parameter, alternative, columns));
+        save(&db, vec![], segments.into());
+    }
+    for table in ["value_scalar", "value_long"] {
+        change(
+            &db,
+            &format!(
+                "CREATE TABLE t AS FROM {table} ORDER BY hash(rowid); DROP TABLE {table};
+                 ALTER TABLE t RENAME TO {table}"
+            ),
+        );
+    }
+    let r = open(&db);
+    let keys = r.value_keys(None, Some(&["many"])).unwrap();
+    assert_eq!(keys.num_rows(), 1800);
+    // All, one alternative (the keys alternate), and one in seven.
+    for (each, first) in [(1, 0), (2, 0), (2, 1), (7, 3)] {
+        let mut place = 0..;
+        let mut some = keys.clone();
+        for batch in &mut some.batches {
+            let wanted: Vec<bool> = place
+                .by_ref()
+                .take(batch.num_rows())
+                .collect::<Vec<usize>>()
+                .iter()
+                .map(|i| i % each == first)
+                .collect();
+            *batch = filter_record_batch(batch, &wanted.into()).unwrap();
+        }
+        against_value_rows(&r, &some);
+        let sizes = r.values(&some, 5000).unwrap();
+        assert!(sizes.map(Result::unwrap).count() >= 3);
+    }
+}
+
 #[test]
 fn keys_that_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();

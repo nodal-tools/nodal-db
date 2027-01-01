@@ -13,8 +13,8 @@
 //! `build_100k`, `build_big`, `build_longbig`, `build_synth <path>
 //! <quick|full>`, `build_synth_axes <path> <quick|full>` (`axes.rs`),
 //! `build_hheavy <path> <quick|full>`, `build_xsrc <path> <quick|full>`,
-//! `build_memlinks <path>` (`memlinks.rs`), `build_model <path>`
-//! (`model_read.rs`),
+//! `build_memlinks <path>` (`memlinks.rs`), `build_model <path>` and
+//! `build_parts <path>` (`model_read.rs`),
 //! `build_ipc_dense <path> <entities>`. `threads` prints the
 //! DuckDB instance's `threads` and `memory_limit` as sized from the
 //! environment (`threads N`, `memory_limit 8.9 GiB`): the runner's start-up
@@ -519,8 +519,12 @@ fn main() {
         return;
     }
     #[cfg(feature = "model_values")]
-    if mode == "build_model" {
-        model_read::build(Path::new(&args[2]));
+    if mode == "build_model" || mode == "build_parts" {
+        let build = match mode {
+            "build_model" => model_read::build,
+            _ => model_read::build_parts,
+        };
+        build(Path::new(&args[2]));
         return;
     }
     if mode == "build_m1k" {

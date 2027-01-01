@@ -1,11 +1,23 @@
 //! [`Reader::values`]: the values of chosen keys, in parts.
 //!
 //! **Plan, then parts.** [`Values::new`] finds every key in its table (one
-//! scan of the narrow columns, no payload) and keeps where it is, in the
-//! order of the parts. Each part is then one call of the session, which
-//! fetches its values by row id, `array_id` or key. Nothing stays open
-//! between two parts, so other calls may run there, and what the iterator
-//! holds does not grow with the parts it has given.
+//! scan of the narrow columns, no payload) and keeps its form, in the
+//! order of the parts. Each part is then one call of the session. Nothing
+//! stays open between two parts, so other calls may run there, and what the
+//! iterator holds does not grow with the parts it has given.
+//!
+//! **A part is a range of keys** ([`range_of`]), and its rows are chosen by
+//! it: DuckDB passes over the row groups outside of the range by their
+//! minima and maxima. The rows of a part lie together for each alternative,
+//! but not over all of them, as alternatives are usually written one after
+//! the other; so a range of row ids would be most of the table in every part,
+//! and a list of them a scan of it. What else the range holds is taken out
+//! here, or by DuckDB where it is much ([`Plan::sparse`]).
+//!
+//! **Many short series** come from the file some parts at a time
+//! ([`Ahead`]): DuckDB decodes the numbers of 2048 rows at once, so a part of
+//! some hundred rows out of each alternative would decode most of them in
+//! vain.
 //!
 //! **Place and order.** A number is stored at the position (`pos`) of each of
 //! its keys; an axis may present its keys in another order (`ordinal`).
@@ -23,20 +35,18 @@ use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use duckdb::arrow::array::{
-    Array, ArrayRef, AsArray, BooleanArray, Float64Array, Float64Builder, Int32Builder, Int64Array,
-    Int64Builder, ListBuilder, RecordBatch, StringArray, StringBuilder,
-    TimestampMicrosecondBuilder, UInt32Array,
+    new_null_array, Array, ArrayRef, AsArray, Float64Array, Float64Builder, Int32Builder,
+    Int64Array, Int64Builder, ListBuilder, RecordBatch, StringArray, StringBuilder,
+    TimestampMicrosecondBuilder,
 };
-use duckdb::arrow::compute::{
-    cast_with_options, concat_batches, filter_record_batch, take, CastOptions,
-};
+use duckdb::arrow::compute::{cast_with_options, interleave, CastOptions};
 use duckdb::arrow::datatypes::{
     DataType, Field, Float64Type, Int32Type, Int64Type, Schema, SchemaRef, TimeUnit,
     TimestampMicrosecondType,
 };
 use duckdb::types::Value;
 
-use super::functions::{all_true, bad_keys_sql, inconsistent, split_last};
+use super::functions::{bad_keys_sql, inconsistent};
 use super::{run_with, Reader, Table};
 use crate::encoding::{datetime_coord, Duration};
 use crate::error::{DbError, InconsistentWhat, UnknownKind};
@@ -87,31 +97,36 @@ pub struct Values<R> {
     plan: Plan,
     /// How many scalars, entries and series were given.
     done: [usize; 3],
+    ahead: Ahead,
     /// The axes that were given and are still needed.
     axes: HashMap<i64, Axis>,
 }
 
-/// Where the values are, each list by key.
+/// The values by form, each list by key.
 #[derive(Default)]
 struct Plan {
-    scalars: Vec<ScalarAt>,
+    scalars: Vec<Key>,
     entries: Vec<EntriesAt>,
     series: Vec<SeriesAt>,
+    /// The alternatives of all keys, for the `IN` of a query.
+    alternatives: String,
+    /// Are the scalars, the entries so few among the others of their
+    /// parameters and alternatives that DuckDB is to choose them by key?
+    sparse: [bool; 2],
+    /// The kinds of value among the scalars, the entries of the parameters. The
+    /// columns of the others are empty, and a part does not read them.
+    kinds: [BTreeSet<String>; 2],
+    /// Do the parameters have series in these alternatives that are not among
+    /// the keys?
+    more_series: bool,
     /// How many values still to come use an axis.
     uses: HashMap<i64, usize>,
     /// The level names of each declared type.
     level_names: HashMap<i64, Vec<String>>,
 }
 
-struct ScalarAt {
-    key: Key,
-    row: i64,
-}
-
 struct EntriesAt {
     key: Key,
-    /// The first and the last row.
-    rows: (i64, i64),
     size: u64,
     axes: Vec<i64>,
 }
@@ -122,6 +137,14 @@ struct SeriesAt {
     size: u64,
     type_id: Option<i64>,
     axes: Levels,
+}
+
+/// Numbers of series that were read before their part, as they are stored.
+#[derive(Default)]
+struct Ahead {
+    /// Their places in the plan.
+    series: Range<usize>,
+    numbers: Vec<Option<ArrayRef>>,
 }
 
 /// What the numbers need of an axis: its keys went out in `ValuePart::axes`.
@@ -140,10 +163,30 @@ impl Axis {
 
 // --- the tables ----------------------------------------------------------------
 
+/// How many numbers a row of `value_array` has by its axes, and where from;
+/// null beyond 64 bits.
+pub(super) const SIZE: &str = "TRY_CAST(coalesce(x1.length, 1)::HUGEINT * coalesce(x2.length, 1)
+    * coalesce(x3.length, 1) * coalesce(x4.length, 1) AS BIGINT)
+  FROM value_array
+  LEFT JOIN axis x1 ON x1.id = axis1_id
+  LEFT JOIN axis x2 ON x2.id = axis2_id
+  LEFT JOIN axis x3 ON x3.id = axis3_id
+  LEFT JOIN axis x4 ON x4.id = axis4_id";
+
 const KEY: [&str; 3] = ["parameter_id", "entity_id", "alternative_id"];
 
-const VALUE: &str =
-    "value_kind, v_float, v_int, v_bool, v_str, v_datetime, v_dur_months, v_dur_micros";
+/// The value columns with the kind that fills each; `value_kind` is always
+/// filled.
+const VALUE: [(&str, &str); 8] = [
+    ("", "value_kind"),
+    ("float", "v_float"),
+    ("int", "v_int"),
+    ("bool", "v_bool"),
+    ("string", "v_str"),
+    ("date_time", "v_datetime"),
+    ("duration", "v_dur_months"),
+    ("duration", "v_dur_micros"),
+];
 
 /// Is the payload of `value_kind` there? (Not for an unknown kind.)
 const SOUND: &str = "CASE value_kind WHEN 'float' THEN v_float IS NOT NULL
@@ -236,6 +279,81 @@ fn table(schema: SchemaRef, columns: Option<Vec<ArrayRef>>) -> Result<Table, DbE
 
 // --- small helpers ---------------------------------------------------------------
 
+/// The condition for the rows of `value_*` whose key lies between the first and
+/// the last of `keys` (in order): the parameter and the entity each in their
+/// range. It holds rows of other keys too. Conditions on plain columns, which
+/// the scan itself can test.
+fn range_of(keys: impl Iterator<Item = Key>, alternatives: &str) -> String {
+    let mut parameters: Vec<i64> = vec![];
+    let (mut first, mut last) = (i64::MAX, i64::MIN);
+    for (parameter, entity, _) in keys {
+        if parameters.last() != Some(&parameter) {
+            parameters.push(parameter);
+        }
+        (first, last) = (first.min(entity), last.max(entity));
+    }
+    let (from, to) = (parameters.first(), parameters.last());
+    let (from, to) = from.zip(to).map_or((0, 0), |(&a, &b)| (a, b));
+    let some = match parameters.len() {
+        0 | 1 => String::new(),
+        _ => format!(" AND parameter_definition_id IN ({})", joined(&parameters)),
+    };
+    format!(
+        "parameter_definition_id BETWEEN {from} AND {to}{some}
+         AND entity_id BETWEEN {first} AND {last} AND alternative_id IN ({alternatives})"
+    )
+}
+
+fn joined(ids: &[i64]) -> String {
+    let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+    ids.join(", ")
+}
+
+/// The condition for the rows of exactly the keys of three bound lists.
+const BY_KEY: &str = "(parameter_definition_id, entity_id, alternative_id) IN
+    (SELECT (unnest(?::BIGINT[]), unnest(?::BIGINT[]), unnest(?::BIGINT[])))";
+
+/// Finds keys in an ordered list. Quick where they come in runs of the same
+/// order, as the rows of a table usually do: it tries the place that is as far
+/// from the last one as that was from the one before.
+struct Finder<'a> {
+    keys: &'a [Key],
+    at: usize,
+    step: usize,
+}
+
+impl<'a> Finder<'a> {
+    fn new(keys: &'a [Key]) -> Self {
+        let (at, step) = (0, 0);
+        Self { keys, at, step }
+    }
+
+    fn find(&mut self, key: &Key) -> Option<usize> {
+        let near = self.at + self.step;
+        if self.keys.get(near) == Some(key) {
+            self.at = near;
+            return Some(near);
+        }
+        let found = self.keys.binary_search(key).ok()?;
+        self.step = found.saturating_sub(self.at);
+        self.at = found;
+        Some(found)
+    }
+}
+
+/// The three ids columns at the front of a batch.
+struct KeysOf<'a>([&'a [i64]; 3]);
+
+impl<'a> KeysOf<'a> {
+    fn new(batch: &'a RecordBatch) -> Self {
+        Self([0, 1, 2].map(|c| &**longs(batch, c).values()))
+    }
+
+    fn at(&self, row: usize) -> Key {
+        (self.0[0][row], self.0[1][row], self.0[2][row])
+    }
+}
+
 /// The parameter for a `?::BIGINT[]`.
 fn id_list(ids: impl IntoIterator<Item = i64>) -> Value {
     Value::List(ids.into_iter().map(Value::BigInt).collect())
@@ -249,17 +367,16 @@ fn long(array: &Int64Array, row: usize) -> Option<i64> {
     array.is_valid(row).then(|| array.value(row))
 }
 
-fn key_at(batch: &RecordBatch, row: usize) -> Key {
-    let id = |column| longs(batch, column).value(row);
-    (id(0), id(1), id(2))
-}
-
-/// Three ids columns of these keys.
-fn key_columns(keys: impl Iterator<Item = Key> + Clone) -> Vec<ArrayRef> {
-    let ids = |part: fn(Key) -> i64| -> ArrayRef {
-        Arc::new(Int64Array::from_iter_values(keys.clone().map(part)))
-    };
-    vec![ids(|k| k.0), ids(|k| k.1), ids(|k| k.2)]
+/// Three ids columns of these keys, each so many times.
+fn key_columns(keys: impl Iterator<Item = (Key, usize)>, rows: usize) -> Vec<ArrayRef> {
+    let mut ids = [0; 3].map(|_| Vec::with_capacity(rows));
+    for (key, times) in keys {
+        for (to, id) in ids.iter_mut().zip([key.0, key.1, key.2]) {
+            to.extend(std::iter::repeat_n(id, times));
+        }
+    }
+    ids.map(|ids| Arc::new(Int64Array::from(ids)) as ArrayRef)
+        .into()
 }
 
 /// The levels of a value: its axes, which come without a hole from the first.
@@ -311,6 +428,10 @@ fn bad_values(call: &Call<'_>, what: InconsistentWhat, keys: BTreeSet<Key>) -> D
 
 // --- the plan --------------------------------------------------------------------
 
+/// A list of keys comes along with a query when fewer than one in so many of
+/// the rows that the range finds are wanted.
+const SPARSE: usize = 4;
+
 /// The keys of a table, each once, in order.
 fn keys_of(table: &Table) -> Result<Vec<Key>, DbError> {
     let mut columns = Vec::with_capacity(3);
@@ -342,122 +463,163 @@ fn keys_of(table: &Table) -> Result<Vec<Key>, DbError> {
         if ids.iter().any(|c| c.null_count() > 0) {
             return Err(DbError::Api("an id in the keys is null".into()));
         }
-        let ids: Vec<&Int64Array> = ids.iter().map(|c| c.as_primitive()).collect();
-        keys.extend(
-            (0..batch.num_rows()).map(|i| (ids[0].value(i), ids[1].value(i), ids[2].value(i))),
-        );
+        let ids: Vec<&[i64]> = ids
+            .iter()
+            .map(|c| &**c.as_primitive::<Int64Type>().values())
+            .collect();
+        let (parameters, entities, alternatives) = (ids[0], ids[1], ids[2]);
+        let ids = parameters.iter().zip(entities).zip(alternatives);
+        keys.extend(ids.map(|((p, e), a)| (*p, *e, *a)));
     }
-    keys.sort_unstable();
-    keys.dedup();
+    if !keys.is_sorted_by(|a, b| a < b) {
+        keys.sort_unstable();
+        keys.dedup();
+    }
     Ok(keys)
 }
 
 impl Plan {
     /// Find each of the `keys` (sorted). One that is nowhere is unknown; one
     /// that is there twice has two values.
-    fn make(call: &Call<'_>, keys: &[Key]) -> Result<Self, DbError> {
+    fn make(call: &Call<'_>, keys: Vec<Key>) -> Result<Self, DbError> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Form {
+            Nowhere,
+            Scalar,
+            Series,
+            Entries,
+        }
         if keys.is_empty() {
             return Ok(Self::default());
         }
-        let mut parameters: Vec<i64> = keys.iter().map(|k| k.0).collect();
-        parameters.dedup();
+        let mut parameters: Vec<i64> = vec![];
+        let mut alternatives = BTreeSet::new();
+        // Of very many keys, most have the alternative of one of the last two.
+        let mut recent = [None; 2];
+        for &(parameter, _, alternative) in &keys {
+            if parameters.last() != Some(&parameter) {
+                parameters.push(parameter);
+            }
+            if !recent.contains(&Some(alternative)) {
+                alternatives.insert(alternative);
+                recent = [recent[1], Some(alternative)];
+            }
+        }
+        let alternatives = joined(&Vec::from_iter(alternatives));
         let parameters = id_list(parameters);
-        let mut found = vec![false; keys.len()];
-        // Each row of a query whose key was asked for.
-        let mut each =
-            |sql: &str, take: &mut dyn FnMut(Key, &RecordBatch, usize)| -> Result<(), DbError> {
-                for batch in &run_with(call, sql, [&parameters])?.batches {
-                    for row in 0..batch.num_rows() {
-                        let key = key_at(batch, row);
-                        if let Ok(i) = keys.binary_search(&key) {
-                            found[i] = true;
-                            take(key, batch, row);
+        let chosen = format!(
+            "parameter_definition_id = ANY(?::BIGINT[]) AND alternative_id IN ({alternatives})"
+        );
+        let mut forms = vec![Form::Nowhere; keys.len()];
+        let mut twice = BTreeSet::new();
+        // Each row of a query whose key was asked for; gives the number of all.
+        let mut each = |form: Form,
+                        sql: &str,
+                        take: &mut dyn FnMut(Key, &RecordBatch, usize)|
+         -> Result<usize, DbError> {
+            let found = run_with(call, sql, [&parameters])?;
+            let mut finder = Finder::new(&keys);
+            for batch in &found.batches {
+                let ids = KeysOf::new(batch);
+                for row in 0..batch.num_rows() {
+                    let key = ids.at(row);
+                    if let Some(i) = finder.find(&key) {
+                        // The cells of one value may be bound to several axes.
+                        let again = form == Form::Entries && forms[i] == form;
+                        if forms[i] != Form::Nowhere && !again {
+                            twice.insert(key);
                         }
+                        forms[i] = form;
+                        take(key, batch, row);
                     }
                 }
-                Ok(())
-            };
+            }
+            Ok(found.num_rows())
+        };
 
-        let mut scalars = vec![];
-        each(
-            "SELECT parameter_definition_id, entity_id, alternative_id, rowid
-             FROM value_scalar
-             WHERE valid_to_commit IS NULL AND parameter_definition_id = ANY(?::BIGINT[])",
-            &mut |key, batch, row| {
-                let row = longs(batch, 3).value(row);
-                scalars.push(ScalarAt { key, row });
-            },
+        let all_scalars = each(
+            Form::Scalar,
+            &format!(
+                "SELECT parameter_definition_id, entity_id, alternative_id FROM value_scalar
+                 WHERE valid_to_commit IS NULL AND {chosen}"
+            ),
+            &mut |_, _, _| {},
         )?;
         let mut series = vec![];
-        each(
-            "SELECT parameter_definition_id, entity_id, alternative_id, array_id,
-                    parameter_type_id, axis1_id, axis2_id, axis3_id, axis4_id,
-                    coalesce(x1.length, 1)::BIGINT * coalesce(x2.length, 1)
-                      * coalesce(x3.length, 1) * coalesce(x4.length, 1)
-             FROM value_array
-             LEFT JOIN axis x1 ON x1.id = axis1_id
-             LEFT JOIN axis x2 ON x2.id = axis2_id
-             LEFT JOIN axis x3 ON x3.id = axis3_id
-             LEFT JOIN axis x4 ON x4.id = axis4_id
-             WHERE parameter_definition_id = ANY(?::BIGINT[])",
+        let all_series = each(
+            Form::Series,
+            &format!(
+                "SELECT parameter_definition_id, entity_id, alternative_id, array_id,
+                        parameter_type_id, axis1_id, axis2_id, axis3_id, axis4_id, {SIZE}
+                 WHERE {chosen}"
+            ),
             &mut |key, batch, row| {
                 series.push(SeriesAt {
                     key,
                     array_id: longs(batch, 3).value(row),
                     type_id: long(longs(batch, 4), row),
                     axes: [5, 6, 7, 8].map(|c| long(longs(batch, c), row)),
-                    size: longs(batch, 9).value(row).unsigned_abs(),
+                    // A size beyond 64 bits is found broken in its part.
+                    size: long(longs(batch, 9), row).map_or(u64::MAX, i64::unsigned_abs),
                 });
             },
         )?;
-        // The cells of one value may have been bound to different axes.
         let mut groups: Vec<EntriesAt> = vec![];
-        each(
-            "SELECT parameter_definition_id, entity_id, alternative_id, min(rowid), max(rowid),
-                    count(*), axis1_id, axis2_id, axis3_id, axis4_id
-             FROM value_long
-             WHERE valid_to_commit IS NULL AND parameter_definition_id = ANY(?::BIGINT[])
-             GROUP BY ALL",
+        let all_groups = each(
+            Form::Entries,
+            &format!(
+                "SELECT parameter_definition_id, entity_id, alternative_id, count(*),
+                        axis1_id, axis2_id, axis3_id, axis4_id
+                 FROM value_long WHERE valid_to_commit IS NULL AND {chosen}
+                 GROUP BY ALL"
+            ),
             &mut |key, batch, row| {
                 groups.push(EntriesAt {
                     key,
-                    rows: (longs(batch, 3).value(row), longs(batch, 4).value(row)),
-                    size: longs(batch, 5).value(row).unsigned_abs(),
-                    axes: (6..10).filter_map(|c| long(longs(batch, c), row)).collect(),
+                    size: longs(batch, 3).value(row).unsigned_abs(),
+                    axes: (4..8).filter_map(|c| long(longs(batch, c), row)).collect(),
                 });
             },
         )?;
+        let found_groups = groups.len();
+        let kinds = |table: &str, any: bool| -> Result<BTreeSet<String>, DbError> {
+            if !any {
+                return Ok(BTreeSet::new());
+            }
+            let mut stmt = call.conn.prepare(&format!(
+                "SELECT DISTINCT value_kind FROM {table} WHERE valid_to_commit IS NULL AND {chosen}"
+            ))?;
+            let kinds = stmt.query_map([&parameters], |r| r.get(0))?;
+            Ok(kinds.collect::<Result<_, _>>()?)
+        };
+        let kinds = [
+            kinds("value_scalar", all_scalars > 0)?,
+            kinds("value_long", all_groups > 0)?,
+        ];
         groups.sort_unstable_by_key(|g| g.key);
         let mut entries: Vec<EntriesAt> = vec![];
         for group in groups {
             match entries.last_mut().filter(|e| e.key == group.key) {
                 None => entries.push(group),
                 Some(e) => {
-                    e.rows = (e.rows.0.min(group.rows.0), e.rows.1.max(group.rows.1));
                     e.size += group.size;
                     e.axes.extend(group.axes);
                 }
             }
         }
-        scalars.sort_unstable_by_key(|s| s.key);
         series.sort_unstable_by_key(|s| s.key);
 
-        let total = scalars.len() + series.len() + entries.len();
-        if total != keys.len() || found.contains(&false) {
-            if let Some(i) = found.iter().position(|&f| !f) {
-                let name = names_of(call, &keys[i..=i])?.pop().unwrap_or_default();
-                let kind = UnknownKind::Key;
-                return Err(DbError::UnknownName { kind, name });
-            }
-            let mut seen = BTreeSet::new();
-            let all = scalars.iter().map(|s| s.key);
-            let all = all.chain(series.iter().map(|s| s.key));
-            let twice = all
-                .chain(entries.iter().map(|e| e.key))
-                .filter(|&key| !seen.insert(key))
-                .collect();
+        if let Some(i) = forms.iter().position(|&f| f == Form::Nowhere) {
+            let name = names_of(call, &keys[i..=i])?.pop().unwrap_or_default();
+            let kind = UnknownKind::Key;
+            return Err(DbError::UnknownName { kind, name });
+        }
+        if !twice.is_empty() {
             return Err(bad_values(call, InconsistentWhat::TwoValues, twice));
         }
+        let mut scalars = keys;
+        let mut form = forms.iter();
+        scalars.retain(|_| form.next() == Some(&Form::Scalar));
 
         let mut uses = HashMap::new();
         let used = series.iter().flat_map(|s| s.axes.iter().flatten());
@@ -474,30 +636,34 @@ impl Plan {
             level_names.entry(id).or_default().push(name);
         }
         Ok(Self {
+            sparse: [
+                all_scalars / SPARSE > scalars.len(),
+                all_groups / SPARSE > found_groups,
+            ],
+            kinds,
+            more_series: all_series > series.len(),
             scalars,
             entries,
             series,
+            alternatives,
             uses,
             level_names,
         })
     }
 
-    /// The names of the levels of a value; null without a declared type of as
-    /// many levels.
-    fn add_level_names(
-        &self,
-        to: &mut ListBuilder<StringBuilder>,
-        type_id: Option<i64>,
-        levels: usize,
-    ) {
-        let names = type_id
-            .and_then(|id| self.level_names.get(&id))
-            .filter(|names| names.len() == levels);
-        for level in 0..levels {
-            to.values().append_option(names.map(|n| &n[level]));
-        }
-        to.append(true);
+    /// The names of so many levels; `None` without a declared type of as many.
+    fn names_of_levels(&self, type_id: Option<i64>, levels: usize) -> Option<&[String]> {
+        let names = self.level_names.get(&type_id?)?;
+        (names.len() == levels).then_some(names)
     }
+}
+
+/// The names of the levels of a value, null where it has none.
+fn add_level_names(to: &mut ListBuilder<StringBuilder>, names: Option<&[String]>, levels: usize) {
+    for level in 0..levels {
+        to.values().append_option(names.map(|n| &n[level]));
+    }
+    to.append(true);
 }
 
 // --- axes ------------------------------------------------------------------------
@@ -829,57 +995,83 @@ impl Read {
     }
 }
 
-fn read_scalars(call: &Call<'_>, values: &[ScalarAt]) -> Result<Read, DbError> {
-    // By the row, which stays the same while nobody writes. Where the rows lie
-    // close together, as after a write of them all, a range is quicker than a
-    // long list; what else it holds is taken out below.
-    let first = values.iter().map(|v| v.row).min().unwrap_or_default();
-    let last = values.iter().map(|v| v.row).max().unwrap_or_default();
-    let close = (last - first) as usize / 2 < values.len();
-    let (rows, which) = if close {
-        let range = format!("valid_to_commit IS NULL AND rowid BETWEEN {first} AND {last}");
-        (vec![], range)
-    } else {
-        let rows = id_list(values.iter().map(|v| v.row));
-        (vec![rows], "rowid = ANY(?::BIGINT[])".into())
-    };
+/// The condition by key and its lists, if `sparse`.
+fn chosen(sparse: bool, keys: &[Key]) -> (&'static str, Vec<Value>) {
+    match sparse {
+        true => (BY_KEY, key_lists(keys.iter().copied()).into()),
+        false => ("TRUE", vec![]),
+    }
+}
+
+fn read_scalars(call: &Call<'_>, keys: &[Key], plan: &Plan) -> Result<Read, DbError> {
+    let range = range_of(keys.iter().copied(), &plan.alternatives);
+    let (by_key, bound) = chosen(plan.sparse[0], keys);
     let sql = format!(
-        "SELECT parameter_definition_id AS parameter_id, entity_id, alternative_id, {VALUE},
-                value_kind = 'cleared' OR {SOUND} AS sound
-         FROM value_scalar WHERE {which} ORDER BY 1, 2, 3"
+        "SELECT parameter_definition_id, entity_id, alternative_id,
+                value_kind = 'cleared' OR {SOUND} AS sound{}
+         FROM value_scalar WHERE valid_to_commit IS NULL AND {range} AND {by_key}",
+        value_list(&plan.kinds[0])
     );
-    let mut found = run_with(call, &sql, duckdb::params_from_iter(rows))?;
-    if close && found.num_rows() > values.len() {
-        let mut wanted = values.iter().map(|v| v.key).peekable();
-        for batch in &mut found.batches {
-            // Both are in the order of the keys.
-            let mask: BooleanArray = (0..batch.num_rows())
-                .map(|row| Some(wanted.next_if_eq(&key_at(batch, row)).is_some()))
-                .collect();
-            *batch = filter_record_batch(batch, &mask)?;
+    let found = run_with(call, &sql, duckdb::params_from_iter(bound))?;
+    let mut bad = BTreeSet::new();
+    let mut finder = Finder::new(keys);
+    // The place of each key's row: the plan has found one of each.
+    let mut rows = vec![(0, 0); keys.len()];
+    for (b, batch) in found.batches.iter().enumerate() {
+        let ids = KeysOf::new(batch);
+        let sound = batch.column(3).as_boolean();
+        for row in 0..batch.num_rows() {
+            let Some(i) = finder.find(&ids.at(row)) else {
+                continue;
+            };
+            rows[i] = (b, row);
+            if sound.is_null(row) || !sound.value(row) {
+                bad.insert(keys[i]);
+            }
         }
     }
-    let (found, sound) = split_last(found)?;
-    if !all_true(&sound) {
-        let mut bad = BTreeSet::new();
-        for (batch, sound) in found.batches.iter().zip(&sound) {
-            let sound = sound.as_boolean();
-            let rows = (0..batch.num_rows()).filter(|&i| sound.is_null(i) || !sound.value(i));
-            bad.extend(rows.map(|i| key_at(batch, i)));
-        }
+    if !bad.is_empty() {
         return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
     }
+    let mut columns = key_columns(keys.iter().map(|k| (*k, 1)), keys.len());
+    columns.extend(value_columns(&found, 4, &plan.kinds[0], &rows)?);
     let mut read = Read::new(load_axes(call, BTreeSet::new(), 0)?)?;
-    let schema = read.part.scalars.schema.clone();
-    for batch in found.batches {
-        let batch = RecordBatch::try_new(schema.clone(), batch.columns().to_vec())?;
-        read.part.scalars.batches.push(batch);
-    }
+    read.part.scalars = table(scalars_schema(), Some(columns))?;
     Ok(read)
 }
 
+/// The value columns that values of these `kinds` fill, each after a comma.
+fn value_list(kinds: &BTreeSet<String>) -> String {
+    let filled = VALUE
+        .iter()
+        .filter(|(kind, _)| kind.is_empty() || kinds.contains(*kind));
+    filled.map(|(_, column)| format!(", {column}")).collect()
+}
+
+/// All value columns from a query that has those of [`value_list`] from the
+/// column `first` on, with these rows (batch and row) in this order.
+fn value_columns(
+    found: &Table,
+    first: usize,
+    kinds: &BTreeSet<String>,
+    rows: &[(usize, usize)],
+) -> Result<Vec<ArrayRef>, DbError> {
+    let mut next = first..;
+    let schema = scalars_schema();
+    (VALUE.iter().zip(&schema.fields()[KEY.len()..]))
+        .map(|((kind, _), field)| {
+            if found.batches.is_empty() || !kind.is_empty() && !kinds.contains(*kind) {
+                return Ok(new_null_array(field.data_type(), rows.len()));
+            }
+            let at = next.next().unwrap_or_default();
+            let parts: Vec<&dyn Array> = found.batches.iter().map(|b| &**b.column(at)).collect();
+            Ok(interleave(&parts, rows)?)
+        })
+        .collect()
+}
+
 /// The columns of the query of [`read_entries`] before the value columns.
-const ENTRY_COLUMNS: &str = "v.parameter_definition_id, v.entity_id, v.alternative_id,
+const ENTRY_COLUMNS: &str = "parameter_definition_id, entity_id, alternative_id,
     parameter_type_id, axis1_id, axis2_id, axis3_id, axis4_id, i1_pos, i2_pos, i3_pos, i4_pos";
 
 fn read_entries(
@@ -888,20 +1080,15 @@ fn read_entries(
     plan: &Plan,
     known: &HashMap<i64, Axis>,
 ) -> Result<Read, DbError> {
+    let keys: Vec<Key> = values.iter().map(|v| v.key).collect();
+    let range = range_of(keys.iter().copied(), &plan.alternatives);
+    let (by_key, bound) = chosen(plan.sparse[1], &keys);
     let sql = format!(
-        "SELECT {ENTRY_COLUMNS}, {VALUE}, {SOUND} AS sound
-         FROM value_long v
-         WHERE valid_to_commit IS NULL AND rowid BETWEEN ? AND ?
-           AND (v.parameter_definition_id, v.entity_id, v.alternative_id) IN
-               (SELECT (unnest(?::BIGINT[]), unnest(?::BIGINT[]), unnest(?::BIGINT[])))"
+        "SELECT {ENTRY_COLUMNS}, {SOUND} AS sound{}
+         FROM value_long WHERE valid_to_commit IS NULL AND {range} AND {by_key}",
+        value_list(&plan.kinds[1])
     );
-    let first = values.iter().map(|v| v.rows.0).min().unwrap_or_default();
-    let last = values.iter().map(|v| v.rows.1).max().unwrap_or_default();
-    let mut bound = vec![Value::BigInt(first), Value::BigInt(last)];
-    bound.extend(key_lists(values.iter().map(|v| v.key)));
     let found = run_with(call, &sql, duckdb::params_from_iter(bound))?;
-    let rows = concat_batches(&found.schema, &found.batches)?;
-    drop(found);
 
     let mut bad = BTreeSet::new();
     let ids = values.iter().flat_map(|v| &v.axes).copied();
@@ -909,106 +1096,171 @@ fn read_entries(
     let (axes_table, axes) = load_axes(call, new, usize::MAX)?;
     let axis = |id: &i64| known.get(id).or_else(|| axes.get(id));
 
-    struct Cell {
-        key: Key,
-        at: [i32; 4],
-        axes: [i64; 4],
-        levels: usize,
+    /// What entries share: the axes, level by level, and the names of these.
+    struct Shared<'a> {
+        axes: Vec<(i64, &'a Axis)>,
+        names: Option<&'a [String]>,
     }
-    let axis_ids: [&Int64Array; 4] = [4, 5, 6, 7].map(|c| longs(&rows, c));
-    let positions: [&[i32]; 4] =
-        [8, 9, 10, 11].map(|c| &**rows.column(c).as_primitive::<Int32Type>().values());
-    let sound = rows.column(rows.num_columns() - 1).as_boolean();
-    let mut cells = Vec::with_capacity(rows.num_rows());
-    for row in 0..rows.num_rows() {
-        let key = key_at(&rows, row);
-        let used = levels(&axis_ids.map(|a| long(a, row)));
-        let mut cell = Cell {
-            key,
-            at: [0; 4],
-            axes: [0; 4],
-            levels: 0,
-        };
-        let mut good = sound.is_valid(row) && sound.value(row) && used.is_some();
-        for (level, positions) in positions.iter().enumerate() {
-            let pos = positions[row];
-            match used.as_ref().and_then(|u| u.get(level)) {
-                None => good &= pos == 0,
-                Some(id) => match axis(id).and_then(|a| a.place(pos)) {
-                    None => good = false,
-                    Some(at) => {
-                        cell.at[level] = at;
-                        cell.axes[level] = *id;
-                        cell.levels = level + 1;
-                    }
-                },
+    struct Cell {
+        /// The place in `keys`.
+        key: u32,
+        /// 0 beyond the last level.
+        at: [i32; 4],
+        /// The place in `shared`.
+        shared: u32,
+        batch: u32,
+        row: u32,
+    }
+    // By type and axes; those of one row are usually those of the next.
+    let mut shared: Vec<Shared> = vec![];
+    let mut shared_by: HashMap<(Option<i64>, Levels), Option<u32>> = HashMap::new();
+    let mut last: ((Option<i64>, Levels), Option<u32>) = ((None, [None; 4]), None);
+    let mut cells: Vec<Cell> = Vec::with_capacity(found.num_rows());
+    let mut finder = Finder::new(&keys);
+    for (batch, rows) in (0..).zip(&found.batches) {
+        let row_keys = KeysOf::new(rows);
+        let types = longs(rows, 3);
+        let axis_ids: [&Int64Array; 4] = [4, 5, 6, 7].map(|c| longs(rows, c));
+        let positions: [&[i32]; 4] =
+            [8, 9, 10, 11].map(|c| &**rows.column(c).as_primitive::<Int32Type>().values());
+        let sound = rows.column(12).as_boolean();
+        // One row of many columns.
+        #[allow(clippy::needless_range_loop)]
+        for row in 0..rows.num_rows() {
+            let Some(key) = finder.find(&row_keys.at(row)) else {
+                continue;
+            };
+            let here = (long(types, row), axis_ids.map(|a| long(a, row)));
+            if here != last.0 {
+                let place = *shared_by.entry(here).or_insert_with(|| {
+                    let ids = levels(&here.1)?;
+                    let axes = ids.iter().map(|id| Some((*id, axis(id)?)));
+                    shared.push(Shared {
+                        axes: axes.collect::<Option<_>>()?,
+                        names: plan.names_of_levels(here.0, ids.len()),
+                    });
+                    Some(shared.len() as u32 - 1)
+                });
+                last = (here, place);
             }
-        }
-        if good {
-            cells.push(cell);
-        } else {
-            bad.insert(key);
+            let mut at = [0; 4];
+            let good = last.1.is_some_and(|place| {
+                let axes = &shared[place as usize].axes;
+                (0..4).all(|level| match axes.get(level) {
+                    None => positions[level][row] == 0,
+                    Some((_, axis)) => match axis.place(positions[level][row]) {
+                        None => false,
+                        Some(place) => {
+                            at[level] = place;
+                            true
+                        }
+                    },
+                })
+            });
+            if !good || sound.is_null(row) || !sound.value(row) {
+                bad.insert(keys[key]);
+                continue;
+            }
+            cells.push(Cell {
+                key: key as u32,
+                at,
+                shared: last.1.unwrap_or_default(),
+                batch,
+                row: row as u32,
+            });
         }
     }
     if !bad.is_empty() {
         return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
     }
-    let mut order: Vec<u32> = (0..cells.len() as u32).collect();
-    order.sort_unstable_by_key(|&i| {
-        let c = &cells[i as usize];
-        (c.key, &c.at[..c.levels], &c.axes[..c.levels])
-    });
+    // By key, then by place; the cells of a key usually have their order.
+    let mut next = vec![0usize; keys.len() + 1];
+    cells.iter().for_each(|c| next[c.key as usize + 1] += 1);
+    for i in 1..next.len() {
+        next[i] += next[i - 1];
+    }
+    let ends = next[1..].to_vec();
+    let mut order = vec![0u32; cells.len()];
+    for (i, cell) in (0..).zip(&cells) {
+        let to = &mut next[cell.key as usize];
+        order[*to] = i;
+        *to += 1;
+    }
+    let place = |i: &u32| {
+        let cell = &cells[*i as usize];
+        let axes = &shared[cell.shared as usize].axes;
+        (cell.at, axes.len(), axes.iter().map(|a| a.0))
+    };
+    let compare = |a: &u32, b: &u32| {
+        let ((at, n, ids), (other_at, other_n, other_ids)) = (place(a), place(b));
+        let by_place = at.cmp(&other_at).then(n.cmp(&other_n));
+        by_place.then_with(|| ids.cmp(other_ids))
+    };
+    let mut from = 0;
+    for &to in &ends {
+        let of_key = &mut order[from..to];
+        if !of_key.is_sorted_by(|a, b| compare(a, b).is_le()) {
+            of_key.sort_unstable_by(compare);
+        }
+        from = to;
+    }
 
-    let mut ids = ListBuilder::new(Int64Builder::new());
+    let mut ids = ListBuilder::new(Int64Builder::with_capacity(cells.len()));
+    let mut at = ListBuilder::new(Int32Builder::with_capacity(cells.len()));
     let mut names = ListBuilder::new(StringBuilder::new());
-    let mut at = ListBuilder::new(Int32Builder::new());
-    let types = longs(&rows, 3);
+    let mut rows = Vec::with_capacity(cells.len());
     for &i in &order {
         let cell = &cells[i as usize];
-        ids.values().append_slice(&cell.axes[..cell.levels]);
+        let Shared {
+            axes,
+            names: of_type,
+        } = &shared[cell.shared as usize];
+        axes.iter().for_each(|a| ids.values().append_value(a.0));
         ids.append(true);
-        at.values().append_slice(&cell.at[..cell.levels]);
+        at.values().append_slice(&cell.at[..axes.len()]);
         at.append(true);
-        plan.add_level_names(&mut names, long(types, i as usize), cell.levels);
+        add_level_names(&mut names, *of_type, axes.len());
+        rows.push((cell.batch as usize, cell.row as usize));
     }
-    let mut columns = key_columns(order.iter().map(|&i| cells[i as usize].key));
+    let times = (0..ends.len()).map(|i| ends[i] - i.checked_sub(1).map_or(0, |i| ends[i]));
+    let mut columns = key_columns(keys.iter().copied().zip(times), rows.len());
     columns.extend([
         Arc::new(ids.finish()) as ArrayRef,
         Arc::new(names.finish()),
         Arc::new(at.finish()),
     ]);
-    let order = UInt32Array::from(order);
-    for column in &rows.columns()[12..rows.num_columns() - 1] {
-        columns.push(take(column, &order, None)?);
-    }
+    columns.extend(value_columns(&found, 13, &plan.kinds[1], &rows)?);
     let mut read = Read::new((axes_table, axes))?;
     read.part.entries = table(entries_schema(), Some(columns))?;
     Ok(read)
 }
 
-fn read_series(
+/// The numbers of each of these series, as they are stored.
+fn numbers_of(
     call: &Call<'_>,
     values: &[SeriesAt],
     plan: &Plan,
-    known: &HashMap<i64, Axis>,
-) -> Result<Read, DbError> {
+) -> Result<Vec<Option<ArrayRef>>, DbError> {
     let place: HashMap<i64, usize> = values.iter().map(|v| v.array_id).zip(0..).collect();
-    // The numbers of each value, as they are stored.
     let mut stored: Vec<Option<ArrayRef>> = vec![None; values.len()];
-    // Up to some keys DuckDB goes through the index; a longer list is a scan
-    // within the range of the ids. A few lookups are quicker than one scan.
-    let at_once = if values.len() <= 4 * INDEX_KEYS {
-        INDEX_KEYS
+    // Up to some keys DuckDB goes through the index; a longer list is a scan.
+    // A few lookups are quicker than one scan.
+    let by_id = "array_id = ANY(?::BIGINT[])";
+    let (at_once, chosen) = if values.len() <= FEW_SERIES {
+        (INDEX_KEYS, by_id.to_string())
     } else {
-        values.len()
+        let range = range_of(values.iter().map(|v| v.key), &plan.alternatives);
+        let chosen = match plan.more_series {
+            true => format!("{range} AND {by_id}"),
+            false => range,
+        };
+        (values.len(), chosen)
     };
+    let sql = format!("SELECT array_id, \"values\", values_int FROM value_array WHERE {chosen}");
+    let listed = plan.more_series || values.len() <= FEW_SERIES;
     for some in values.chunks(at_once) {
-        let found = run_with(
-            call,
-            "SELECT array_id, \"values\", values_int FROM value_array
-             WHERE array_id = ANY(?::BIGINT[])",
-            [id_list(some.iter().map(|v| v.array_id))],
-        )?;
+        let ids = listed.then(|| id_list(some.iter().map(|v| v.array_id)));
+        let found = run_with(call, &sql, duckdb::params_from_iter(ids))?;
         for batch in &found.batches {
             for (row, id) in longs(batch, 0).values().iter().enumerate() {
                 let (numbers, whole) = (batch.column(1), batch.column(2));
@@ -1019,10 +1271,37 @@ fn read_series(
                 } else {
                     None
                 };
-                stored[place[id]] = payload.filter(|p| p.null_count() == 0);
+                let Some(&to) = place.get(id) else { continue };
+                stored[to] = payload.filter(|p| p.null_count() == 0);
             }
         }
     }
+    Ok(stored)
+}
+
+/// Read the series of `part` (places in the plan).
+fn read_series(
+    call: &Call<'_>,
+    part: Range<usize>,
+    plan: &Plan,
+    known: &HashMap<i64, Axis>,
+    ahead: &mut Ahead,
+) -> Result<Read, DbError> {
+    let values = &plan.series[part.clone()];
+    if part.start < ahead.series.start || part.end > ahead.series.end {
+        // Nothing stays of what is no longer needed while the next is read.
+        *ahead = Ahead::default();
+        let mut to = part.end;
+        if values.len() > FEW_SERIES {
+            let sizes = plan.series[part.start..].iter().map(|s| s.size);
+            to = to.max(part.start + fitting(sizes, AHEAD));
+        }
+        let some = &plan.series[part.start..to];
+        ahead.numbers = numbers_of(call, some, plan)?;
+        ahead.series = part.start..to;
+    }
+    let at = |place: usize| place - ahead.series.start;
+    let mut stored = ahead.numbers[at(part.start)..at(part.end)].to_vec();
 
     let ids = values.iter().flat_map(|v| v.axes.iter().flatten()).copied();
     let new = ids.filter(|id| !known.contains_key(id)).collect();
@@ -1076,12 +1355,13 @@ fn read_series(
         }
         axis_ids.values().append_slice(&ids);
         axis_ids.append(true);
-        plan.add_level_names(&mut names, value.type_id, ids.len());
+        let of_type = plan.names_of_levels(value.type_id, ids.len());
+        add_level_names(&mut names, of_type, ids.len());
     }
     if !bad.is_empty() {
         return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
     }
-    let mut columns = key_columns(values.iter().map(|v| v.key));
+    let mut columns = key_columns(values.iter().map(|v| (v.key, 1)), values.len());
     columns.extend([
         Arc::new(kinds.finish()) as ArrayRef,
         Arc::new(axis_ids.finish()),
@@ -1131,6 +1411,13 @@ fn in_order<T: Copy + Default>(stored: &[T], axes: &[&Axis]) -> Option<Vec<T>> {
 /// `value_array` (`docs/dev/engine_rules.md`, §2).
 const INDEX_KEYS: usize = 50;
 
+/// A part of at most so many series is read through the index.
+const FEW_SERIES: usize = 4 * INDEX_KEYS;
+
+/// Of more and shorter series, about so many numbers are read at once (8
+/// MiB), for this part and the next ones.
+const AHEAD: u64 = 1 << 20;
+
 impl<R: Deref<Target = Reader>> Values<R> {
     /// [`Reader::values`], with the reader in the form the iterator keeps.
     pub fn new(reader: R, keys: &Table, part_size: u64) -> Result<Self, DbError> {
@@ -1138,13 +1425,14 @@ impl<R: Deref<Target = Reader>> Values<R> {
             return Err(DbError::Api("part_size must be at least 1".into()));
         }
         let keys = keys_of(keys)?;
-        let plan = reader.session.call(|call| Plan::make(call, &keys))?;
+        let plan = reader.session.call(|call| Plan::make(call, keys))?;
         Ok(Self {
             reader,
             // The offsets of an Arrow list are 32 bits wide.
             part_size: part_size.min(i32::MAX as u64),
             plan,
             done: [0; 3],
+            ahead: Ahead::default(),
             axes: HashMap::new(),
         })
     }
@@ -1153,12 +1441,17 @@ impl<R: Deref<Target = Reader>> Values<R> {
         let (plan, known) = (&self.plan, &self.axes);
         let scalars = &plan.scalars[self.done[0]..];
         let entries = &plan.entries[self.done[1]..];
-        let series = &plan.series[self.done[2]..];
+        let given = self.done[2];
+        let series = &plan.series[given..];
         let session = &self.reader.session;
         let mut used: Vec<i64> = vec![];
         let (form, n, read) = if !scalars.is_empty() {
             let n = fitting(scalars.iter().map(|_| 1), self.part_size);
-            (0, n, session.call(|c| read_scalars(c, &scalars[..n]))?)
+            (
+                0,
+                n,
+                session.call(|c| read_scalars(c, &scalars[..n], plan))?,
+            )
         } else if !entries.is_empty() {
             let n = fitting(entries.iter().map(|e| e.size), self.part_size);
             used.extend(entries[..n].iter().flat_map(|e| &e.axes));
@@ -1167,7 +1460,8 @@ impl<R: Deref<Target = Reader>> Values<R> {
         } else if !series.is_empty() {
             let n = fitting(series.iter().map(|s| s.size), self.part_size);
             used.extend(series[..n].iter().flat_map(|s| s.axes.iter().flatten()));
-            let read = session.call(|c| read_series(c, &series[..n], plan, known))?;
+            let ahead = &mut self.ahead;
+            let read = session.call(|c| read_series(c, given..given + n, plan, known, ahead))?;
             (2, n, read)
         } else {
             return Ok(None);

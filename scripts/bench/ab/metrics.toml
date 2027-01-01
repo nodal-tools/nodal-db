@@ -150,6 +150,13 @@ build = "build_memlinks"
 env = "NODAL_AB_MODEL"
 build = "build_model"
 
+# Values that the reading functions give in many parts, in two alternatives
+# written one after the other (harness model_read.rs): 1 000 000 scalars,
+# 1 000 000 texts as entries, 40 000 series of 168 numbers. One size.
+[fixture.parts]
+env = "NODAL_AB_PARTS"
+build = "build_parts"
+
 # ----------------------------------------------------------------- reads
 # Synthetic-fixture reads (the criterion gate's point and bulk groups) on
 # one warm RO connection, Arrow end to end. Point reads: 20 warm-up and
@@ -370,6 +377,27 @@ fixtures = ["model"]
 needs = ["model_values"]
 check = "the rows and sums that Reader::query gives; time and peak memory at most 1.1 x those of Reader::query, memory at most 150 MiB above the start"
 note = "values() of every key, in parts"
+
+[metric.rd_parts_scalars]
+class = "hot"
+fixtures = ["parts"]
+needs = ["model_values"]
+check = "as rd_model_values, for 1 000 000 scalars"
+note = "values() of 1 000 000 scalars, in 7 parts"
+
+[metric.rd_parts_entries]
+class = "hot"
+fixtures = ["parts"]
+needs = ["model_values"]
+check = "as rd_model_values, for 1 000 000 texts of 10 000 values"
+note = "values() of 1 000 000 texts of 10 000 values, in 7 parts"
+
+[metric.rd_parts_series]
+class = "hot"
+fixtures = ["parts"]
+needs = ["model_values"]
+check = "as rd_model_values, for 40 000 series of 168 numbers"
+note = "values() of 40 000 series of 168 numbers, in 45 parts"
 
 # ---------------------------------------------------------------- writes
 #

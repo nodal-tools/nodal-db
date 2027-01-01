@@ -103,6 +103,10 @@ of its class) or `element` (one of its elements is inactive). Without a
 scenario, both columns are null. `activity()` gives what each alternative
 says, as it is stored.
 
+`element_ids`, `element_names` and `element_class_ids` are its elements, one for
+each dimension of its class; the class of an element matters where a dimension
+takes entities of several classes.
+
 Groups and links are entities too, of classes with a `role`: of a class with
 the role `membership`, the first element is the group and the second its
 member.
@@ -186,6 +190,10 @@ assert profile["hour"].to_list() == [1, 2, 3]
 With several levels, **the last one runs fastest**: for the keys `[x, y]` and
 `[1, 2, 3]`, the numbers are those of (x, 1), (x, 2), (x, 3), (y, 1), (y, 2),
 (y, 3). Whole numbers come in `whole_numbers` instead of `numbers`.
+
+`time_zone`, `calendar` and `crs` (the coordinate reference system) of an axis say
+how its keys are meant, where the writer has said so; two axes may differ in
+these alone. nodal-db converts nothing.
 
 `entries` has a row for each single value of a value with gaps, texts or
 mixed kinds. `at` is its place in each axis, from 0.

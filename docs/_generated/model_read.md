@@ -49,7 +49,7 @@
 |---|---|---|
 | `parameter_id` | `int64` |  |
 | `value_kind` | `string` |  |
-| `rank` | `int32` |  |
+| `levels` | `int32` |  |
 | `level_names` | `list<string>` |  |
 | `level_kinds` | `list<string>` |  |
 
@@ -112,6 +112,7 @@
 | `description` | `string` | yes |
 | `element_ids` | `list<int64>` |  |
 | `element_names` | `list<string>` |  |
+| `element_class_ids` | `list<int64>` |  |
 | `active` | `bool` | yes |
 | `active_source` | `string` | yes |
 
@@ -189,6 +190,9 @@
 |---|---|---|
 | `id` | `int64` |  |
 | `kind` | `string` |  |
+| `time_zone` | `string` | yes |
+| `calendar` | `string` | yes |
+| `crs` | `string` | yes |
 | `texts` | `list<string>` | yes |
 | `times` | `list<timestamp[us]>` | yes |
 | `end_times` | `list<timestamp[us]>` | yes |

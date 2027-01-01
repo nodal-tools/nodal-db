@@ -277,6 +277,13 @@ fn entities_and_activity_of_the_small_model() {
         ["default", "own", "default", "default"]
     );
     assert_eq!(column(&up, "element_names"), ["[]", "[]", "[]", "[p1, s1]"]);
+    let classes = r.structure().unwrap().classes;
+    let id = column(&classes, "id");
+    assert_eq!(column(&classes, "name"), ["plant", "site", "plant__site"]);
+    assert_eq!(
+        column(&up, "element_class_ids"),
+        ["[]", "[]", "[]", &format!("[{}, {}]", id[0], id[1])]
+    );
     let all = r.entities(Some("ref"), None).unwrap();
     assert_eq!(column(&all, "active"), ["true"; 4]);
     let none = r.entities(None, None).unwrap();
@@ -485,10 +492,12 @@ fn values_of_the_small_model() {
             float("1.5"),
         ]
     );
-    let id: HashMap<&str, &str> = axes.iter().map(|a| (&*a[2], &*a[0])).collect();
+    let id: HashMap<&str, &str> = axes.iter().map(|a| (&*a[5], &*a[0])).collect();
     let (season, a, b) = (id["[winter, autumn, summer]"], id["[x, y]"], id["[n, m]"]);
     assert_eq!(axes.len(), 3);
-    assert!(axes.iter().all(|a| a[1] == "label" && a[3..] == ["-"; 4]));
+    assert!(axes
+        .iter()
+        .all(|a| a[1] == "label" && a[2..5] == ["-"; 3] && a[6..] == ["-"; 4]));
     assert_eq!(
         no_ids(&series),
         [[
@@ -519,6 +528,28 @@ fn values_of_the_small_model() {
         ..keys
     };
     assert_eq!(all_parts(&values_of(&r, &twice)), all_parts(&parts));
+}
+
+/// Two axes with the same keys can mean different ones.
+#[test]
+fn an_axis_says_its_time_zone_calendar_and_coordinates() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = model(dir.path());
+    change(
+        &db,
+        "UPDATE axis SET timezone = 'Europe/Helsinki', calendar = 'noleap', crs = 'EPSG:4326'
+         WHERE id = (SELECT min(axis1_id) FROM value_array)",
+    );
+    let r = open(&db);
+    let parts = values_of(&r, &r.value_keys(None, None).unwrap());
+    let of = |name| -> Vec<String> {
+        let mut all: Vec<_> = parts.iter().flat_map(|p| column(&p.axes, name)).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(of("time_zone"), ["-", "-", "Europe/Helsinki"]);
+    assert_eq!(of("calendar"), ["-", "-", "noleap"]);
+    assert_eq!(of("crs"), ["-", "-", "EPSG:4326"]);
 }
 
 /// Stored at `pos`, presented by `ordinal`: the numbers go with the keys.
@@ -552,7 +583,7 @@ fn numbers_follow_the_order_of_the_keys() {
     let [_, series, _, axes] = all_parts(&values_of(&r, &r.value_keys(None, None).unwrap()));
     let of = |s: &Row| -> Vec<&str> {
         let ids = s[4].trim_matches(['[', ']']).split(", ");
-        ids.map(|id| &*axes.iter().find(|a| a[0] == id).unwrap()[2])
+        ids.map(|id| &*axes.iter().find(|a| a[0] == id).unwrap()[5])
             .collect()
     };
     assert_eq!(series[0][6], "[1.0, 2.0, 3.0]");
@@ -645,7 +676,10 @@ fn every_kind_of_key_and_value() {
     let keys = r.value_keys(None, None).unwrap();
     let parts = values_of(&r, &keys);
     let [_, series, entries, axes] = all_parts(&parts);
-    let axis = |id: &str| axes.iter().find(|a| a[0] == id).unwrap()[1..].join(" ");
+    let axis = |id: &str| {
+        let a = axes.iter().find(|a| a[0] == id).unwrap();
+        [&a[1..2], &a[5..]].concat().join(" ")
+    };
     for (id, keys) in [
         (
             "101",
@@ -1114,7 +1148,7 @@ fn unfolded(r: &Reader, keys: &Table, part_size: u64) -> Vec<Row> {
         assert_eq!(forms.iter().filter(|t| t.num_rows() > 0).count(), 1);
         for batch in &part.axes.batches {
             for (row, id) in ids_of(batch, 0).iter().enumerate() {
-                let keys = (2..7).map(|c| items(batch.column(c), row)).collect();
+                let keys = (5..10).map(|c| items(batch.column(c), row)).collect();
                 assert!(axes.insert(*id, keys).is_none(), "axis {id} came twice");
             }
         }
@@ -1212,7 +1246,8 @@ fn against_value_rows(r: &Reader, keys: &Table) -> BTreeSet<String> {
     let mut expected = sql(
         r,
         &format!(
-            "SELECT axis_id, any_value(kind), {} FROM axis_position GROUP BY axis_id",
+            "SELECT axis_id, any_value(p.kind), any_value(timezone), any_value(calendar),
+               any_value(crs), {} FROM axis_position p JOIN axis x ON x.id = axis_id GROUP BY axis_id",
             ["label", "ts", "end_ts", "num", "coord"]
                 .map(list)
                 .join(", ")
@@ -1593,7 +1628,12 @@ fn check_against_views(db: &Path, chosen: impl Fn(usize) -> bool) -> BTreeSet<St
                 "SELECT b.entity_id, c.id, b.entity, e.description,
                    (SELECT coalesce(list(element_entity_id ORDER BY position), [])
                     FROM entity_element_current WHERE entity_id = b.entity_id),
-                   b.element_names, a.active, a.active_source
+                   b.element_names,
+                   (SELECT coalesce(list(k.entity_class_id ORDER BY l.position), [])
+                    FROM entity_element_current l
+                    JOIN entity_current k ON k.id = l.element_entity_id
+                    WHERE l.entity_id = b.entity_id),
+                   a.active, a.active_source
                  FROM entity_byname b
                  JOIN entity_details e USING (entity_id)
                  JOIN entity_class_current c ON c.name = b.class

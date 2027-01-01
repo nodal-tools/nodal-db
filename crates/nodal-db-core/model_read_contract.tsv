@@ -33,7 +33,7 @@ structure	parameters	15	v_dur_months	int32	yes
 structure	parameters	16	v_dur_micros	int64	yes
 structure	types	1	parameter_id	int64	no
 structure	types	2	value_kind	string	no
-structure	types	3	rank	int32	no
+structure	types	3	levels	int32	no
 structure	types	4	level_names	list<string>	no
 structure	types	5	level_kinds	list<string>	no
 structure	value_lists	1	id	int64	no
@@ -66,8 +66,9 @@ entities	-	3	name	string	no
 entities	-	4	description	string	yes
 entities	-	5	element_ids	list<int64>	no
 entities	-	6	element_names	list<string>	no
-entities	-	7	active	bool	yes
-entities	-	8	active_source	string	yes
+entities	-	7	element_class_ids	list<int64>	no
+entities	-	8	active	bool	yes
+entities	-	9	active_source	string	yes
 activity	-	1	entity_id	int64	no
 activity	-	2	alternative_id	int64	no
 activity	-	3	active	bool	no
@@ -113,8 +114,11 @@ values	entries	13	v_dur_months	int32	yes
 values	entries	14	v_dur_micros	int64	yes
 values	axes	1	id	int64	no
 values	axes	2	kind	string	no
-values	axes	3	texts	list<string>	yes
-values	axes	4	times	list<timestamp[us]>	yes
-values	axes	5	end_times	list<timestamp[us]>	yes
-values	axes	6	whole_numbers	list<int64>	yes
-values	axes	7	numbers	list<double>	yes
+values	axes	3	time_zone	string	yes
+values	axes	4	calendar	string	yes
+values	axes	5	crs	string	yes
+values	axes	6	texts	list<string>	yes
+values	axes	7	times	list<timestamp[us]>	yes
+values	axes	8	end_times	list<timestamp[us]>	yes
+values	axes	9	whole_numbers	list<int64>	yes
+values	axes	10	numbers	list<double>	yes

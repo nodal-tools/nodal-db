@@ -259,6 +259,9 @@ fn axes_schema() -> SchemaRef {
     schema(vec![
         ("id", DataType::Int64),
         ("kind", DataType::Utf8),
+        ("time_zone", DataType::Utf8),
+        ("calendar", DataType::Utf8),
+        ("crs", DataType::Utf8),
         ("texts", list_of(DataType::Utf8)),
         ("times", list_of(time())),
         ("end_times", list_of(time())),
@@ -761,6 +764,8 @@ fn stored_sql(kind: &str) -> &'static str {
 struct AxisRow {
     id: i64,
     kind: String,
+    /// The time zone, the calendar and the coordinate reference system.
+    meaning: [Option<String>; 3],
     length: i32,
     start_ts: Option<i64>,
     step_months: Option<i32>,
@@ -817,7 +822,7 @@ fn load_axes(
     let mut stmt = prepare(
         call,
         "SELECT id, kind, length, epoch_us(p_start_ts), p_step_months, p_step_micros,
-                p_start_int, p_step_int, p_start_dbl, p_step_dbl
+                p_start_int, p_step_int, p_start_dbl, p_step_dbl, timezone, calendar, crs
          FROM axis WHERE id = ANY(?::BIGINT[]) ORDER BY id",
     )?;
     let rows = stmt
@@ -833,6 +838,7 @@ fn load_axes(
                 step_int: r.get(7)?,
                 start_float: r.get(8)?,
                 step_float: r.get(9)?,
+                meaning: [r.get(10)?, r.get(11)?, r.get(12)?],
             })
         })?
         .filter(|row| {
@@ -884,7 +890,7 @@ fn load_axes(
             },
             (None, None) => continue,
         };
-        if out.add(row.id, &row.kind, length, keys) {
+        if out.add(&row, length, keys) {
             axes.insert(row.id, Axis { length, place });
         }
     }
@@ -917,6 +923,7 @@ fn places(positions: &[i32], length: usize) -> Option<Option<Vec<i32>>> {
 struct AxesBuilder {
     id: Int64Builder,
     kind: StringBuilder,
+    meaning: [StringBuilder; 3],
     texts: ListBuilder<StringBuilder>,
     times: ListBuilder<TimestampMicrosecondBuilder>,
     end_times: ListBuilder<TimestampMicrosecondBuilder>,
@@ -926,7 +933,7 @@ struct AxesBuilder {
 
 impl AxesBuilder {
     /// Add an axis, unless it has not as many keys as it says.
-    fn add(&mut self, id: i64, kind: &str, length: usize, keys: Keys) -> bool {
+    fn add(&mut self, row: &AxisRow, length: usize, keys: Keys) -> bool {
         let found = match &keys {
             Keys::Texts(k) => k.len(),
             Keys::Times(k) | Keys::Periods(k, _) | Keys::Whole(k) => k.len(),
@@ -935,8 +942,11 @@ impl AxesBuilder {
         if found != length {
             return false;
         }
-        self.id.append_value(id);
-        self.kind.append_value(kind);
+        self.id.append_value(row.id);
+        self.kind.append_value(&row.kind);
+        for (to, text) in self.meaning.iter_mut().zip(&row.meaning) {
+            to.append_option(text.as_ref());
+        }
         let (mut texts, mut times, mut ends, mut whole, mut numbers) =
             (false, false, false, false, false);
         match keys {
@@ -971,9 +981,13 @@ impl AxesBuilder {
     }
 
     fn finish(mut self) -> Result<Table, DbError> {
+        let [mut time_zone, mut calendar, mut crs] = self.meaning;
         let columns: Vec<ArrayRef> = vec![
             Arc::new(self.id.finish()),
             Arc::new(self.kind.finish()),
+            Arc::new(time_zone.finish()),
+            Arc::new(calendar.finish()),
+            Arc::new(crs.finish()),
             Arc::new(self.texts.finish()),
             Arc::new(self.times.finish()),
             Arc::new(self.end_times.finish()),

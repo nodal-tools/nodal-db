@@ -106,7 +106,7 @@ WHERE p.valid_to_commit IS NULL
 ORDER BY p.id";
 
 const TYPES: &str = "
-SELECT t.parameter_definition_id AS parameter_id, t.value_kind, CAST(t.rank AS INTEGER) AS rank,
+SELECT t.parameter_definition_id AS parameter_id, t.value_kind, CAST(t.rank AS INTEGER) AS levels,
        coalesce(d.names, CAST([] AS VARCHAR[])) AS level_names,
        coalesce(d.kinds, CAST([] AS VARCHAR[])) AS level_kinds
 FROM parameter_type t
@@ -235,6 +235,7 @@ WITH o AS (
 x AS (
   SELECT ee.entity_id, list(ee.element_entity_id ORDER BY ee.position) AS ids,
          list(el.name ORDER BY ee.position) AS names,
+         list(el.entity_class_id ORDER BY ee.position) AS classes,
          count(*) AS n, count(DISTINCT ee.position) AS places,
          bool_and(coalesce(el.entity_class_id = d.dimension_class_id,
                            m.member_class_id IS NOT NULL)) AS fit
@@ -255,6 +256,7 @@ n AS (
 SELECT e.id, e.entity_class_id AS class_id, e.name, e.description,
        coalesce(x.ids, CAST([] AS BIGINT[])) AS element_ids,
        coalesce(x.names, CAST([] AS VARCHAR[])) AS element_names,
+       coalesce(x.classes, CAST([] AS BIGINT[])) AS element_class_ids,
        {active},
        CASE WHEN c.id IS NULL THEN 1
             WHEN count(*) OVER (PARTITION BY e.entity_class_id, lower(e.name)) > 1 THEN 2
@@ -531,7 +533,8 @@ impl Reader {
     }
 
     /// The entities by id, of the classes named (`None`: all), with their
-    /// elements. With a scenario, `active` and `active_source` (`own`,
+    /// elements (`element_class_ids` tells which class each is of, where a
+    /// dimension takes several). With a scenario, `active` and `active_source` (`own`,
     /// `propagated`, `default`, `element`) say whether each takes part in it;
     /// an inactive one is a row like the others. Without, both are null.
     ///

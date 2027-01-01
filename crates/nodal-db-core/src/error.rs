@@ -191,6 +191,27 @@ pub enum DbError {
         limit: Option<Duration>,
     },
 
+    /// A reading function of a reader was asked for a scenario or class that
+    /// the file does not have. `name` is the name as given.
+    #[error("the database has no {} {name:?}", kind.tag())]
+    UnknownName { kind: UnknownKind, name: String },
+
+    /// The file holds something that no nodal-db write leaves, found by a
+    /// reading function of a [`crate::model_read::Reader`]: it was changed by
+    /// other means. The function gives no table rather than a wrong one; the
+    /// reader stays open.
+    ///
+    /// `names` lists every object concerned (`class.entity / parameter /
+    /// alternative` for a value; what is missing stands as `#id`), and `keys`
+    /// the values, as `(parameter_id, entity_id, alternative_id)`, when they
+    /// are values.
+    #[error("{}", inconsistent_message(*what, names))]
+    Inconsistent {
+        what: InconsistentWhat,
+        names: Vec<String>,
+        keys: Vec<(i64, i64, i64)>,
+    },
+
     /// The database file defines a macro (`kind`: "macro" or "table
     /// macro") named like a DuckDB built-in function in its `main` schema
     /// (`schema`, always "main" today), where DuckDB resolves it before the
@@ -429,6 +450,69 @@ impl NotNodalDb {
     }
 }
 
+/// What a [`DbError::UnknownName`] was to name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownKind {
+    Scenario,
+    Class,
+}
+
+impl UnknownKind {
+    /// `"scenario"` or `"class"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Scenario => "scenario",
+            Self::Class => "class",
+        }
+    }
+}
+
+/// What is wrong in a [`DbError::Inconsistent`] file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InconsistentWhat {
+    /// A parameter, entity, dimension or class set names a class (or class
+    /// set) that is not there.
+    MissingClass,
+    /// A parameter or list member names a value list that is not there.
+    MissingValueList,
+    /// A scenario names an alternative that is not there.
+    MissingAlternative,
+    /// Two entities of a class have the same name or the same elements.
+    DuplicateEntity,
+    /// An entity's elements are not those its class asks for.
+    Elements,
+    /// A value, default, type or activity whose parameter, entity (of the
+    /// parameter's class) or alternative is not there.
+    MissingOwner,
+    /// Two values for one key, or two defaults for one parameter.
+    TwoValues,
+}
+
+impl InconsistentWhat {
+    pub const ALL: [Self; 7] = [
+        Self::MissingClass,
+        Self::MissingValueList,
+        Self::MissingAlternative,
+        Self::DuplicateEntity,
+        Self::Elements,
+        Self::MissingOwner,
+        Self::TwoValues,
+    ];
+
+    /// The word of the Python attribute `what`, such as `"missing_class"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::MissingClass => "missing_class",
+            Self::MissingValueList => "missing_value_list",
+            Self::MissingAlternative => "missing_alternative",
+            Self::DuplicateEntity => "duplicate_entity",
+            Self::Elements => "elements",
+            Self::MissingOwner => "missing_owner",
+            Self::TwoValues => "two_values",
+        }
+    }
+}
+
 /// What helps with a file of another schema version
 /// ([`DbError::SchemaMismatch`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -491,6 +575,28 @@ fn unreplayable_wal_message(wal: &std::path::Path, cause: &str, operation: WalOp
             wal.display()
         ),
     }
+}
+
+fn inconsistent_message(what: InconsistentWhat, names: &[String]) -> String {
+    /// How many names a message spells out.
+    const SHOWN: usize = 10;
+    let problem = match what {
+        InconsistentWhat::MissingClass => "a class is missing that is needed by",
+        InconsistentWhat::MissingValueList => "a value list is missing that is needed by",
+        InconsistentWhat::MissingAlternative => "a scenario's alternative is missing",
+        InconsistentWhat::DuplicateEntity => "two entities have the same name or elements",
+        InconsistentWhat::Elements => "the elements are not those of the class",
+        InconsistentWhat::MissingOwner => "the parameter, entity or alternative is missing of",
+        InconsistentWhat::TwoValues => "there are two values for",
+    };
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "the database is inconsistent, which no nodal-db write leaves: {problem}: {}{more}",
+        names[..names.len().min(SHOWN)].join(", ")
+    )
 }
 
 fn not_nodal_db_message(path: &std::path::Path, reason: NotNodalDb) -> String {

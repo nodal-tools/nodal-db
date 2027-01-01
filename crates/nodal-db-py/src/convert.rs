@@ -31,10 +31,10 @@ use nodal_db_core::types::{
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, Damaged, DatabaseError, InternalError, Interrupted, NoPermission, NotNodalDb,
-    OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError, SchemaMismatch,
+    CoveredWrite, Damaged, DatabaseError, Inconsistent, InternalError, Interrupted, NoPermission,
+    NotNodalDb, OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError, SchemaMismatch,
     ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, TimeLimit,
-    UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
+    UndeclaredValueType, UnknownName, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
     WriteAndDeleteSameKey,
 };
 
@@ -120,6 +120,17 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             v.setattr("path", path.display().to_string())?;
             v.setattr("reason", reason.tag())
         }),
+        DbError::UnknownName { kind, name } => with_attributes(UnknownName::new_err(msg), |v| {
+            v.setattr("kind", kind.tag())?;
+            v.setattr("name", name)
+        }),
+        DbError::Inconsistent { what, names, keys } => {
+            with_attributes(Inconsistent::new_err(msg), |v| {
+                v.setattr("what", what.tag())?;
+                v.setattr("names", names)?;
+                v.setattr("keys", keys)
+            })
+        }
         DbError::TimeLimit { path, limit } => ended_err(TimeLimit::new_err(msg), path, Some(limit)),
         DbError::Interrupted { path, limit } => ended_err(Interrupted::new_err(msg), path, limit),
         DbError::SchemaDir { .. } => SchemaError::new_err(msg),

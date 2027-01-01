@@ -321,6 +321,14 @@ create_exception!(
 );
 create_exception!(
     nodal_db,
+    UnknownName,
+    ApiError,
+    "A reading function was asked for a scenario or class that the file does \
+     not have (DbError::UnknownName). Attributes: `kind` (\"scenario\" or \
+     \"class\") and `name`, as given."
+);
+create_exception!(
+    nodal_db,
     Damaged,
     DatabaseError,
     "DuckDB cannot read the file's content: it was cut short or overwritten \
@@ -377,6 +385,18 @@ create_exception!(
     NodalDbError,
     "Stored-data damage the core refuses to interpret, or a failed writer-internal \
      invariant (DbError::UnknownAxisKind / DbError::MalformedAxis / DbError::Internal)."
+);
+create_exception!(
+    nodal_db,
+    Inconsistent,
+    InternalError,
+    "The file holds something that no nodal-db write leaves \
+     (DbError::Inconsistent; raised by a reader's functions). Attributes: \
+     `what` (\"missing_class\", \"missing_value_list\", \
+     \"missing_alternative\", \"duplicate_entity\", \"elements\", \
+     \"missing_owner\", \"two_values\"), `names` (the objects concerned; \
+     what is missing stands as `#id`) and `keys` (for values: \
+     `(parameter_id, entity_id, alternative_id)`)."
 );
 
 // ---------------------------------------------------------------------------
@@ -2071,6 +2091,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Database>()?;
     m.add_class::<reader::Reader>()?;
     m.add_class::<reader::ArrowTable>()?;
+    m.add_class::<reader::Structure>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_identifier, m)?)?;
@@ -2117,6 +2138,7 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;
     m.add("UnreplayableWal", py.get_type::<UnreplayableWal>())?;
     m.add("NotNodalDb", py.get_type::<NotNodalDb>())?;
+    m.add("UnknownName", py.get_type::<UnknownName>())?;
     m.add("Damaged", py.get_type::<Damaged>())?;
     m.add("NoPermission", py.get_type::<NoPermission>())?;
     m.add("OutOfMemory", py.get_type::<OutOfMemory>())?;
@@ -2134,5 +2156,6 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CanonError", py.get_type::<CanonError>())?;
     m.add("ArrowError", py.get_type::<ArrowError>())?;
     m.add("InternalError", py.get_type::<InternalError>())?;
+    m.add("Inconsistent", py.get_type::<Inconsistent>())?;
     Ok(())
 }

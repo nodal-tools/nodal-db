@@ -21,7 +21,8 @@ use pyo3::types::{PyBool, PyCapsule, PyDict, PyFloat, PyInt, PyString, PyType};
 
 use nodal_db_core::error::DbError;
 use nodal_db_core::model_read::{
-    InterruptHandle, QueryValue, Reader as CoreReader, ReaderOpening, ReaderOptions, Table,
+    InterruptHandle, QueryValue, Reader as CoreReader, ReaderOpening, ReaderOptions,
+    Structure as CoreStructure, Table,
 };
 
 use crate::{db_err, ApiError, InternalError};
@@ -153,6 +154,55 @@ impl Reader {
         Ok(out)
     }
 
+    /// The classes, parameters, value lists, alternatives, scenarios and
+    /// metadata of the model, as a `Structure`: one `ArrowTable` for each.
+    fn structure(&self, py: Python<'_>) -> PyResult<Structure> {
+        run(py, &self.handle, || self.core.structure()).map(Structure)
+    }
+
+    /// The entities with their elements, as an `ArrowTable`. With a
+    /// `scenario`, `active` and `active_source` say whether each takes part in
+    /// it; an inactive one is a row like the others. `classes` is a list of
+    /// class names. Names match in any letter case; an unknown one raises
+    /// `UnknownName`.
+    #[pyo3(signature = (scenario = None, classes = None))]
+    fn entities(
+        &self,
+        py: Python<'_>,
+        scenario: Option<&str>,
+        classes: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<ArrowTable> {
+        let classes = class_names(classes)?;
+        run(py, &self.handle, || {
+            self.core.entities(scenario, refs(&classes).as_deref())
+        })
+        .map(ArrowTable)
+    }
+
+    /// What each alternative says about the activity of an entity, as an
+    /// `ArrowTable` of the stored rows. `entities(scenario)` gives the result.
+    fn activity(&self, py: Python<'_>) -> PyResult<ArrowTable> {
+        run(py, &self.handle, || self.core.activity()).map(ArrowTable)
+    }
+
+    /// One row for each stored value of every alternative, without the values
+    /// themselves, as an `ArrowTable`. With a `scenario`, `wins` marks those
+    /// that the scenario has. `classes` is a list of class names: the
+    /// parameters of these. An unknown name raises `UnknownName`.
+    #[pyo3(signature = (scenario = None, classes = None))]
+    fn value_keys(
+        &self,
+        py: Python<'_>,
+        scenario: Option<&str>,
+        classes: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<ArrowTable> {
+        let classes = class_names(classes)?;
+        run(py, &self.handle, || {
+            self.core.value_keys(scenario, refs(&classes).as_deref())
+        })
+        .map(ArrowTable)
+    }
+
     /// Run one SQL query in the reader's state and return an `ArrowTable`.
     /// `values` are bound to the `?` of the query in order: numbers, texts,
     /// truth values or `None`.
@@ -211,6 +261,32 @@ impl Reader {
     }
 }
 
+/// A list of class names from Python; one text is not taken for its letters.
+fn class_names(classes: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<String>>> {
+    let Some(classes) = classes else {
+        return Ok(None);
+    };
+    let names = match classes.is_instance_of::<PyString>() {
+        true => None,
+        false => classes.try_iter().ok(),
+    };
+    names
+        .ok_or_else(|| ApiError::new_err("classes is a list of class names, such as [\"unit\"]"))?
+        .map(|name| {
+            name?.extract().map_err(|_| {
+                ApiError::new_err("classes is a list of class names; one of them is no text")
+            })
+        })
+        .collect::<PyResult<_>>()
+        .map(Some)
+}
+
+fn refs(names: &Option<Vec<String>>) -> Option<Vec<&str>> {
+    names
+        .as_ref()
+        .map(|names| names.iter().map(String::as_str).collect())
+}
+
 /// The values for the `?` of a query.
 fn query_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<QueryValue>> {
     if values.is_instance_of::<PyString>() {
@@ -243,6 +319,48 @@ fn query_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<QueryValue>> {
     }
     Ok(out)
 }
+
+/// What a model is made of, besides its entities and values: one
+/// `ArrowTable` for each kind of object, by `Reader.structure()`.
+#[pyclass(module = "nodal_db", frozen)]
+pub(crate) struct Structure(CoreStructure);
+
+macro_rules! tables {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        #[pymethods]
+        impl Structure {
+            $($(#[$doc])* #[getter] fn $name(&self) -> ArrowTable {
+                ArrowTable(self.0.$name.clone())
+            })*
+
+            fn __repr__(&self) -> String {
+                let tables = self.0.tables().map(|(n, t)| format!("{n}: {} rows", t.num_rows()));
+                format!("Structure({})", tables.join(", "))
+            }
+        }
+    };
+}
+
+tables!(
+    /// The classes with their dimensions.
+    classes,
+    /// The class sets: dimensions that take entities of several classes.
+    class_sets,
+    /// The parameters of every class, each with its default value.
+    parameters,
+    /// The value types a parameter declares.
+    types,
+    /// The lists of allowed values.
+    value_lists,
+    /// What the value lists hold.
+    list_members,
+    /// The alternatives.
+    alternatives,
+    /// The scenarios with their alternatives; the last one wins.
+    scenarios,
+    /// The name and value pairs of the metadata.
+    metadata,
+);
 
 /// A table in Arrow's memory form. `polars.DataFrame(t)`, `pyarrow.table(t)`
 /// and every other library that knows the Arrow PyCapsule interface take it

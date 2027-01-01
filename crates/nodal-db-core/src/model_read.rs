@@ -17,12 +17,16 @@
 //! use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions};
 //! # fn main() -> Result<(), nodal_db_core::error::DbError> {
 //! let reader = Reader::open("model.duckdb".as_ref(), ReaderOptions::default())?;
-//! println!("commit {}", reader.head_commit());
-//! let table = reader.query(
-//!     "SELECT entity_byname FROM entity_details WHERE class_name = ?",
+//! let structure = reader.structure()?;
+//! println!("{} classes", structure.classes.num_rows());
+//! let units = reader.entities(Some("high demand"), Some(&["unit"]))?;
+//! println!("{} units", units.num_rows());
+//! // For what the functions leave out:
+//! let located = reader.query(
+//!     "SELECT entity FROM entity_details WHERE class = ? AND lat IS NOT NULL",
 //!     &[QueryValue::Text("unit".into())],
 //! )?;
-//! println!("{} entities", table.num_rows());
+//! println!("{} on the map", located.num_rows());
 //! # Ok(())
 //! # }
 //! ```
@@ -38,8 +42,7 @@
 //!   child cannot use it and opens its own; the parent's stays as it was.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use duckdb::arrow::datatypes::SchemaRef;
@@ -49,8 +52,13 @@ use duckdb::types::{ToSql, ToSqlOutput, Value};
 use crate::compaction::{is_current_schema_version, SCHEMA_VERSION};
 use crate::conn::{assert_min_version, has_commit_table, head_on, require_db_file, utf8_path};
 use crate::error::{DbError, NotNodalDb, SchemaRemedy};
-use crate::read_surface::{check_on, install_overlay, is_one_query, SurfaceStatus};
+use crate::read_surface::{
+    check_on, drop_overlay, install_overlay, is_one_query, SurfaceObject, SurfaceStatus,
+};
 use crate::reader::{Call, Control, Session};
+
+mod functions;
+pub use functions::Structure;
 
 /// How a [`Reader`] opens the file and how much it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +166,7 @@ impl ReaderOpening {
             session,
             path,
             state,
-            own_surface: AtomicBool::new(false),
+            copies: Mutex::default(),
         })
     }
 }
@@ -226,10 +234,20 @@ pub struct Reader {
     session: Session,
     path: PathBuf,
     state: FileState,
-    /// The connection has this build's whole read surface
-    /// ([`Reader::use_own_surface`]).
-    own_surface: AtomicBool,
+    copies: Mutex<Copies>,
 }
+
+/// Which views and macros of this build the connection has.
+#[derive(Default)]
+struct Copies {
+    /// All of them: the file's own, or temporary copies over them.
+    whole: bool,
+    /// Temporary copies of what the activation rule needs.
+    activation: Vec<&'static SurfaceObject>,
+}
+
+/// The macros that [`Reader::entities`] and [`Reader::value_keys`] call.
+const ACTIVATION: &[&str] = &["entity_activation_resolved_in", "entity_inactive_in"];
 
 impl Reader {
     /// Open `path`, waiting [`ReaderOptions::wait`] while it is in use.
@@ -286,14 +304,35 @@ impl Reader {
     /// few tenths of a second, which is why only the calls that may need any
     /// view at all ask for them, and only on such a file.
     fn use_own_surface(&self, call: &Call<'_>) -> Result<(), DbError> {
-        // The calls run one after another.
-        if !self.own_surface.load(Ordering::Relaxed) {
+        let mut copies = self.copies();
+        if !copies.whole {
             if check_on(call.conn)?.status != SurfaceStatus::Current {
+                // A copy that is there already would be in the way.
+                drop_overlay(call.conn, &copies.activation)?;
+                copies.activation.clear();
                 install_overlay(call.conn, None)?;
+                copies.activation = crate::read_surface::surface().closure(ACTIVATION);
             }
-            self.own_surface.store(true, Ordering::Relaxed);
+            copies.whole = true;
         }
         Ok(())
+    }
+
+    /// Make sure, once per reader, that the connection has temporary copies
+    /// of this build's activation macros (some 15 ms). Not the file's own,
+    /// whatever version it says it has: a reading function gives the same
+    /// answer on every file.
+    fn use_activation(&self, call: &Call<'_>) -> Result<(), DbError> {
+        let mut copies = self.copies();
+        if copies.activation.is_empty() {
+            copies.activation = install_overlay(call.conn, Some(ACTIVATION))?;
+        }
+        Ok(())
+    }
+
+    /// Never waited for: the calls run one after another.
+    fn copies(&self) -> MutexGuard<'_, Copies> {
+        self.copies.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Run one SQL query in the reader's state, with `values` for its `?`
@@ -315,18 +354,23 @@ impl Reader {
         }
         self.session.call(|call| {
             self.use_own_surface(call)?;
-            let mut stmt = call.conn.prepare(sql)?;
-            let arrow = stmt.query_arrow(duckdb::params_from_iter(values))?;
-            let schema = arrow.get_schema();
-            let mut batches = Vec::new();
-            for batch in arrow {
-                // The conversion to Arrow is not DuckDB's to interrupt.
-                call.check()?;
-                batches.push(batch);
-            }
-            Ok(Table { schema, batches })
+            run(call, sql, values)
         })
     }
+}
+
+/// Run one query and take its whole result.
+fn run(call: &Call<'_>, sql: &str, values: &[QueryValue]) -> Result<Table, DbError> {
+    let mut stmt = call.conn.prepare(sql)?;
+    let arrow = stmt.query_arrow(duckdb::params_from_iter(values))?;
+    let schema = arrow.get_schema();
+    let mut batches = Vec::new();
+    for batch in arrow {
+        // The conversion to Arrow is not DuckDB's to interrupt.
+        call.check()?;
+        batches.push(batch);
+    }
+    Ok(Table { schema, batches })
 }
 
 /// A value for a `?` of [`Reader::query`].

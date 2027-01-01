@@ -203,9 +203,9 @@ except TypeError as e:
 
 def test_everything_but_four_methods_works_without_pyarrow(tmp_path):
     examples = re.findall(r"^```python\n(.*?)^```", PAGE.read_text("utf-8"), re.MULTILINE | re.DOTALL)
-    done = subprocess.run([sys.executable, "-c", WITHOUT_PYARROW], input="# next".join(examples),
-                          cwd=tmp_path, capture_output=True, text=True, encoding="utf-8",
-                          check=False)
+    done = subprocess.run([sys.executable, "-X", "utf8", "-c", WITHOUT_PYARROW],
+                          input="# next".join(examples), cwd=tmp_path, capture_output=True,
+                          text=True, encoding="utf-8", check=False)
     assert done.returncode == 0, done.stderr
     *_, status, query, parameter, values, defaults, wrong = done.stdout.strip().splitlines()
     assert status == "current True"

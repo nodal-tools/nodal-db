@@ -148,6 +148,7 @@ fn create_rename_alternative() {
             |r| r.get(0),
         )
         .unwrap();
+    drop(conn);
     assert_eq!(stored_name, "WET_YEAR");
     assert_eq!(
         q1(
@@ -392,6 +393,7 @@ fn same_commit_create_then_case_only_rename_is_in_place() {
         )
         .unwrap();
     assert_eq!((name.as_str(), version), ("FOO", 1));
+    drop(conn);
     assert_eq!(closed(&db, "alternative"), 0);
 }
 

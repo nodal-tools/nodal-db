@@ -418,6 +418,7 @@ fn every_form_of_a_path_works() {
         text.to_lowercase(),
         format!("\\\\?\\{text}"),
     ];
+    let of_the_drive = forms.len();
     if Path::new(&share).exists() {
         forms.push(share);
     } else {
@@ -427,8 +428,14 @@ fn every_form_of_a_path_works() {
         let db = Path::new(form);
         write(db, &format!("a{n}")).unwrap_or_else(|e| panic!("{form}: {e}"));
         let reader = open(db);
-        // The same file to this program, whatever it is called.
-        assert!(matches!(open_err(&plain), DbError::Busy { .. }), "{form}");
+        // The same file to this program, whatever it is called. A share has
+        // a name of its own; there the lock of the file itself, which holds
+        // within one program too, keeps the writers out.
+        if n < of_the_drive {
+            assert!(matches!(open_err(&plain), DbError::Busy { .. }), "{form}");
+        }
+        let e = write(&plain, "no").unwrap_err();
+        assert!(matches!(e, DbError::Busy { .. }), "{form}: {e:?}");
         drop(reader);
         compaction::compact(db).unwrap_or_else(|e| panic!("{form}: {e}"));
         let to = PathBuf::from(format!("{form}.{n}.duckdb"));

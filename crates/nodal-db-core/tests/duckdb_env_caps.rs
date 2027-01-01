@@ -12,6 +12,9 @@
 //! entry cannot make it pass vacuously. An empty value is the explicit
 //! opt-out (`just full`'s release-build guard step runs uncapped that way:
 //! DuckDB ignores a value it cannot parse); then there is nothing to check.
+//!
+//! Linux only: elsewhere DuckDB does not read `SLURM_CPUS_ON_NODE`.
+#![cfg(target_os = "linux")]
 
 use nodal_db_core::conn::with_read;
 use nodal_db_core::schema_init::init_schema_with_default;

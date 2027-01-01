@@ -11,6 +11,8 @@
 //! `Database` holds the PATH only — never a connection. Every method opens,
 //! works, and closes inside the core (per-operation connections), so a
 //! long-lived `Database` object in a notebook can never starve a writer.
+//! `Reader` (`reader.rs`) is the one object that holds the file, between
+//! calls too, and its time limit bounds that.
 //!
 //! ## GIL / reentrancy (template programs)
 //! Every entry point releases the GIL (`py.detach`) around the core call, so
@@ -52,6 +54,8 @@ use nodal_db_core::verbs;
 
 mod convert;
 use convert::*;
+
+mod reader;
 
 // ---------------------------------------------------------------------------
 // The exception hierarchy (error taxonomy: one Python class per DbError
@@ -392,7 +396,8 @@ use nodal_db_core::schema_init::EMBEDDED_SCHEMA;
 /// connection.** Every method opens a fresh per-operation connection inside
 /// the core and closes it before returning — keeping
 /// a `Database` object alive is free and never blocks anyone. There is no
-/// `close()` because there is nothing to close.
+/// `close()` because there is nothing to close. The one object that holds the
+/// file is the `Reader` that `reader()` opens.
 #[pyclass(module = "nodal_db", frozen)]
 struct Database {
     path: PathBuf,
@@ -514,6 +519,48 @@ impl Database {
             schema,
         ));
         reader.into_pyarrow(py)
+    }
+
+    /// Open the file for reading a whole model: a `Reader`, one read-only
+    /// connection on which every call sees the same state. Use it in a
+    /// `with` block, which closes it:
+    ///
+    /// ```python
+    /// with db.reader() as r:
+    ///     table = polars.DataFrame(r.query("SELECT * FROM entity_details"))
+    /// ```
+    ///
+    /// Until it is closed nobody can write the file, and every other call of
+    /// this program on the file raises `Busy` (`holder == "this_program"`)
+    /// after 1.9 s. Do not open the file with the `duckdb` module in the
+    /// same program meanwhile, not even to read it: closing it there ends
+    /// this program's lock on the file (Linux), and another program could
+    /// write under the reader.
+    ///
+    /// - `wait`: seconds to wait for a file that is in use, then `Busy`
+    ///   (0: one try).
+    /// - `time_limit`: seconds from the opening to the close, your own work
+    ///   in the block included. When it ends, the running query is stopped
+    ///   and the file released, also when no call runs; later calls raise
+    ///   `TimeLimit`. `None` is no limit.
+    /// - `threads`: DuckDB's threads; 1 is as fast for reading a model.
+    /// - `memory_limit`: DuckDB's text, such as `"4GiB"`. A query that needs
+    ///   more raises `OutOfMemory`; nothing is spilled to disk.
+    ///
+    /// A file with an older read surface is read through this build's views,
+    /// without a warning. A file of another schema version is refused
+    /// (`SchemaMismatch`, whose `remedy` says what helps).
+    #[pyo3(signature = (*, wait = 2.0, time_limit = Some(600.0), threads = 1,
+                        memory_limit = None))]
+    fn reader(
+        &self,
+        py: Python<'_>,
+        wait: f64,
+        time_limit: Option<f64>,
+        threads: u64,
+        memory_limit: Option<String>,
+    ) -> PyResult<reader::Reader> {
+        reader::Reader::open(py, &self.path, wait, time_limit, threads, memory_limit)
     }
 
     /// Read one parameter (all entities of one class/parameter/alternative)
@@ -2022,6 +2069,8 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let commit = nodal_db_core::schema_init::BUILD_COMMIT;
     m.add("__build_commit__", (!commit.is_empty()).then_some(commit))?;
     m.add_class::<Database>()?;
+    m.add_class::<reader::Reader>()?;
+    m.add_class::<reader::ArrowTable>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_identifier, m)?)?;

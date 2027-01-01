@@ -64,7 +64,7 @@ The first build compiles the bundled DuckDB: about 4 minutes on a
 The Python skin is tested from the outside, through a built wheel:
 
 ```bash
-cd crates/nodal-db-py && maturin develop && pip install pytest 'duckdb>=2.0'
+cd crates/nodal-db-py && maturin develop && pip install pytest 'duckdb>=2.0' polars
 pytest crates/nodal-db-py/tests        # the skin
 pytest python/tests                    # the Spine importer (needs spinedb_api)
 ```

@@ -50,7 +50,8 @@ Changelog = "https://github.com/nodal-tools/nodal-db/blob/main/CHANGELOG.md"
 # `>=2.0` because the core writes the native DuckDB 2.0 storage format: a 1.x
 # client cannot open the file at all, so the test would fail on a storage
 # error instead of proving the lock.
-test = ["pytest", "duckdb>=2.0"]
+# `polars` takes the reader's tables in a process without pyarrow.
+test = ["pytest", "duckdb>=2.0", "polars"]
 
 [tool.maturin]
 module-name = "nodal_db"

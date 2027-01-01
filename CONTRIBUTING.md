@@ -28,9 +28,12 @@ You need:
 - [`just`](https://github.com/casey/just) for the task recipes in
   `justfile`, and [`maturin`](https://www.maturin.rs) to build the
   Python skin.
-- On Windows, a checkout with git symlinks enabled (`git config
-  core.symlinks true`, with Developer Mode on): `crates/nodal-db-core/schema`
-  and each crate's `LICENSE` are symlinks.
+- On Windows, the C++ compiler of Visual Studio (the Build Tools are
+  enough) and nothing else: an ordinary checkout will do. The one link of
+  the repository, `crates/nodal-db-core/schema`, may be a text file there;
+  the core's build script then takes `schema/` itself. Where this guide says
+  `.venv/bin/python`, read `.venv\Scripts\python`; the recipes of the
+  `justfile` need a Unix shell.
 - Optionally [`sccache`](https://github.com/mozilla/sccache): with it,
   rebuilding the bundled DuckDB in a new target directory takes seconds
   instead of minutes.

@@ -1,0 +1,4 @@
+# The same bytes in every checkout: fixtures, embedded SQL and hashed test
+# vectors are compared byte by byte.
+* text=auto eol=lf
+*.gz binary

@@ -7,7 +7,7 @@ name = "nodal-db"
 description = "Read and write nodal-db files: versioned modelling data in DuckDB, with append-only history and plain-SQL reads."
 readme = "README.md"
 requires-python = ">=3.11"
-# PEP 639. LICENSE is a symlink to the repository root's licence text, so
+# PEP 639. LICENSE is a copy of the repository root's licence text, so
 # the sdist and every wheel carry it (dist-info/licenses/LICENSE).
 license = "EUPL-1.2"
 license-files = ["LICENSE"]

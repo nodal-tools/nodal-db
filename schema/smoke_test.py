@@ -2879,7 +2879,7 @@ def contract_gate_checks(gen_schema):
     stable object, a changed parameter list and a removed mirror need a
     contract_major bump; a changed mirror needs a SCHEMA_VERSION bump;
     appended columns, new objects and advisory changes pass."""
-    text = gen_schema.CONTRACT_TSV.read_text()
+    text = gen_schema.CONTRACT_TSV.read_text(encoding="utf-8")
     major, sv, objs = gen_schema.parse_contract(text)
     check("contract gate: the committed listing parses (header and objects)",
           major is not None and sv == schema_build.SCHEMA_VERSION and len(objs) > 100,

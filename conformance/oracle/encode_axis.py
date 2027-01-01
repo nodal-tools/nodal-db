@@ -187,7 +187,7 @@ def _inject_nan(axis: dict) -> dict:
 
 
 def check_vector(path: pathlib.Path) -> None:
-    vector = json.loads(path.read_text())
+    vector = json.loads(path.read_text(encoding="utf-8"))
     name = path.name
     desc = vector.get("description", "")
 

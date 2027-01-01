@@ -53,7 +53,7 @@ def main() -> int:
     hashes = {}
     failures = 0
     for path in paths:
-        vec = json.loads(path.read_text())
+        vec = json.loads(path.read_text(encoding="utf-8"))
         h = xxhash.xxh3_64_intdigest(payload(vec), seed=0)
         hashes[path.stem] = h
         want = vec.get("expected_hash_u64")
@@ -66,7 +66,7 @@ def main() -> int:
         else:
             print(f"ok   {path.name}")
     for path in paths:
-        vec = json.loads(path.read_text())
+        vec = json.loads(path.read_text(encoding="utf-8"))
         other = vec.get("same_hash_as")
         if other is not None and hashes[path.stem] != hashes.get(other):
             print(f"FAIL {path.name}: hash differs from {other}'s")

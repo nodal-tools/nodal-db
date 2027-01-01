@@ -348,8 +348,9 @@ fn a_waiting_write_goes_on_when_the_reader_closes() {
 }
 
 /// A second connection of this program, when closed, takes the lock away
-/// (Linux), so the file can change under the reader. Every call then fails.
+/// (Unix), so the file can change under the reader. Every call then fails.
 #[test]
+#[cfg(unix)]
 fn a_file_changed_under_the_reader_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let db = new_db(dir.path(), "m.duckdb");

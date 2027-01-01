@@ -423,6 +423,8 @@ direction (for an editor's entity table and network graph), none of which blocks
 
 ### Fixed
 
+- `preview_purge` of an empty list is an empty preview; it was a parser error.
+
 - **Scenario resolution no longer computes every scenario to answer for
   one, nor re-reads every edge per nesting level** (same results).
   `entity_activation_in`, `resolved_value_rows`, `scenario_contents` and

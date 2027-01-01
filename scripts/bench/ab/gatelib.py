@@ -43,7 +43,12 @@ class ConfigError(Exception):
 
 
 class WrongResult(Exception):
-    """A result check failed in an arm, or the arms' digests differ."""
+    """A result check failed in an arm, or the arms' digests differ. `what`
+    names the arm and the kind of the failure for the verdict's label."""
+
+    def __init__(self, msg, what="arms differ"):
+        super().__init__(msg)
+        self.what = what
 
 
 class HarnessError(Exception):
@@ -630,17 +635,17 @@ def gate_metric(metric, sampler, plan, rng, load_fn, log=None):
                   and run["ratio"] <= metric.threshold + float(metric.layout_floor)):
                 res["label"] = "FAIL (<= layout floor)"
     except WrongResult as e:
-        _wrong(res, str(e))
+        _wrong(res, e)
     except HarnessError as e:
         res.update(verdict=ERROR, error=str(e))
     res.setdefault("label", res["verdict"])
     return res
 
 
-def _wrong(res, msg):
+def _wrong(res, e):
     for k in ("ratio", "ci", "base_median", "cand_median", "pairs"):
         res.pop(k, None)
-    res.update(verdict=WRONG, label=WRONG, error=msg)
+    res.update(verdict=WRONG, label=f"{WRONG} ({e.what})", error=str(e))
 
 
 def apply_allows(results, allows):

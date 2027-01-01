@@ -586,10 +586,12 @@ class ResultChecks(unittest.TestCase):
     def test_harness_check_failure_is_wrong_result(self):
         def sampler(arm):
             if arm == "cand":
-                raise g.WrongResult("cand: CHECK FAILED: read-back: 11 rows, expected 10")
+                raise g.WrongResult("cand: CHECK FAILED: read-back: 11 rows, expected 10",
+                                    "cand: numbers")
             return 100.0, {}
         r = g.gate_metric(metric(), sampler, PLAN, random.Random(1), flat_load)
         self.assertEqual(r["verdict"], g.WRONG)
+        self.assertEqual(r["label"], "WRONG RESULT (cand: numbers)")
         self.assertNotIn("ratio", r)
 
     def test_size_metric(self):

@@ -38,7 +38,7 @@ use nodal_db_core::model_read::{Reader, ReaderOptions, Table, PART_SIZE};
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::types::{StructuralChange, WriteOptions};
 
-use crate::check::{check, check_rows, elapsed_ms, median, query_failed, Sample};
+use crate::check::{check, check_rows, elapsed_ms, fail_as, median, query_failed, Sample};
 use crate::longbig::status_kib;
 
 const UNITS: usize = 300;
@@ -290,15 +290,14 @@ fn against_query(
         }
         slow.push(format!("{own:.0} ms against {query:.0} ms"));
     }
-    check(
-        slow.is_empty(),
-        &format!("time over 1.1 x query three times: {}", slow.join(", ")),
-    );
+    if !slow.is_empty() {
+        let slow = slow.join(", ");
+        fail_as("time", &format!("over 1.1 x query three times: {slow}"));
+    }
     let found = format!("{mib:.0} MiB; query: {query_mib:.0} MiB");
-    check(
-        mib <= 150.0 && (query_mib == 0.0 || mib <= 1.1 * query_mib),
-        &format!("memory over 150 MiB or 1.1 x query: {found}"),
-    );
+    if mib > 150.0 || (query_mib > 0.0 && mib > 1.1 * query_mib) {
+        fail_as("memory", &format!("over 150 MiB or 1.1 x query: {found}"));
+    }
     let mut sample = Sample::new(median(ms));
     for (name, (rows, sum)) in ["scalars", "entries", "series"].into_iter().zip(content) {
         if rows > 0 {

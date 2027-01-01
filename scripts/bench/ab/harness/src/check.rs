@@ -6,7 +6,8 @@
 //! prints the digest as `digest k=v ...` and the value on the last line;
 //! the runner requires the two arms' digests to be equal on every sample.
 //!
-//! A failed fixed check prints `CHECK FAILED: ...` and exits with
+//! A failed fixed check prints `CHECK FAILED (numbers): ...`, a breached bound
+//! on time or memory `(time)` or `(memory)` ([`fail_as`]), and exits with
 //! [`CHECK_FAILED_EXIT`]; the runner turns that into WRONG RESULT (exit 4),
 //! never a ratio. A query or core call that errors instead prints
 //! `QUERY FAILED: ...` and exits with [`QUERY_FAILED_EXIT`] (ERROR, exit 3).
@@ -63,7 +64,13 @@ pub fn injection() -> Option<String> {
 }
 
 pub fn fail(msg: &str) -> ! {
-    eprintln!("CHECK FAILED: {msg}");
+    fail_as("numbers", msg)
+}
+
+/// `kind`: what did not hold, for the verdict: the `numbers`, or a bound on
+/// `time` or `memory` that a metric holds within its arm.
+pub fn fail_as(kind: &str, msg: &str) -> ! {
+    eprintln!("CHECK FAILED ({kind}): {msg}");
     cleanup();
     std::process::exit(CHECK_FAILED_EXIT)
 }

@@ -88,6 +88,7 @@ import filecmp
 import json
 import os
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -332,7 +333,9 @@ def build_fixtures(cfg, metrics, arms, work, scale):
 def parse_sample(arm, metric, proc):
     if proc.returncode == gatelib.CHECK_FAILED_EXIT:
         why = [ln for ln in proc.stderr.splitlines() if ln.startswith("CHECK FAILED")]
-        raise gatelib.WrongResult(f"{arm}: " + (why[-1] if why else "result check failed"))
+        kind = re.match(r"CHECK FAILED \((\w+)\)", why[-1]) if why else None
+        raise gatelib.WrongResult(f"{arm}: " + (why[-1] if why else "result check failed"),
+                                  f"{arm}: {kind[1] if kind else 'numbers'}")
     if proc.returncode == gatelib.QUERY_FAILED_EXIT:
         why = [ln for ln in proc.stderr.splitlines() if ln.startswith("QUERY FAILED")]
         raise gatelib.HarnessError(f"{arm}: " + (why[-1] if why else "a query failed")[:600])
@@ -740,6 +743,8 @@ def gate(a):
         ratio = (f"{r['ratio']:.3f} [{r['ci'][0]:.3f}, {r['ci'][1]:.3f}]"
                  if "ratio" in r else "-")
         log(f"{m.id:32} {ratio:26} T={m.threshold:.2f}  {r['label']}  ({r['wall_s']:.0f} s)")
+        if r.get("error"):
+            log(f"  {m.id}: {r['error']}")
     order = {m.id: i for i, m in enumerate(cfg.metrics.values())}
     results.sort(key=lambda r: order.get(r["metric"], 0))
     gatelib.apply_allows(results, allows)

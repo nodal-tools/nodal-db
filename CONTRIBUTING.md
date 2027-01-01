@@ -375,7 +375,7 @@ as long as its name starts with `wr_`.
 | 1 | FAIL | a confirmed regression |
 | 2 | INCONCLUSIVE / FLAKY / LOAD-DRIFT | undecided after 21 pairs; a FAIL the rerun did not confirm; the host load changed > 2x twice. Look, rerun on a quieter host |
 | 3 | ERROR | a build or harness error, or a refused start |
-| 4 | WRONG RESULT | a result check failed or the arms' results differ; overrides everything |
+| 4 | WRONG RESULT (arm: kind) | a result check failed (`numbers`), an arm broke a bound that its metric holds (`time`, `memory`; the numbers are right), or the arms' results differ; overrides everything |
 
 `SKIPPED (base lacks X)`: the metric needs an API one of the revisions does
 not have (`scripts/bench/ab/capabilities.toml`, detected in the source).

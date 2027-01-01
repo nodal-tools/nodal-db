@@ -362,7 +362,8 @@ note = "entity_activation_in('s_7') + scenario_contents('s_7'), ~10 % of the ent
 # rd_model_values also holds its bounds within the arm: no slower than 1.1 x
 # and no more memory than 1.1 x the same content read by `Reader::query`
 # from the narrow views, and at most 150 MiB above the start. A breach is
-# reported as WRONG RESULT with the numbers.
+# reported as WRONG RESULT with the arm and `time` or `memory`; one of the
+# content says `numbers`.
 
 [metric.rd_model_keys]
 class = "hot"

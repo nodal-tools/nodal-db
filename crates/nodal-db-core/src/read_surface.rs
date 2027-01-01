@@ -62,7 +62,10 @@ const VERSION_FILE: &str = "130_read_surface.sql";
 
 /// The committed list of retired surface names (dropped from older files by
 /// the refresh, so a removed object never lingers with a stale body).
-static RETIRED_NAMES: &str = include_str!("../schema/read_surface_retired.txt");
+static RETIRED_NAMES: &str = include_str!(concat!(
+    env!("NODAL_DB_SCHEMA_DIR"),
+    "/read_surface_retired.txt"
+));
 
 // ---------------------------------------------------------------------------
 // Versions and status

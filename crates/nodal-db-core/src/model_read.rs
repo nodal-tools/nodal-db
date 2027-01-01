@@ -161,7 +161,10 @@ impl ReaderOpening {
                 "time_limit must be longer than 0 (or none for no limit)".into(),
             ));
         }
-        if utf8_path(&path)?.contains('?') {
+        let name = utf8_path(&path)?;
+        // The `?` of Windows' long form of a path is no part of a name.
+        let long = name.strip_prefix(r"\\?\").filter(|_| cfg!(windows));
+        if long.unwrap_or(name).contains('?') {
             return Err(DbError::Api(format!(
                 "the database path {:?} contains a '?', which DuckDB cannot open; rename it",
                 path.display().to_string()
@@ -474,7 +477,12 @@ mod tests {
     #[test]
     fn a_temporary_table_does_not_take_the_place_of_one_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("a \"b\".duckdb");
+        // A name that SQL needs in quotes; Windows has none with `"`.
+        let db = dir.path().join(if cfg!(windows) {
+            "a 'b' ä.duckdb"
+        } else {
+            "a \"b\".duckdb"
+        });
         let changes = ["a", "b"].map(|name| crate::types::StructuralChange::CreateScenario {
             name: name.into(),
             description: None,

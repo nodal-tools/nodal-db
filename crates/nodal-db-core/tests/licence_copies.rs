@@ -9,6 +9,9 @@ fn every_crate_has_the_repositorys_licence() {
     let text = std::fs::read(root.join("LICENSE")).unwrap();
     for name in ["nodal-db-core", "nodal-db-cli", "nodal-db-py"] {
         let copy = std::fs::read(root.join("crates").join(name).join("LICENSE")).unwrap();
-        assert!(copy == text, "crates/{name}/LICENSE is not a copy of LICENSE");
+        assert!(
+            copy == text,
+            "crates/{name}/LICENSE is not a copy of LICENSE"
+        );
     }
 }

@@ -382,6 +382,65 @@ fn a_file_changed_under_the_reader_is_an_error() {
     open(&db).structure().unwrap();
 }
 
+/// On Windows no second connection comes about, in this program either, and
+/// one who only reads the file changes nothing.
+#[test]
+#[cfg(windows)]
+fn nobody_can_change_the_file_under_the_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = new_db(dir.path(), "m.duckdb");
+    let r = open(&db);
+    std::fs::read(&db).unwrap();
+    assert!(says_busy(&Connection::open(&db).unwrap_err().to_string()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db)
+        .unwrap_err();
+    r.structure().unwrap();
+    assert_eq!(another_program_finds_it(&db), "busy");
+}
+
+/// One file under every form of its path: written, read, compacted (the
+/// source is attached by its path) and extracted.
+#[test]
+#[cfg(windows)]
+fn every_form_of_a_path_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Työn kansio, 2 'x' データ");
+    std::fs::create_dir(&folder).unwrap();
+    let plain = new_db(&folder, "malli 1.duckdb");
+    let text = plain.to_str().unwrap();
+    let (drive, rest) = text.split_once(":\\").unwrap();
+    let share = format!("\\\\localhost\\{drive}$\\{rest}");
+    let mut forms = vec![
+        text.to_owned(),
+        text.replace('\\', "/"),
+        text.to_lowercase(),
+        format!("\\\\?\\{text}"),
+    ];
+    if Path::new(&share).exists() {
+        forms.push(share);
+    } else {
+        eprintln!("no share of the drive here: no UNC path tried");
+    }
+    for (n, form) in forms.iter().enumerate() {
+        let db = Path::new(form);
+        write(db, &format!("a{n}")).unwrap_or_else(|e| panic!("{form}: {e}"));
+        let reader = open(db);
+        // The same file to this program, whatever it is called.
+        assert!(matches!(open_err(&plain), DbError::Busy { .. }), "{form}");
+        drop(reader);
+        compaction::compact(db).unwrap_or_else(|e| panic!("{form}: {e}"));
+        let to = PathBuf::from(format!("{form}.{n}.duckdb"));
+        let opts = extract::ExtractOpts {
+            user: "t",
+            ..Default::default()
+        };
+        extract::extract(db, &to, &opts).unwrap_or_else(|e| panic!("{form}: {e}"));
+        assert!(api::head_commit(&to).unwrap() > 0);
+    }
+}
+
 #[test]
 fn a_panic_and_a_failed_opening_release_the_file() {
     let dir = tempfile::tempdir().unwrap();

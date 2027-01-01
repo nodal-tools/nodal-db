@@ -477,8 +477,29 @@ enum EngineError {
     NewerDuckdb,
     ForeignWal,
     Damaged,
+    /// On Windows; the system's own text says why.
+    CannotRead,
     OutOfMemory,
     Other,
+}
+
+/// DuckDB on Windows, before the place and the number of the bytes.
+const READ_FAILED: &str = "(error in ReadFile(location: ";
+
+/// Does this error of a failed read ([`READ_FAILED`]) come from a file that
+/// ends too early? Told by its size, as the reason is in the user's language.
+fn read_past_the_end(path: &Path, text: &str) -> bool {
+    let number = |text: &str| -> Option<u64> {
+        let digits = text.split(|c: char| !c.is_ascii_digit()).next()?;
+        digits.parse().ok()
+    };
+    let end = || {
+        let (_, place) = text.split_once(READ_FAILED)?;
+        let (_, bytes) = place.split_once(", nr_bytes: ")?;
+        number(place)?.checked_add(number(bytes)?)
+    };
+    let size = std::fs::metadata(path).map(|m| m.len());
+    end().is_some_and(|end| size.is_ok_and(|size| size < end))
 }
 
 fn engine_error(text: &str) -> EngineError {
@@ -511,6 +532,8 @@ fn engine_error(text: &str) -> EngineError {
         "Could not read enough bytes from file",
     ]) {
         EngineError::Damaged
+    } else if has(&[READ_FAILED]) {
+        EngineError::CannotRead
     } else {
         EngineError::Other
     }
@@ -586,7 +609,8 @@ fn sort_query_error(path: &Path, e: duckdb::Error) -> DbError {
                 operation: WalOperation::Read,
             }
         }
-        EngineError::Damaged => DbError::Damaged { path, cause },
+        EngineError::CannotRead if !read_past_the_end(&path, &cause) => DbError::Duckdb(e),
+        EngineError::Damaged | EngineError::CannotRead => DbError::Damaged { path, cause },
         EngineError::OutOfMemory => DbError::OutOfMemory { path, cause },
         EngineError::LockBusy | EngineError::CannotOpen | EngineError::Other => DbError::Duckdb(e),
     }
@@ -634,6 +658,22 @@ mod tests {
         session.close();
         assert!(session.control.state().file.is_some());
         drop(session);
+    }
+
+    #[test]
+    fn a_read_past_the_end_is_told_by_the_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("m.duckdb");
+        std::fs::write(&file, [0; 100]).unwrap();
+        let text = |place: u64| {
+            format!(
+                "IO Error: Could not read file \"m.duckdb\" (error in \
+                 ReadFile(location: {place}, nr_bytes: 50)): Tiedoston loppu.\r\n"
+            )
+        };
+        assert_eq!(engine_error(&text(50)), EngineError::CannotRead);
+        assert!(!read_past_the_end(&file, &text(50)));
+        assert!(read_past_the_end(&file, &text(51)));
     }
 
     /// The texts of DuckDB 2.0.0. Those that a test can provoke are checked

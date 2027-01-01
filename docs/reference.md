@@ -117,7 +117,7 @@ for what that means for writers.
 |---|---|
 | `wait` | Seconds to wait for a file that is in use, with a try every 50 ms; then `Busy`. `0` tries once. |
 | `time_limit` | Seconds from the opening to the close, your own work in the block included. When it ends, the running query is stopped and the file released; later calls raise `TimeLimit`. `None`: no limit. |
-| `threads` | DuckDB's threads. |
+| `threads` | DuckDB's threads, 1 to 1024. |
 | `memory_limit` | DuckDB's text, such as `"4GiB"`. A query that needs more raises `OutOfMemory`; nothing is spilled to disk. |
 
 | Attribute or method | What it is |

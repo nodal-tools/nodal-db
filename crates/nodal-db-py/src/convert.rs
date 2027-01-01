@@ -520,10 +520,15 @@ pub(crate) fn batches_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RecordBatc
 pub(crate) fn table_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Table> {
     if obj.hasattr("__arrow_c_stream__")? {
         let reader = RecordBatchStreamReader::from_pyarrow_bound(obj)?;
-        Ok(Table {
-            schema: reader.schema(),
-            batches: reader.collect::<Result<_, _>>().map_err(arrow_err)?,
-        })
+        let schema = reader.schema();
+        let batches = match reader.collect::<Result<_, _>>() {
+            Ok(batches) => batches,
+            // polars gives a column without a type (of an empty table) a
+            // buffer more than Arrow allows; it has no rows to read.
+            Err(_) if has_null_column(&schema) && obj.len().is_ok_and(|n| n == 0) => vec![],
+            Err(e) => return Err(arrow_err(e)),
+        };
+        Ok(Table { schema, batches })
     } else if obj.hasattr("__arrow_c_array__")? {
         let batch = RecordBatch::from_pyarrow_bound(obj)?;
         Ok(Table {
@@ -537,6 +542,13 @@ pub(crate) fn table_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Table> {
             obj.get_type().name()?
         )))
     }
+}
+
+fn has_null_column(schema: &Schema) -> bool {
+    schema
+        .fields()
+        .iter()
+        .any(|f| *f.data_type() == DataType::Null)
 }
 
 fn arrow_err(e: arrow::error::ArrowError) -> PyErr {

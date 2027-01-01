@@ -68,6 +68,9 @@ mod values;
 pub use functions::Structure;
 pub use values::{ValuePart, Values, PART_SIZE};
 
+/// DuckDB starts every thread it is told to, whatever the machine has.
+const MAX_THREADS: u64 = 1024;
+
 /// How a [`Reader`] opens the file and how much it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReaderOptions {
@@ -80,7 +83,7 @@ pub struct ReaderOptions {
     /// call fails with [`DbError::TimeLimit`]. `None` is no limit: the
     /// caller then answers for it that the file is released. Default 600 s.
     pub time_limit: Option<Duration>,
-    /// DuckDB's threads (at least 1). Default 1, which is as fast for the
+    /// DuckDB's threads (1 to 1024). Default 1, which is as fast for the
     /// reads of a model.
     pub threads: u64,
     /// DuckDB's `memory_limit`, in its own words (`"4GiB"`); `None` is the
@@ -147,8 +150,11 @@ impl ReaderOpening {
             path,
             options,
         } = self;
-        if options.threads == 0 {
-            return Err(DbError::Api("threads must be at least 1".into()));
+        if !(1..=MAX_THREADS).contains(&options.threads) {
+            return Err(DbError::Api(format!(
+                "threads must be from 1 to {MAX_THREADS}, not {}",
+                options.threads
+            )));
         }
         if options.time_limit == Some(Duration::ZERO) {
             return Err(DbError::Api(
@@ -355,7 +361,8 @@ impl Reader {
     ///
     /// One query only. Anything else (several statements, `SET`, `USE`,
     /// `CREATE TEMP …`) is refused with [`DbError::Api`], as it would change
-    /// the state that the reader's other calls read.
+    /// the state that the reader's other calls read. So is a mistake in the
+    /// query, and a number of `values` that is not that of its `?`.
     pub fn query(&self, sql: &str, values: &[QueryValue]) -> Result<Table, DbError> {
         if !is_one_query(sql) {
             return Err(DbError::Api(
@@ -366,13 +373,25 @@ impl Reader {
         }
         self.session.call(|call| {
             self.use_own_surface(call)?;
-            take_all(
-                call,
-                call.conn.prepare(sql)?,
-                duckdb::params_from_iter(values),
-            )
+            let params = duckdb::params_from_iter(values);
+            let run = || take_all(call, call.conn.prepare(sql)?, params);
+            run().map_err(mistake_in_query)
         })
     }
+}
+
+/// The error of a caller's query: a mistake in its text or in the number of
+/// its values is the caller's ([`DbError::Api`]), anything else stays.
+fn mistake_in_query(e: DbError) -> DbError {
+    let DbError::Duckdb(cause) = &e else { return e };
+    let text = cause.to_string();
+    let in_text = ["Parser Error", "Binder Error", "Catalog Error"];
+    if matches!(cause, duckdb::Error::InvalidParameterCount(..))
+        || in_text.iter().any(|kind| text.starts_with(kind))
+    {
+        return DbError::Api(format!("the query cannot run: {text}"));
+    }
+    e
 }
 
 /// The change of a view or macro of this build that [`prepare`] makes of a

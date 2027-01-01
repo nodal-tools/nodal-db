@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+import polars as pl
 import pyarrow as pa
 import pytest
 
@@ -94,7 +95,15 @@ def test_reader_attributes_and_query(db):
         (lambda db: db.reader(wait=-1), "wait is a number of seconds"),
         (lambda db: db.reader(wait=float("nan")), "wait is a number of seconds"),
         (lambda db: db.reader(time_limit=0), "time_limit must be longer"),
-        (lambda db: db.reader(threads=0), "threads must be at least 1"),
+        (lambda db: db.reader(time_limit=float("inf")), "above 0, or None for no limit"),
+        (lambda db: db.reader(threads=0), "threads must be from 1 to 1024"),
+        (lambda db: db.reader(threads=1025), "threads must be from 1 to 1024"),
+        (lambda db: db.reader(threads=-1), "threads is 1 or more"),
+        (lambda db: db.reader(threads=2**64), "threads is 1 or more"),
+        (lambda db: db.reader().values(db.reader, part_size=-1), "part_size is 1 or more"),
+        (lambda db: db.reader().query("SELECT ?", []), "the query cannot run"),
+        (lambda db: db.reader().query("SELECT no_such_column"), "the query cannot run"),
+        (lambda db: db.reader().query("SELECT FROM WHERE"), "the query cannot run"),
         (lambda db: db.reader(memory_limit="much"), "memory_limit"),
         (lambda db: db.reader().query("SELECT ?", ["x", object()]), "a query value is"),
         (lambda db: db.reader().query("SELECT ?", "x"), "a list or tuple"),
@@ -121,6 +130,21 @@ def test_a_file_changed_under_the_reader(db, tmp_path, monkeypatch):
         subprocess.run([sys.executable, "-c", write, db.path], check=True)
         with pytest.raises(nodal_db.FileChanged, match="no copy, no hash"):
             r.value_keys()
+
+
+def test_an_empty_table_without_types_is_no_keys(db):
+    with db.reader() as r:
+        keys = pl.DataFrame({"parameter_id": [], "entity_id": [], "alternative_id": []})
+        assert list(r.values(keys)) == []
+
+
+def test_a_query_takes_the_whole_numbers_of_other_libraries(db):
+    class Int64:
+        def __index__(self):
+            return 2**53 + 1
+
+    with db.reader() as r:
+        assert rows(r.query("SELECT ? AS n", [Int64()])) == [(2**53 + 1,)]
 
 
 def test_query_reaches_polars_without_pyarrow(db):

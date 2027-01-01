@@ -48,7 +48,8 @@ direction (for an editor's entity table and network graph), none of which blocks
   and Rust. They give the classes, parameters, alternatives and scenarios,
   which entities are active in a scenario, which values it has, and the
   values themselves in parts of a few MiB: time series as one list of
-  numbers each, in the order of their keys. Their tables are a contract
+  numbers each, in the order of their keys, with the time zone, calendar and
+  coordinate reference system of the keys. Their tables are a contract
   of the package: within a minor version they keep their columns, types,
   order and meaning. An unknown scenario, class or value key raises
   `UnknownName`; a file that another program left broken raises

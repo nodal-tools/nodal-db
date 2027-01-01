@@ -593,21 +593,22 @@ impl Database {
     ///   in the block included. When it ends, the running query is stopped
     ///   and the file released, also when no call runs; later calls raise
     ///   `TimeLimit`. `None` is no limit.
-    /// - `threads`: DuckDB's threads; 1 is as fast for reading a model.
+    /// - `threads`: DuckDB's threads, 1 to 1024; 1 is as fast for reading a model.
     /// - `memory_limit`: DuckDB's text, such as `"4GiB"`. A query that needs
     ///   more raises `OutOfMemory`; nothing is spilled to disk.
     ///
     /// A file with an older read surface is read through this build's views,
     /// without a warning. A file of another schema version is refused
     /// (`SchemaMismatch`, whose `remedy` says what helps).
-    #[pyo3(signature = (*, wait = 2.0, time_limit = Some(600.0), threads = 1,
-                        memory_limit = None))]
+    #[pyo3(signature = (*, wait = 2.0, time_limit = Some(600.0), threads = None,
+                        memory_limit = None),
+           text_signature = "($self, *, wait=2.0, time_limit=600.0, threads=1, memory_limit=None)")]
     fn reader(
         &self,
         py: Python<'_>,
         wait: f64,
         time_limit: Option<f64>,
-        threads: u64,
+        threads: Option<&Bound<'_, PyAny>>,
         memory_limit: Option<String>,
     ) -> PyResult<reader::Reader> {
         reader::Reader::open(py, &self.path, wait, time_limit, threads, memory_limit)

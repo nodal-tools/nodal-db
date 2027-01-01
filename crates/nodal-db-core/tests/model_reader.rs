@@ -183,7 +183,7 @@ fn a_reader_knows_its_file_and_keeps_one_state() {
         .unwrap();
     assert_eq!((t.num_rows(), t.schema.fields().len()), (0, 2));
     let e = reader.query("SELECT no_such_column", &[]).unwrap_err();
-    assert!(matches!(e, DbError::Duckdb(_)), "{e:?}");
+    assert!(matches!(e, DbError::Api(_)), "{e:?}");
     for other in ["SET threads = 4", "SELECT 1; DROP VIEW entity_details"] {
         let e = reader.query(other, &[]).unwrap_err();
         assert!(matches!(e, DbError::Api(_)), "{e:?}");

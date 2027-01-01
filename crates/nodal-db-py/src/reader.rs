@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use arrow::array::{RecordBatchIterator, RecordBatchReader};
 use arrow::ffi_stream::FFI_ArrowArrayStream;
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyCapsule, PyDict, PyFloat, PyInt, PyString, PyType};
 
@@ -80,13 +81,23 @@ fn run<T: Send>(
     })
 }
 
-/// A time in seconds from Python.
-fn seconds(name: &str, value: f64) -> PyResult<Duration> {
-    Duration::try_from_secs_f64(value).map_err(|_| {
-        ApiError::new_err(format!(
-            "{name} is a number of seconds, 0 or more, not {value}"
-        ))
-    })
+/// A time in seconds from Python; `also` is what the message allows besides.
+fn seconds(name: &str, value: f64, also: &str) -> PyResult<Duration> {
+    Duration::try_from_secs_f64(value)
+        .map_err(|_| ApiError::new_err(format!("{name} is a number of seconds{also}, not {value}")))
+}
+
+/// A count from Python: a whole number of 64 bits, 0 or more.
+fn count(name: &str, value: Option<&Bound<'_, PyAny>>, default: u64) -> PyResult<u64> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    let whole = value
+        .call_method0("__index__")
+        .map_err(|_| PyTypeError::new_err(format!("{name} is a whole number")))?;
+    whole
+        .extract()
+        .map_err(|_| ApiError::new_err(format!("{name} is 1 or more, not {whole}")))
 }
 
 /// One read-only connection on which a whole model is read, opened by
@@ -109,15 +120,17 @@ impl Reader {
         path: &Path,
         wait: f64,
         time_limit: Option<f64>,
-        threads: u64,
+        threads: Option<&Bound<'_, PyAny>>,
         memory_limit: Option<String>,
     ) -> PyResult<Self> {
         let opening = ReaderOpening::new(
             path,
             ReaderOptions {
-                wait: seconds("wait", wait)?,
-                time_limit: time_limit.map(|t| seconds("time_limit", t)).transpose()?,
-                threads,
+                wait: seconds("wait", wait, ", 0 or more")?,
+                time_limit: time_limit
+                    .map(|t| seconds("time_limit", t, " above 0, or None for no limit"))
+                    .transpose()?,
+                threads: count("threads", threads, 1)?,
                 memory_limit,
             },
         );
@@ -224,9 +237,15 @@ impl Reader {
     /// with values that do not fit together raises `Inconsistent`
     /// (`what == "broken_value"`, all of them in `keys`); ask again without
     /// these to read the rest.
-    #[pyo3(signature = (keys, part_size = PART_SIZE),
+    #[pyo3(signature = (keys, part_size = None),
            text_signature = "($self, keys, part_size=150000)")]
-    fn values(&self, py: Python<'_>, keys: &Bound<'_, PyAny>, part_size: u64) -> PyResult<Values> {
+    fn values(
+        &self,
+        py: Python<'_>,
+        keys: &Bound<'_, PyAny>,
+        part_size: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Values> {
+        let part_size = count("part_size", part_size, PART_SIZE)?;
         let keys = table_from_py(keys)?;
         let core = self.core.clone();
         let values = run(py, &self.handle, move || {
@@ -245,7 +264,8 @@ impl Reader {
     /// For what the reading functions leave out. It reads this build's views
     /// and macros, also on a file with an older read surface, under the rules
     /// of the read surface. One query only: `SET`, `USE`, `CREATE TEMP ...` and several
-    /// statements in one text raise `ApiError`.
+    /// statements in one text raise `ApiError`, and so does a mistake in the
+    /// query.
     #[pyo3(signature = (sql, values = None), text_signature = "($self, sql, values=())")]
     fn query(
         &self,
@@ -370,6 +390,11 @@ fn query_values(values: &Bound<'_, PyAny>) -> PyResult<Vec<QueryValue>> {
             QueryValue::Float(value.extract()?)
         } else if value.is_instance_of::<PyString>() {
             QueryValue::Text(value.extract()?)
+        } else if let Ok(whole) = value.call_method0("__index__") {
+            // The whole numbers of numpy.
+            QueryValue::Int(whole.extract().map_err(|_| {
+                ApiError::new_err(format!("the whole number {value} does not fit in 64 bits"))
+            })?)
         } else {
             return Err(ApiError::new_err(format!(
                 "a query value is a number, a text, a truth value or None, not {}",

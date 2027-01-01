@@ -67,7 +67,7 @@ fn wal_of(db: &Path) -> PathBuf {
 
 fn run_helper(name: &str, db: &Path, signal: &Path) -> Child {
     std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--ignored"])
+        .args(["--exact", name, "--ignored", "--nocapture"])
         .env("NODAL_DB_TEST_DB", db)
         .env("NODAL_DB_TEST_SIGNAL", signal)
         .stdout(std::process::Stdio::null())
@@ -107,7 +107,7 @@ fn helper_try_to_write() {
     let (db, signal) = helper_env();
     let answer = match Connection::open(&db) {
         Ok(_) => "free".to_string(),
-        Err(e) if e.to_string().contains("Could not set lock") => "busy".to_string(),
+        Err(e) if says_busy(&e.to_string()) => "busy".to_string(),
         Err(e) => e.to_string(),
     };
     std::fs::write(&signal, answer).unwrap();
@@ -124,6 +124,16 @@ fn helper_die_after_a_commit() {
     )
     .unwrap();
     std::process::abort();
+}
+
+/// DuckDB's words for a file in use, in the one state of a file that these
+/// tests make.
+fn says_busy(text: &str) -> bool {
+    text.contains(if cfg!(windows) {
+        "Cannot open file"
+    } else {
+        "Could not set lock"
+    })
 }
 
 /// Can another program open the file for writing now?
@@ -393,7 +403,24 @@ fn a_panic_and_a_failed_opening_release_the_file() {
 
 // --- the end: time limit and interrupt -------------------------------------
 
-/// The guard threads of this process's readers.
+/// Wait until this process has `expected` guard threads of readers. A thread
+/// gives itself its name after its start, and one that has been joined leaves
+/// the list a moment later, so the list is looked at again for some seconds.
+/// A thread that is left behind never leaves it: the guard of a reader that
+/// is not closed waits for the time limit (10 minutes).
+#[cfg(target_os = "linux")]
+fn expect_guard_threads(expected: usize) {
+    let start = Instant::now();
+    while guard_threads() != expected {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{} guard threads, not {expected}",
+            guard_threads()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn guard_threads() -> usize {
     std::fs::read_dir("/proc/self/task")
@@ -410,9 +437,9 @@ fn guard_threads() -> usize {
 fn helper_count_threads() {
     let (db, _) = helper_env();
     let reader = open(&db);
-    assert_eq!(guard_threads(), 1);
+    expect_guard_threads(1);
     drop(reader);
-    assert_eq!(guard_threads(), 0);
+    expect_guard_threads(0);
     for end in [
         |r: &Reader| r.interrupt_handle().interrupt(),
         |r: &Reader| r.close(),
@@ -420,11 +447,11 @@ fn helper_count_threads() {
         let reader = open(&db);
         end(&reader);
         drop(reader);
-        assert_eq!(guard_threads(), 0);
+        expect_guard_threads(0);
     }
     set_schema_version(&db, "12");
     open_err(&db);
-    assert_eq!(guard_threads(), 0);
+    expect_guard_threads(0);
 }
 
 #[cfg(target_os = "linux")]

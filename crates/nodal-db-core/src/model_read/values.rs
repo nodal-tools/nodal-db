@@ -21,7 +21,8 @@
 //! **Many short series** come from the file some parts at a time
 //! ([`Ahead`]): DuckDB decodes the numbers of 2048 rows at once, so a part of
 //! some hundred rows out of each alternative would decode most of them in
-//! vain.
+//! vain. For the same reason such a read is not small ([`AHEAD`]) and ends
+//! where a part ends ([`whole_parts`]).
 //!
 //! **Place and order.** A number is stored at the position (`pos`) of each of
 //! its keys; an axis may present its keys in another order (`ordinal`).
@@ -692,6 +693,20 @@ fn fitting(sizes: impl Iterator<Item = u64>, part_size: u64) -> usize {
         .count()
 }
 
+/// How many of the values with these sizes make whole parts of at most `most`
+/// together; the first part in any case.
+fn whole_parts(mut sizes: impl Iterator<Item = u64> + Clone, part_size: u64, most: u64) -> usize {
+    let (mut values, mut sum) = (0, 0u64);
+    loop {
+        let n = fitting(sizes.clone(), part_size);
+        sum = sizes.by_ref().take(n).fold(sum, u64::saturating_add);
+        if n == 0 || values > 0 && sum > most {
+            return values;
+        }
+        values += n;
+    }
+}
+
 /// A problem for each of the keys (in order), without what the problem is.
 fn problems_of(call: &Call<'_>, keys: &[Key]) -> Result<Vec<Problem>, DbError> {
     let sql = bad_keys_sql(
@@ -916,9 +931,12 @@ impl Plan {
             let other = format!("(value_kind IS NULL OR value_kind NOT IN ('{known}'))");
             wanted.push((None, other));
         }
-        let last_row: i64 = prepare(call, "SELECT max(rowid) FROM value_scalar")?
-            .query_row([], |r| r.get::<_, Option<i64>>(0))?
-            .unwrap_or(-1);
+        let last_row: i64 = match wanted.is_empty() {
+            true => -1,
+            false => prepare(call, "SELECT max(rowid) FROM value_scalar")?
+                .query_row([], |r| r.get::<_, Option<i64>>(0))?
+                .unwrap_or(-1),
+        };
         for (kind, of_kind) in wanted {
             let content = kind.map_or("NULL", Kind::content);
             for from in (0..=last_row).step_by(ROWS_AT_ONCE) {
@@ -993,7 +1011,8 @@ impl Plan {
                 }
             }
         }
-        series.sort_unstable_by_key(|s| s.key);
+        // They come in a run for each alternative, which this sort merges.
+        series.sort_by_key(|s| s.key);
 
         if let Some(i) = forms.iter().position(|&f| f == Form::Nowhere) {
             let named = problems_of(call, &keys[i..=i])?.pop();
@@ -1849,6 +1868,7 @@ fn numbers_of(
 fn read_series(
     call: &Call<'_>,
     part: Range<usize>,
+    part_size: u64,
     plan: &Plan,
     known: &HashMap<i64, Axis>,
     ahead: &mut Ahead,
@@ -1860,7 +1880,7 @@ fn read_series(
         let mut to = part.end;
         if values.len() > FEW_SERIES {
             let sizes = plan.series[part.start..].iter().map(|s| s.size);
-            to = to.max(part.start + fitting(sizes, AHEAD));
+            to = to.max(part.start + whole_parts(sizes, part_size, AHEAD));
         }
         let some = &plan.series[part.start..to];
         ahead.numbers = numbers_of(call, some, plan)?;
@@ -1998,9 +2018,11 @@ const INDEX_KEYS: usize = 50;
 /// A part of at most so many series is read through the index.
 const FEW_SERIES: usize = 4 * INDEX_KEYS;
 
-/// Of more and shorter series, about so many numbers are read at once (8
-/// MiB), for this part and the next ones.
-const AHEAD: u64 = 1 << 20;
+/// Of more and shorter series, up to so many numbers are read at once (32
+/// MiB), for this part and the next ones. Every read decodes the 2048 rows
+/// around each of its ends in full, in each alternative: with a quarter of
+/// this, 40 000 series of 168 numbers were decoded twice.
+const AHEAD: u64 = 4 << 20;
 
 impl<R: Deref<Target = Reader>> Values<R> {
     /// [`Reader::values`], with the reader in the form the iterator keeps.
@@ -2044,8 +2066,8 @@ impl<R: Deref<Target = Reader>> Values<R> {
         } else if !series.is_empty() {
             let n = fitting(series.iter().map(|s| s.size), self.part_size);
             used.extend(series[..n].iter().flat_map(|s| s.axes.iter().flatten()));
-            let ahead = &mut self.ahead;
-            let read = session.call(|c| read_series(c, given..given + n, plan, known, ahead))?;
+            let (part, size, ahead) = (given..given + n, self.part_size, &mut self.ahead);
+            let read = session.call(|c| read_series(c, part, size, plan, known, ahead))?;
             (2, n, read)
         } else {
             return Ok(None);
@@ -2101,6 +2123,24 @@ pub const PART_SIZE: u64 = 150_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_ahead_ends_with_a_part() {
+        let whole = |sizes: &[u64], most| whole_parts(sizes.iter().copied(), 10, most);
+        // Parts of two: 8 numbers each, 24 in all.
+        let even = [4; 6];
+        assert_eq!(whole(&even, 15), 2);
+        assert_eq!(whole(&even, 16), 4);
+        // A fifth value would fit, but it is half a part.
+        assert_eq!(whole(&even, 20), 4);
+        assert_eq!(whole(&even, 24), 6);
+        assert_eq!(whole(&even, u64::MAX), 6);
+        // The first part is read however large it is, and no other with it.
+        assert_eq!(whole(&[50, 4, 4], 20), 1);
+        assert_eq!(whole(&[4, 4, 50, 4], 20), 2);
+        assert_eq!(whole(&[u64::MAX, u64::MAX], 20), 1);
+        assert_eq!(whole(&[], 20), 0);
+    }
 
     #[test]
     fn a_finder_finds_every_key_and_no_other() {

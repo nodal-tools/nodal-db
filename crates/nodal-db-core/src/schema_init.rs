@@ -18,6 +18,17 @@ use duckdb::Connection;
 
 use crate::error::DbError;
 
+/// The name and the text of one file of the schema folder, which the build
+/// script finds (`build.rs`).
+macro_rules! schema_file {
+    ($name:literal) => {
+        (
+            $name,
+            include_str!(concat!(env!("NODAL_DB_SCHEMA_DIR"), "/", $name)),
+        )
+    };
+}
+
 /// The schema embedded at compile time (plan Q4 decision: `include_str!`
 /// embedding, so a deployed artifact — the CLI binary, the Python wheel —
 /// needs no schema directory). File names are kept for lexical ordering, the
@@ -30,62 +41,23 @@ use crate::error::DbError;
 /// loudly; ADDING one is caught by `embedded_schema_matches_directory_census`
 /// below (a bare `include_str!` list cannot self-detect an omission).
 pub static EMBEDDED_SCHEMA: &[(&str, &str)] = &[
-    ("001_meta.sql", include_str!("../schema/001_meta.sql")),
-    (
-        "010_entities.sql",
-        include_str!("../schema/010_entities.sql"),
-    ),
-    (
-        "020_alternatives.sql",
-        include_str!("../schema/020_alternatives.sql"),
-    ),
-    (
-        "030_parameters.sql",
-        include_str!("../schema/030_parameters.sql"),
-    ),
-    ("040_axes.sql", include_str!("../schema/040_axes.sql")),
-    ("050_values.sql", include_str!("../schema/050_values.sql")),
-    (
-        "055_provenance.sql",
-        include_str!("../schema/055_provenance.sql"),
-    ),
-    ("060_display.sql", include_str!("../schema/060_display.sql")),
-    (
-        "065_semantic.sql",
-        include_str!("../schema/065_semantic.sql"),
-    ),
-    (
-        "070_views_current.sql",
-        include_str!("../schema/070_views_current.sql"),
-    ),
-    (
-        "080_views_read.sql",
-        include_str!("../schema/080_views_read.sql"),
-    ),
-    (
-        "090_views_resolution.sql",
-        include_str!("../schema/090_views_resolution.sql"),
-    ),
-    (
-        "100_views_completeness.sql",
-        include_str!("../schema/100_views_completeness.sql"),
-    ),
-    (
-        "110_views_history.sql",
-        include_str!("../schema/110_views_history.sql"),
-    ),
-    (
-        "120_views_audit.sql",
-        include_str!("../schema/120_views_audit.sql"),
-    ),
-    (
-        "130_read_surface.sql",
-        include_str!("../schema/130_read_surface.sql"),
-    ),
-    (
-        "900_bootstrap.sql",
-        include_str!("../schema/900_bootstrap.sql"),
-    ),
+    schema_file!("001_meta.sql"),
+    schema_file!("010_entities.sql"),
+    schema_file!("020_alternatives.sql"),
+    schema_file!("030_parameters.sql"),
+    schema_file!("040_axes.sql"),
+    schema_file!("050_values.sql"),
+    schema_file!("055_provenance.sql"),
+    schema_file!("060_display.sql"),
+    schema_file!("065_semantic.sql"),
+    schema_file!("070_views_current.sql"),
+    schema_file!("080_views_read.sql"),
+    schema_file!("090_views_resolution.sql"),
+    schema_file!("100_views_completeness.sql"),
+    schema_file!("110_views_history.sql"),
+    schema_file!("120_views_audit.sql"),
+    schema_file!("130_read_surface.sql"),
+    schema_file!("900_bootstrap.sql"),
 ];
 
 /// How many times this process resolved or read the schema from disk
@@ -248,8 +220,7 @@ pub fn init_schema_from_dir_with_default(
     default_alternative: Option<&str>,
 ) -> Result<(), DbError> {
     // Same in-process per-path serialization as every other open (conn F1).
-    let lock = crate::conn::path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::conn::path_lock(db_path).acquire(db_path)?;
     let conn = crate::conn::open_fresh(db_path)?;
     apply_schema_from(&conn, dir)?;
     if let Some(name) = default_alternative {
@@ -266,8 +237,7 @@ pub fn init_schema_from_sources_with_default(
     sources: &[(&str, &str)],
     default_alternative: Option<&str>,
 ) -> Result<(), DbError> {
-    let lock = crate::conn::path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = crate::conn::path_lock(db_path).acquire(db_path)?;
     let conn = crate::conn::open_fresh(db_path)?;
     let mut sorted: Vec<&(&str, &str)> = sources.iter().collect();
     sorted.sort_by_key(|(name, _)| *name);

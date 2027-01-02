@@ -71,7 +71,11 @@ fn oracle_never_imports_the_core() {
 #[test]
 fn independent_python_oracle_reproduces_every_vector() {
     let root = repo_root();
-    let python = root.join(".venv/bin/python");
+    let python = root.join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    });
     assert!(
         python.exists(),
         "missing {} — create it with `python3 -m venv .venv && .venv/bin/pip install duckdb xxhash` \
@@ -92,6 +96,7 @@ fn independent_python_oracle_reproduces_every_vector() {
         let oracle = root.join(rel);
         let output = Command::new(&python)
             .arg(&oracle)
+            .env("PYTHONUTF8", "1")
             .output()
             .expect("spawn python oracle");
 

@@ -22,6 +22,7 @@ _generated/
 nav = [
   { "Home" = "index.md" },
   { "Features" = "features.md" },
+  { "Read a model" = "read_a_model.md" },
   { "Using nodal-db" = "usage.md" },
   { "Reference" = "reference.md" },
   { "Versions and compatibility" = "versions.md" },

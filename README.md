@@ -27,6 +27,12 @@ database into a nodal-db file) is not packaged in 0.1.0: run it from a
 checkout of this repository (see the
 [usage guide](https://nodal-tools.github.io/nodal-db/usage/)).
 
+## Read a model
+
+[Read a model](https://nodal-tools.github.io/nodal-db/read_a_model/) shows
+in five minutes how a Python or Rust program gets the classes, entities,
+scenarios and values of a file as tables, without SQL.
+
 ## Versions and compatibility
 
 Release 0.1.0 is the first public release; the 0.x releases are for test

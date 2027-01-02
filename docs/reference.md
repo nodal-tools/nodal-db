@@ -84,8 +84,14 @@ support, or left without it by a rule change, is refused either way.
 
 ### Reading and previews
 
+`query`, `read_parameter`, `read_values` and `parameter_defaults` return
+pyarrow objects and need the optional package `pyarrow`
+(`pip install 'nodal-db[pyarrow]'`); without it they raise `ImportError`.
+Everything else works without it.
+
 | Method | What it returns |
 |---|---|
+| `reader(*, wait=2.0, time_limit=600.0, threads=1, memory_limit=None)` | A [`Reader`](#the-reader): one connection for several reads of the same state. |
 | `query(sql, *, trusted=False)` | A `pyarrow.RecordBatchReader` for one read-only query. |
 | `read_parameter(class_name, parameter, alternative, *, drop_cleared=False)` | One parameter in one alternative, as a `pyarrow.RecordBatch`; `drop_cleared=True` leaves out cleared values. |
 | `read_values(class_name, parameter, entities, alternatives=None, *, drop_cleared=False)` | A few values; `None` reads every alternative. |
@@ -101,6 +107,37 @@ support, or left without it by a rule change, is refused either way.
 | `template_export(*, json=False)` | The database's template document as a string: YAML, or JSON with `json=True`. |
 | `path` | The file path of the handle (a read-only property). |
 
+### The reader
+
+`db.reader(...)` opens the file at once and holds it until the end of its
+`with` block; see [Several reads of one state](usage.md#several-reads-of-one-state-a-reader)
+for what that means for writers.
+
+| Argument | Meaning |
+|---|---|
+| `wait` | Seconds to wait for a file that is in use, with a try every 50 ms; then `Busy`. `0` tries once. |
+| `time_limit` | Seconds from the opening to the close, your own work in the block included. When it ends, the running query is stopped and the file released; later calls raise `TimeLimit`. `None`: no limit. |
+| `threads` | DuckDB's threads, 1 to 1024. |
+| `memory_limit` | DuckDB's text, such as `"4GiB"`. A query that needs more raises `OutOfMemory`; nothing is spilled to disk. |
+
+| Attribute or method | What it is |
+|---|---|
+| `path`, `schema_version`, `head_commit` | The file's path, its schema version (a text) and its newest commit id, which fits `expect_commit`. |
+| `properties` | The current database properties, as a dict. |
+| `structure()` | A `Structure`: the tables `classes`, `class_sets`, `parameters`, `types`, `value_lists`, `list_members`, `alternatives`, `scenarios` and `metadata`. |
+| `entities(scenario=None, classes=None)` | The entities with their elements, and whether each is active in the scenario. |
+| `activity()` | What each alternative says about the activity of an entity. |
+| `value_keys(scenario=None, classes=None)` | One row for each stored value, with its size and whether it wins in the scenario. |
+| `values(keys, part_size=150000)` | An iterator over the values of these keys: each `ValuePart` has the tables `scalars`, `series`, `entries` and `axes`. |
+| `query(sql, values=())` | One SQL query, with `values` for its `?` (numbers, texts, truth values, `None`), as an `ArrowTable`. |
+| `interrupt()` | Stop the reader for good, from any thread: the running call and later ones raise `Interrupted`. |
+| `close()` | Release the file; may be repeated. The end of the `with` block does it too. |
+
+An `ArrowTable` has `column_names`, `len()` and the Arrow PyCapsule
+interface: `polars.DataFrame(t)` and `pyarrow.table(t)` take it. It outlives
+the reader. [Read a model](read_a_model.md) shows the functions in use and has
+[all columns](read_a_model.md#all-columns).
+
 ### Exceptions
 
 Every nodal-db error derives from `NodalDbError`. Catch `Busy` and
@@ -108,11 +145,13 @@ Every nodal-db error derives from `NodalDbError`. Catch `Busy` and
 
 ```text
 NodalDbError
-├── Busy                    the file is locked by another process; retry shortly
+├── Busy                    the file is in use; retry shortly (path, waited, holder)
 ├── Conflict                a write-write conflict outlasted the retry budget; retry
 ├── ApiError                a batch, name or argument the core cannot accept
 │   ├── Stale               expect_commit did not match the head (expected, found)
-│   ├── SchemaMismatch      the file has another schema version (found, expected; strings)
+│   ├── SchemaMismatch      the file has another schema version (found, expected, remedy; strings)
+│   ├── NotNodalDb          the file is no nodal-db database (path, reason)
+│   ├── UnknownName         a reader has no such scenario, class or value key (kind, name)
 │   ├── CoveredWrite        a write and an object delete covering it in one call
 │   ├── WriteAndDeleteSameKey  a write and a delete of the same value in one call
 │   ├── ClearUnknownReferent   a clear names a class, parameter, alternative or entity that does not exist
@@ -123,18 +162,31 @@ NodalDbError
 │   ├── RelevanceViolation  a save would leave entities without relevance support (violations)
 │   ├── TemplateStampedRename  a class/parameter rename on a template-stamped file
 │   └── TemplateStampedPurge   a vocabulary purge on a template-stamped file
-├── VersionTooOld           the bundled DuckDB is older than the verified line
+├── VersionTooOld           the bundled DuckDB is older than the verified line, or than the file (path)
 ├── SchemaError             the schema directory could not be read
 ├── DatabaseError           a DuckDB error, passed through
+│   ├── Damaged             the file's content cannot be read (path, cause)
+│   ├── NoPermission        the file or its .wal may not be read (path, cause)
+│   └── OutOfMemory         a reader's query needs more memory (path, cause)
 ├── ShadowedBuiltin         the file defines a macro named like a DuckDB built-in
-├── UnreplayableWal         compaction found a leftover WAL it cannot replay
+├── UnreplayableWal         a leftover WAL that cannot be replayed (wal, cause)
+├── FileChanged             the file was written or replaced under an open reader (path)
+├── TimeLimit               a reader's time limit ended (path, limit)
+├── Interrupted             a reader was stopped by interrupt() (path, limit)
 ├── CanonError              a value could not be canonicalized or encoded
 ├── ArrowError              an Arrow import or compute error
 └── InternalError           damaged stored data or a failed internal check
+    └── Inconsistent        a reader found content that no nodal-db write leaves (what, problems, names, keys)
 ```
 
 `ReadSurfaceStaleWarning` (a `UserWarning`) is issued once per process
 and file when a file's read surface is older than this build's.
+`NotNodalDb`, `Damaged`, `NoPermission`, `OutOfMemory`, `FileChanged`, `TimeLimit` and
+`Interrupted` come from a [reader](#the-reader); the other calls report the
+same states as `ApiError` or `DatabaseError`. `Busy.holder` is
+`"other_program"`, or `"this_program"` while this program has a reader open
+on the file. `Inconsistent.problems` is a list of dicts, described in
+[Read a model](read_a_model.md#a-file-that-another-program-left-broken).
 `nodal_db.open()` on a missing file raises `ApiError`. Each exception's
 docstring lists its attributes.
 

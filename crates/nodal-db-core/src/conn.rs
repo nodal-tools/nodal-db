@@ -23,6 +23,21 @@
 //!   in-process the exclusion the file lock gives cross-process. Connections
 //!   stay per-operation — this serializes them, it never shares them.
 //!
+//! - **A reader is one operation.** [`crate::model_read::Reader`] holds its
+//!   connection, and with it the per-path lock, over several calls, bounded
+//!   by its time limit. Every other call on the file then waits about as long
+//!   as for another program's lock (1.9 s) and fails with [`DbError::Busy`]
+//!   (`this_program`) instead of waiting for ever. Nothing opens the file a
+//!   second time meanwhile, not even to look at its bytes: on Linux, closing
+//!   any descriptor of a file drops every `fcntl` lock the process has on
+//!   it, so another program could write under the reader.
+//!
+//! - **On Windows** the file's lock is the way it is opened: a connection
+//!   that writes lets nobody else open the file, one that reads lets others
+//!   read. This holds against every program and within one process, and the
+//!   closing of another descriptor ends nothing. What a busy file looks like
+//!   there is in the `held` module.
+//!
 //! The write-conflict retry loop keys on the `Conflict` substring, not a full
 //! phrase: DuckDB's wording depends on the operation, not the version
 //! (`Conflict on update!` for an UPDATE, `Conflict on tuple deletion!` for a
@@ -30,28 +45,34 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duckdb::{AccessMode, Config, Connection, OptionalExt};
 
-use crate::error::DbError;
+use crate::error::{BusyHolder, DbError};
 use crate::MINIMUM_DUCKDB;
 
 /// Bounded-backoff budget for a busy lock. Eight attempts, 20 ms doubling to a
 /// 500 ms cap (~1.9 s worst case) — enough to ride out a short commit; a real
 /// solve-length write is the launching GUI's serialization cost.
 const MAX_ATTEMPTS: u32 = 8;
-const BACKOFF_START: Duration = Duration::from_millis(20);
-const BACKOFF_CAP: Duration = Duration::from_millis(500);
+pub(crate) const BACKOFF_START: Duration = Duration::from_millis(20);
+pub(crate) const BACKOFF_CAP: Duration = Duration::from_millis(500);
+
+/// How long an ordinary call waits while a [`crate::model_read::Reader`] of
+/// this program holds the file: what [`MAX_ATTEMPTS`] sleeps add up to for a
+/// file that another program holds.
+pub(crate) const PATIENCE: Duration = Duration::from_millis(1_900);
 
 /// Prepared-statement cache capacity of the write connection (see
 /// `run_txn_once`).
 const WRITE_STATEMENT_CACHE: usize = 64;
 
 /// Process-global registry of per-path serialization locks.
-static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<PathLock>>>> = OnceLock::new();
 
 /// The canonical process-local identity of one DB path: the canonicalized
 /// path, so symlink/relative aliases of one file share one key. For a
@@ -70,22 +91,126 @@ pub(crate) fn canonical_path_key(db_path: &Path) -> PathBuf {
     })
 }
 
+/// Who has a [`PathLock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PathHolder {
+    /// The process that took it. A forked child inherits the registry but
+    /// none of the connections (and no `fcntl` lock), so a lock taken by
+    /// another process id is free.
+    pid: u32,
+    /// Which [`PathGuard`] releases it.
+    token: u64,
+    /// Taken by a [`crate::model_read::Reader`], which keeps it between
+    /// calls: an ordinary call waits for it only [`PATIENCE`].
+    reader: bool,
+}
+
+/// The in-process serialization lock of one DB path. Unlike a `Mutex`, its
+/// guard is an object of its own ([`PathGuard`]): a reader keeps it, moves it
+/// between threads, and its guard thread can release it. Not reentrant.
+#[derive(Default)]
+pub(crate) struct PathLock {
+    holder: Mutex<Option<PathHolder>>,
+    freed: Condvar,
+}
+
+/// The held [`PathLock`]; dropping it releases the lock.
+pub(crate) struct PathGuard {
+    lock: Arc<PathLock>,
+    mine: PathHolder,
+}
+
+impl PathLock {
+    fn holder(&self) -> MutexGuard<'_, Option<PathHolder>> {
+        self.holder.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn take(self: &Arc<Self>, slot: &mut Option<PathHolder>, reader: bool) -> PathGuard {
+        static TOKEN: AtomicU64 = AtomicU64::new(0);
+        let mine = PathHolder {
+            pid: std::process::id(),
+            token: TOKEN.fetch_add(1, Ordering::Relaxed),
+            reader,
+        };
+        *slot = Some(mine);
+        PathGuard {
+            lock: self.clone(),
+            mine,
+        }
+    }
+
+    /// For one ordinary open-use-close on `db_path`: waits for another
+    /// ordinary call as long as it runs, and for a reader
+    /// [`PATIENCE`] in all, then fails with [`DbError::Busy`]
+    /// (`this_program`).
+    pub(crate) fn acquire(self: &Arc<Self>, db_path: &Path) -> Result<PathGuard, DbError> {
+        let pid = std::process::id();
+        let mut slot = self.holder();
+        // Only the time a reader had the lock counts.
+        let mut waited = Duration::ZERO;
+        loop {
+            match slot.filter(|h| h.pid == pid) {
+                None => return Ok(self.take(&mut slot, false)),
+                Some(h) if h.reader => {
+                    if waited >= PATIENCE {
+                        return Err(DbError::Busy {
+                            attempts: 1,
+                            path: db_path.to_path_buf(),
+                            waited,
+                            holder: BusyHolder::ThisProgram,
+                        });
+                    }
+                    let since = Instant::now();
+                    slot = self
+                        .freed
+                        .wait_timeout(slot, PATIENCE - waited)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
+                    waited += since.elapsed();
+                }
+                Some(_) => {
+                    slot = self.freed.wait(slot).unwrap_or_else(|p| p.into_inner());
+                }
+            }
+        }
+    }
+
+    /// For a reader: waits at most `patience`, whoever has the lock; `None`
+    /// when it is still taken then.
+    pub(crate) fn acquire_for_reader(self: &Arc<Self>, patience: Duration) -> Option<PathGuard> {
+        let pid = std::process::id();
+        let (mut slot, _) = self
+            .freed
+            .wait_timeout_while(self.holder(), patience, |h| h.is_some_and(|h| h.pid == pid))
+            .unwrap_or_else(|p| p.into_inner());
+        match slot.filter(|h| h.pid == pid) {
+            None => Some(self.take(&mut slot, true)),
+            Some(_) => None,
+        }
+    }
+}
+
+impl Drop for PathGuard {
+    fn drop(&mut self) {
+        let mut slot = self.lock.holder();
+        // Not when a forked child has taken the lock anew since.
+        if *slot == Some(self.mine) {
+            *slot = None;
+            drop(slot);
+            self.lock.freed.notify_all();
+        }
+    }
+}
+
 /// The in-process serialization lock for one DB path, keyed by
 /// [`canonical_path_key`].
-pub(crate) fn path_lock(db_path: &Path) -> Arc<Mutex<()>> {
+pub(crate) fn path_lock(db_path: &Path) -> Arc<PathLock> {
     let key = canonical_path_key(db_path);
     let mut map = PATH_LOCKS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     map.entry(key).or_default().clone()
-}
-
-/// Is this the DuckDB "another connection holds the lock" error? Matched on the
-/// stable substring (`Could not set lock`) that both the RW-vs-RW and the
-/// RW-vs-RO cases share.
-fn is_lock_busy(e: &duckdb::Error) -> bool {
-    e.to_string().contains("Could not set lock")
 }
 
 /// The DuckDB configuration of every connection the core (and the CLI)
@@ -159,7 +284,17 @@ pub(crate) fn config_for(
     mode: AccessMode,
     lockdown: Lockdown<'_>,
 ) -> Result<Config, duckdb::Error> {
-    let mut config = Config::default()
+    lock_config(Config::default(), mode, lockdown)
+}
+
+/// [`config_for`] on top of `config`, which may hold the settings that
+/// DuckDB refuses once external access is off.
+fn lock_config(
+    config: Config,
+    mode: AccessMode,
+    lockdown: Lockdown<'_>,
+) -> Result<Config, duckdb::Error> {
+    let mut config = config
         .access_mode(mode)?
         .with("debug_enable_caching_operators", "false")?;
     match lockdown {
@@ -339,23 +474,25 @@ pub(crate) fn open_with_retry_as(
     lockdown: Lockdown<'_>,
 ) -> Result<Connection, DbError> {
     utf8_path(db_path)?;
+    let write = matches!(mode, AccessMode::ReadWrite);
+    let start = Instant::now();
     let mut backoff = BACKOFF_START;
     for attempt in 1..=MAX_ATTEMPTS {
         let config = config_for(mode.clone(), lockdown)?;
         let before = file_stamp(db_path);
         match Connection::open_with_flags(db_path, config) {
             Ok(conn) => {
-                // The lock-down first (engine rule 12), then the shadowing
-                // guard (engine rule 8): both before any core SQL runs on
-                // the file. On a refusal `conn` drops (closes).
-                lock_down(&conn, lockdown)?;
-                guard_builtins(&conn, db_path, before)?;
+                // On a refusal `conn` drops (closes).
+                secure_opened(&conn, db_path, lockdown, before)?;
                 return Ok(conn);
             }
-            Err(e) if is_lock_busy(&e) => {
+            Err(e) if crate::reader::is_busy(db_path, write, &e) => {
                 if attempt == MAX_ATTEMPTS {
                     return Err(DbError::Busy {
                         attempts: MAX_ATTEMPTS,
+                        path: db_path.to_path_buf(),
+                        waited: start.elapsed(),
+                        holder: BusyHolder::OtherProgram,
                     });
                 }
                 sleep(backoff);
@@ -367,18 +504,125 @@ pub(crate) fn open_with_retry_as(
     unreachable!("loop returns on the final attempt")
 }
 
+/// What every core open does before any core SQL runs on the file: the
+/// lock-down first (engine rule 12), then the shadowing guard (engine rule
+/// 8). `before` is the file's [`FileStamp`] taken just before the open.
+fn secure_opened(
+    conn: &Connection,
+    db_path: &Path,
+    lockdown: Lockdown<'_>,
+    before: Option<FileStamp>,
+) -> Result<(), DbError> {
+    lock_down(conn, lockdown)?;
+    guard_builtins(conn, db_path, before)
+}
+
+/// One attempt to open `db_path` read-only for a
+/// [`crate::model_read::Reader`], with the reader's own threads and memory.
+/// It makes no spill folder beside the file: `temp_directory` is empty,
+/// which DuckDB takes only before `enable_external_access` goes off (nor by
+/// a later `SET`). The caller holds the [`PathLock`]. DuckDB's own error
+/// comes back as it is ([`DbError::Duckdb`]), for the caller to sort.
+pub(crate) fn open_for_reader(
+    db_path: &Path,
+    threads: u64,
+    memory_limit: Option<&str>,
+) -> Result<Connection, DbError> {
+    let no_spill = Config::default().with("temp_directory", "")?;
+    let mut config = lock_config(no_spill, AccessMode::ReadOnly, Lockdown::Locked)?
+        .with("threads", threads.to_string())?;
+    if let Some(m) = memory_limit {
+        config = config
+            .with("memory_limit", m)
+            .map_err(|e| DbError::Api(format!("memory_limit {m:?}: {e}")))?;
+    }
+    let before = file_stamp(db_path);
+    let conn = Connection::open_with_flags(db_path, config)?;
+    secure_opened(&conn, db_path, Lockdown::Locked, before)?;
+    Ok(conn)
+}
+
 /// The on-disk state of one database file, as the shadowing guard's cache
-/// key: `(len, mtime, and on Unix dev, inode, ctime)` of the file and of its
-/// `<db>.wal` (`None` when absent).
+/// key and for a reader ([`FileStamp::same_content`]): `(len, mtime, on Unix
+/// dev, inode, ctime, rights and number of hard links, and on Windows the
+/// time of creation, which a copy put in the file's place has anew)` of the
+/// file and of its `<db>.wal` (`None` when absent).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp([Option<StatKey>; 2]);
+
+impl FileStamp {
+    /// Have the file and its WAL the content of `before`? Costs nothing beyond
+    /// the two `stat` calls, whatever the size, and says no in doubt, but for
+    /// the one gap below.
+    ///
+    /// Every write sets the time of modification, and a file put in the
+    /// place of another is another inode. The size or the time of
+    /// modification alone is not enough, as a program can set the time back after
+    /// its write; but that, like the write, moves the time of the last change
+    /// (ctime), which nobody can set. So a new ctime is passed over only if
+    /// the number of hard links is another too, as after a backup that links
+    /// the file. Other permissions or another owner explain nothing: one
+    /// `cp -p` of a version with the same size and time writes the content and
+    /// changes them. They count as a change, and so does `touch`, which looks
+    /// the same as a write that keeps the size. An empty WAL is as good as none.
+    ///
+    /// Not seen: another version with the same size, time of modification (to
+    /// the nanosecond), permissions and owner, written into the file while a
+    /// hard link to it is made or removed, both between two looks. One program
+    /// can do that (`rsync -aH --inplace --checksum` of a file with two names).
+    /// DuckDB's headers would not tell: two copies of a file with one edit each
+    /// can have the same.
+    pub(crate) fn same_content(&self, before: &Self) -> bool {
+        let filled = |s: &Self| {
+            let [db, wal] = s.0.clone();
+            [db, wal.filter(|w| w.len > 0)]
+        };
+        filled(self)
+            .iter()
+            .zip(&filled(before))
+            .all(|pair| match pair {
+                (Some(now), Some(before)) => now.same_content(before),
+                (now, before) => now == before,
+            })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StatKey {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
-    unix: (u64, u64, i64, i64),
+    unix: UnixKey,
+    #[cfg(windows)]
+    created: u64,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnixKey {
+    dev: u64,
+    inode: u64,
+    ctime: (i64, i64),
+    /// Permissions, owner and group.
+    rights: (u32, u32, u32),
+    /// Number of hard links. A new or removed one sets the ctime.
+    links: u64,
+}
+
+impl StatKey {
+    /// [`FileStamp::same_content`], of one file.
+    #[cfg(unix)]
+    fn same_content(&self, before: &Self) -> bool {
+        let (now, then) = (&self.unix, &before.unix);
+        let same_file = (now.dev, now.inode, now.rights) == (then.dev, then.inode, then.rights);
+        let explained = now.ctime == then.ctime || now.links != then.links;
+        same_file && explained && (self.len, self.modified) == (before.len, before.modified)
+    }
+
+    #[cfg(not(unix))]
+    fn same_content(&self, before: &Self) -> bool {
+        self == before
+    }
 }
 
 fn stat_key(path: &Path) -> Option<StatKey> {
@@ -389,8 +633,16 @@ fn stat_key(path: &Path) -> Option<StatKey> {
         #[cfg(unix)]
         unix: {
             use std::os::unix::fs::MetadataExt;
-            (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+            UnixKey {
+                dev: m.dev(),
+                inode: m.ino(),
+                ctime: (m.ctime(), m.ctime_nsec()),
+                rights: (m.mode(), m.uid(), m.gid()),
+                links: m.nlink(),
+            }
         },
+        #[cfg(windows)]
+        created: std::os::windows::fs::MetadataExt::creation_time(&m),
     })
 }
 
@@ -653,7 +905,7 @@ pub(crate) fn check_no_shadowed_builtins(conn: &Connection) -> Result<(), DbErro
 
 /// Assert the bundled DuckDB is >= the line the schema was verified on (mirrors
 /// `build.py`'s `MINIMUM_DUCKDB`; risk R1). Fails fast at connection open.
-fn assert_min_version(conn: &Connection) -> Result<(), DbError> {
+pub(crate) fn assert_min_version(conn: &Connection) -> Result<(), DbError> {
     let raw: String = conn.query_row("SELECT version()", [], |r| r.get(0))?;
     let trimmed = raw.trim_start_matches('v');
     let mut it = trimmed.split('.');
@@ -757,8 +1009,7 @@ where
     // In-process per-path serialization (critique F1): held across the whole
     // open-use-close so a sibling thread can never hold a second instance.
     require_db_file(db_path)?;
-    let lock = path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = path_lock(db_path).acquire(db_path)?;
     let conn = open_with_retry(db_path, AccessMode::ReadWrite)?;
     assert_min_version(&conn)?;
     // The engine's `lower()` must be the core's name fold (engine rule 8):
@@ -877,7 +1128,7 @@ where
 /// the file, which would leave an empty database behind on a typo'd path.
 /// Mirrors the Python skin's `open` check. (Not in `open_with_retry` itself:
 /// compaction deliberately creates its temp file through it.)
-fn require_db_file(db_path: &Path) -> Result<(), DbError> {
+pub(crate) fn require_db_file(db_path: &Path) -> Result<(), DbError> {
     if db_path.is_file() {
         return Ok(());
     }
@@ -890,7 +1141,7 @@ fn require_db_file(db_path: &Path) -> Result<(), DbError> {
 /// Does the open database have nodal-db's `commit` table? A probe error
 /// counts as "present", so the caller keeps the original error rather than
 /// masking it.
-fn has_commit_table(conn: &Connection) -> bool {
+pub(crate) fn has_commit_table(conn: &Connection) -> bool {
     conn.query_row(
         "SELECT count(*) FROM duckdb_tables() \
          WHERE database_name = current_database() AND schema_name = 'main' \
@@ -1174,8 +1425,7 @@ where
     F: FnOnce(&Connection) -> Result<T, DbError>,
 {
     require_db_file(db_path)?;
-    let lock = path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = path_lock(db_path).acquire(db_path)?;
     let conn = open_with_retry(db_path, AccessMode::ReadWrite)?;
     let result = assert_min_version(&conn).and_then(|()| f(&conn));
     match conn.close() {
@@ -1201,8 +1451,7 @@ where
     // Reads serialize too (critique F1): an in-process RO instance open during
     // a write has the same dual-instance hazard as a second writer.
     require_db_file(db_path)?;
-    let lock = path_lock(db_path);
-    let _serial = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = path_lock(db_path).acquire(db_path)?;
     let conn = open_with_retry_as(db_path, AccessMode::ReadOnly, lockdown)?;
     let result = f(&conn);
     // Close regardless of the closure outcome so no RO handle lingers.

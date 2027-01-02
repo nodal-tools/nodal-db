@@ -30,6 +30,47 @@ direction (for an editor's entity table and network graph), none of which blocks
 
 ### Added
 
+- **A reader: one connection on which a whole model is read.**
+  `db.reader(wait=2.0, time_limit=600.0, threads=1, memory_limit=None)` in
+  Python, `model_read::Reader` in Rust. Every call in its `with` block sees
+  the same state of the file, and nobody can write the file until the block
+  ends, or at the latest when the time limit ends, which also stops a running
+  query. `query(sql, values)` binds values to the `?` of a query and returns
+  an `ArrowTable`, which polars, pyarrow and every other library with the
+  Arrow PyCapsule interface take; a file with an older read surface is read
+  through the views of the installed version. `interrupt()` stops a reader
+  from another thread, and Ctrl+C ends a running query and the wait for a
+  busy file. While a reader is open, other calls of the same program on the
+  file raise `Busy` after 1.9 s.
+- **Functions that read a model**, without SQL: `structure()`,
+  `entities(scenario, classes)`, `activity()`,
+  `value_keys(scenario, classes)` and `values(keys)` on a reader, in Python
+  and Rust. They give the classes, parameters, alternatives and scenarios,
+  which entities are active in a scenario, which values it has, and the
+  values themselves in parts of a few MiB: time series as one list of
+  numbers each, in the order of their keys, with the time zone, calendar and
+  coordinate reference system of the keys. Their tables are a contract
+  of the package: within a minor version they keep their columns, types,
+  order and meaning. An unknown scenario, class or value key raises
+  `UnknownName`; a file that another program left broken raises
+  `Inconsistent`, which says what is wrong (`what`) and gives the facts of
+  every fault in `problems`: the names, what is missing and its id, and for a
+  value that cannot be read its key, its form and the reason. New page: "Read
+  a model".
+- **The Python package has types**: a stub file for the whole module, for
+  editors and type checkers.
+- The Python writing functions take the texts of polars (`string_view`) and
+  `large_string`, so a polars table can be written as it is.
+- **Errors that say what is wrong with a file**, raised by the reader:
+  `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
+  `TimeLimit`, `Interrupted` and `FileChanged` (the file was written or
+  replaced while the reader was open on it; a new time of modification, other
+  permissions or another owner count as a change, a hard link does not), and
+  `UnreplayableWal` for a `.wal` of another file or of another state of the file, and `VersionTooOld` for a file of a newer DuckDB (`path`).
+  For every call, `Busy` has the attributes `path`, `waited` and `holder`
+  (`"other_program"` or `"this_program"`), and `SchemaMismatch` has `remedy`
+  (`"recreate"` or `"update"`). In Rust, `DbError::Busy` and
+  `DbError::UnreplayableWal` have new fields.
 - `nodal_db.__build_commit__`: the git commit a stamped build was made
   from (`None` for an unstamped dev build), and the `just skin` recipe that
   rebuilds the skin in `.venv` from the checkout, stamped with HEAD.
@@ -298,8 +339,21 @@ direction (for an editor's entity table and network graph), none of which blocks
   export`). Compaction and the extract carry it; it never blocks a
   delete.
 
+- **nodal-db runs on Windows.** The core, the command line and the Python
+  package are built and tested there. A file that another program holds is
+  told by the system's error code, whatever the language of the system, so
+  it is waited for and reported as `Busy` as on the other systems; compaction
+  and extract wait for a program that holds a file for a moment (a virus
+  scanner). A checkout of the sources needs no symbolic links.
+
 ### Changed
 
+- **`pyarrow` is optional in the Python package (behaviour change).**
+  `pip install nodal-db` no longer installs it. `query`, `read_parameter`,
+  `read_values` and `parameter_defaults` return its objects and raise
+  `ImportError`, which says what to install, where it is missing: use
+  `pip install 'nodal-db[pyarrow]'`. Writing and everything on a reader work
+  without it.
 - **Presentation never blocks a delete (behaviour change).** An
   entity's location (`entity_location`) and graph position
   (`entity_layout`), and a class's display-mode rows
@@ -378,6 +432,8 @@ direction (for an editor's entity table and network graph), none of which blocks
   `verbs::REFINEMENT_CLASSES_KEY`.
 
 ### Fixed
+
+- `preview_purge` of an empty list is an empty preview; it was a parser error.
 
 - **Scenario resolution no longer computes every scenario to answer for
   one, nor re-reads every edge per nesting level** (same results).

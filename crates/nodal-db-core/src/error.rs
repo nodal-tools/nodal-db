@@ -8,6 +8,8 @@
 use crate::encoding::EncodeError;
 use crate::types::{ObjectKind, StructuralKind};
 use crate::MINIMUM_DUCKDB;
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// The one error type of the core: every fallible public function returns
 /// it. Match on the variant to tell retryable states ([`DbError::Busy`],
@@ -19,11 +21,17 @@ pub enum DbError {
     /// budget: another connection holds the file. Because an idle read-only
     /// handle starves every commit, this is a first-class, user-visible
     /// (and retryable) state, never a stack trace.
-    #[error(
-        "database busy: could not acquire the lock after {attempts} attempts \
-             (another read-only or read-write connection holds the file)"
-    )]
-    Busy { attempts: u32 },
+    ///
+    /// `holder` says who: another program, or this one, which has a
+    /// [`crate::model_read::Reader`] open on the file (retrying helps only
+    /// once that reader is closed). `waited` is the time spent waiting.
+    #[error("{}", busy_message(*attempts, path, *waited, *holder))]
+    Busy {
+        attempts: u32,
+        path: PathBuf,
+        waited: Duration,
+        holder: BusyHolder,
+    },
 
     /// The bundled DuckDB is older than the line the schema semantics were
     /// verified on (mirrors `build.py`'s version gate).
@@ -125,10 +133,98 @@ pub enum DbError {
     /// a person decides whether its content matters. Not retryable as is;
     /// move the WAL aside, then compact. `cause` is DuckDB's or the core's
     /// reason.
-    #[error("{} could not be replayed or removed: {cause}; move it aside to compact", wal.display())]
+    ///
+    /// A [`crate::model_read::Reader`] raises it too, for a WAL that DuckDB
+    /// cannot replay when it opens the file; `operation` says which of the
+    /// two it was.
+    #[error("{}", unreplayable_wal_message(wal, cause, *operation))]
     UnreplayableWal {
-        wal: std::path::PathBuf,
+        wal: PathBuf,
         cause: String,
+        operation: WalOperation,
+    },
+
+    /// A [`crate::model_read::Reader`] was asked to open a file that is not
+    /// a nodal-db database; `reason` says what it is instead.
+    #[error("{}", not_nodal_db_message(path, *reason))]
+    NotNodalDb { path: PathBuf, reason: NotNodalDb },
+
+    /// A file in a storage format of a newer DuckDB than the bundled one
+    /// (a reader's opening). Use a newer nodal-db.
+    #[error(
+        "{} was written by a newer DuckDB than this nodal-db's; use a newer nodal-db ({cause})",
+        path.display()
+    )]
+    NewerDuckdb { path: PathBuf, cause: String },
+
+    /// DuckDB cannot read the file's content (cut short, overwritten, a
+    /// checksum that does not match), at a reader's opening or in one of its
+    /// queries. `cause` is DuckDB's text.
+    #[error("{} is damaged: {cause}", path.display())]
+    Damaged { path: PathBuf, cause: String },
+
+    /// This user may not read `path`: the database file, or its `.wal`
+    /// (a reader's opening).
+    #[error("no permission to read {}: {cause}", path.display())]
+    NoPermission { path: PathBuf, cause: String },
+
+    /// A reader's query needed more memory than its `memory_limit`. A reader
+    /// never spills to disk. The reader stays open.
+    #[error("out of memory while reading {}: {cause}", path.display())]
+    OutOfMemory { path: PathBuf, cause: String },
+
+    /// The reader's time limit ended: it stopped the running query and
+    /// released the file. Final; open a new reader.
+    #[error(
+        "the time limit of {} s ended: the reader of {} has released the file; \
+         open a new one (with a longer time limit, if it needs one)",
+        limit.as_secs_f64(),
+        path.display()
+    )]
+    TimeLimit { path: PathBuf, limit: Duration },
+
+    /// The reader was interrupted ([`crate::model_read::InterruptHandle`]).
+    /// Final; open a new reader. `limit` is the time limit it had.
+    #[error("the reader of {} was interrupted", path.display())]
+    Interrupted {
+        path: PathBuf,
+        limit: Option<Duration>,
+    },
+
+    /// The database file, or its `.wal`, was written, replaced or removed
+    /// while a [`crate::model_read::Reader`] was open on it, so what the call
+    /// has read may be of two states and is not given. Final; open a new
+    /// reader.
+    ///
+    /// Nobody can write the file under an open reader, unless this program has
+    /// itself opened the file another way and closed it again: on Linux that
+    /// ends the reader's lock. A new time of modification (`touch`), other
+    /// permissions or another owner count as a change, as a write or a copy over
+    /// the file can look the same. A new or removed hard link does not.
+    #[error(
+        "{} was changed while its reader was open, so what was read is not valid; open a new \
+         reader, and do not open the file in any other way meanwhile (no copy, no hash)",
+        path.display()
+    )]
+    FileChanged { path: PathBuf },
+
+    /// A reading function of a reader was asked for a scenario, class or value
+    /// key that the file does not have. `name` is the name as given; for a key,
+    /// `class.entity / parameter / alternative`, with `#id` for what is missing.
+    #[error("the database has no {} {name:?}", kind.tag())]
+    UnknownName { kind: UnknownKind, name: String },
+
+    /// The file holds something that no nodal-db write leaves, found by a
+    /// reading function of a [`crate::model_read::Reader`]: it was changed by
+    /// other means. The function gives no table rather than a wrong one; the
+    /// reader stays open.
+    ///
+    /// `problems` has everything of this sort (`what`) that the call found,
+    /// each with its facts.
+    #[error("{}", inconsistent_message(*what, problems))]
+    Inconsistent {
+        what: InconsistentWhat,
+        problems: Vec<Problem>,
     },
 
     /// The database file defines a macro (`kind`: "macro" or "table
@@ -319,6 +415,398 @@ pub enum DbError {
     /// An Arrow compute/project error while slicing the write batch per entity.
     #[error(transparent)]
     Arrow(#[from] duckdb::arrow::error::ArrowError),
+}
+
+/// Who holds a busy file ([`DbError::Busy`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusyHolder {
+    /// Another program.
+    OtherProgram,
+    /// This program: a [`crate::model_read::Reader`] is open on the file, or
+    /// (for a reader that waits to open) another call of this program runs.
+    ThisProgram,
+}
+
+impl BusyHolder {
+    /// `"other_program"` or `"this_program"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::OtherProgram => "other_program",
+            Self::ThisProgram => "this_program",
+        }
+    }
+}
+
+/// What a [`DbError::UnreplayableWal`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalOperation {
+    /// Compaction, which folds the WAL into the file first.
+    Compact,
+    /// Opening a [`crate::model_read::Reader`].
+    Read,
+}
+
+/// Why a file is no nodal-db database ([`DbError::NotNodalDb`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNodalDb {
+    /// Not a DuckDB file at all (an empty file included).
+    NotDuckdb,
+    /// A DuckDB file without nodal-db's tables.
+    NoTables,
+}
+
+impl NotNodalDb {
+    /// `"not_duckdb"` or `"no_tables"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::NotDuckdb => "not_duckdb",
+            Self::NoTables => "no_tables",
+        }
+    }
+}
+
+/// What a [`DbError::UnknownName`] was to name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnknownKind {
+    Scenario,
+    Class,
+    /// A `(parameter, entity, alternative)` without a value.
+    Key,
+}
+
+impl UnknownKind {
+    /// `"scenario"`, `"class"` or `"key"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Scenario => "scenario",
+            Self::Class => "class",
+            Self::Key => "key",
+        }
+    }
+}
+
+/// What is wrong in a [`DbError::Inconsistent`] file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InconsistentWhat {
+    /// A column that the reading functions need is missing or has another
+    /// type than the schema gives it (found at the opening).
+    ColumnTypes,
+    /// A parameter, entity, dimension or class set names a class (or class
+    /// set) that is not there.
+    MissingClass,
+    /// A parameter or list member names a value list that is not there.
+    MissingValueList,
+    /// A scenario names an alternative that is not there.
+    MissingAlternative,
+    /// Two entities of a class have the same name or the same elements.
+    DuplicateEntity,
+    /// An entity's elements are not those its class asks for.
+    Elements,
+    /// A value, default, type or activity whose parameter, entity (of the
+    /// parameter's class) or alternative is not there.
+    MissingOwner,
+    /// Two values for one key, or two defaults for one parameter.
+    TwoValues,
+    /// A value whose content and keys do not fit together; [`BrokenReason`]
+    /// says why.
+    BrokenValue,
+}
+
+impl InconsistentWhat {
+    pub const ALL: [Self; 9] = [
+        Self::ColumnTypes,
+        Self::MissingClass,
+        Self::MissingValueList,
+        Self::MissingAlternative,
+        Self::DuplicateEntity,
+        Self::Elements,
+        Self::MissingOwner,
+        Self::TwoValues,
+        Self::BrokenValue,
+    ];
+
+    /// The word of the Python attribute `what`, such as `"missing_class"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::ColumnTypes => "column_types",
+            Self::MissingClass => "missing_class",
+            Self::MissingValueList => "missing_value_list",
+            Self::MissingAlternative => "missing_alternative",
+            Self::DuplicateEntity => "duplicate_entity",
+            Self::Elements => "elements",
+            Self::MissingOwner => "missing_owner",
+            Self::TwoValues => "two_values",
+            Self::BrokenValue => "broken_value",
+        }
+    }
+}
+
+/// An enum whose variants each have a word, the one that Python gives.
+macro_rules! words {
+    ($(#[$about:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $word:literal,)* }) => {
+        $(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $name {
+            $($(#[$doc])* #[doc = concat!("\n\nIts word: `\"", $word, "\"`.")] $variant,)*
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// The word of the variant.
+            pub fn tag(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word,)*
+                }
+            }
+        }
+    };
+}
+
+words! {
+    /// What a [`Problem`] is a problem of.
+    ProblemKind {
+        /// A column of a table of the file. `name` says which and what is wrong.
+        Column = "column",
+        /// A parameter, whose class or value list is missing.
+        Parameter = "parameter",
+        /// A dimension of a class (`position`, from 1), whose class or class set is
+        /// missing.
+        Dimension = "dimension",
+        /// A class set, of which a member is missing.
+        ClassSet = "class_set",
+        /// The members of a value list that is missing.
+        ListMember = "list_member",
+        /// The default value of a parameter.
+        Default = "default",
+        /// The declared types of a parameter.
+        Type = "type",
+        /// A scenario.
+        Scenario = "scenario",
+        /// An entity.
+        Entity = "entity",
+        /// What an alternative says about the activity of an entity.
+        Activity = "activity",
+        /// The value of a parameter for an entity in an alternative.
+        Value = "value",
+    }
+}
+
+words! {
+    /// What can be missing ([`Problem::missing`]).
+    MissingKind {
+        Class = "class",
+        ClassSet = "class_set",
+        ValueList = "value_list",
+        Parameter = "parameter",
+        /// No entity of the parameter's class, for a value.
+        Entity = "entity",
+        Alternative = "alternative",
+    }
+}
+
+words! {
+    /// The form of a stored value, as in `value_keys`.
+    ValueForm {
+        Scalar = "scalar",
+        Series = "series",
+        Entries = "entries",
+    }
+}
+
+words! {
+    /// Why a value cannot be read ([`InconsistentWhat::BrokenValue`]); one
+    /// reason, also where there are several.
+    BrokenReason {
+        /// Its axes do not follow one another from the first level on.
+        Levels = "levels",
+        /// An axis is not there.
+        MissingAxis = "missing_axis",
+        /// An axis is of a kind that nodal-db does not have.
+        UnknownAxisKind = "unknown_axis_kind",
+        /// An axis does not have one key for each of its places.
+        AxisKeys = "axis_keys",
+        /// An entry is at a place that its axes do not have.
+        Position = "position",
+        /// The lengths of the axes do not go with the number of numbers or
+        /// entries.
+        Length = "length",
+        /// The content is of a kind (`value_kind`) that nodal-db does not have.
+        UnknownKind = "unknown_kind",
+        /// The content, or a part of it, is missing.
+        NoContent = "no_content",
+    }
+}
+
+impl BrokenReason {
+    /// The reason in a message.
+    fn text(self) -> &'static str {
+        match self {
+            Self::Levels => "a level has no axis",
+            Self::MissingAxis => "an axis is missing",
+            Self::UnknownAxisKind => "an axis is of an unknown kind",
+            Self::AxisKeys => "an axis does not have its keys",
+            Self::Position => "an entry is at a place without a key",
+            Self::Length => "it does not have as many numbers as its keys ask for",
+            Self::UnknownKind => "its content is of an unknown kind",
+            Self::NoContent => "content is missing",
+        }
+    }
+}
+
+/// What is broken of a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    pub reason: BrokenReason,
+    pub form: ValueForm,
+    /// The stored `value_kind` of a scalar, known to nodal-db or not.
+    pub value_kind: Option<String>,
+}
+
+/// One thing that is wrong in an inconsistent file ([`DbError::Inconsistent`]).
+/// It has the names that belong to its kind, as far as the file has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: ProblemKind,
+    /// All of it in one text, for a message: `class.entity / parameter /
+    /// alternative` for a value. What is missing stands as `#id`.
+    pub name: String,
+    /// The class of the parameter, dimension or entity. For a value, that of its
+    /// parameter, or that of its entity if the parameter is missing.
+    pub class: Option<String>,
+    pub class_set: Option<String>,
+    pub parameter: Option<String>,
+    pub entity: Option<String>,
+    pub alternative: Option<String>,
+    pub scenario: Option<String>,
+    /// The place of a dimension, from 1.
+    pub position: Option<i32>,
+    /// What is missing, with the id that the file names it by.
+    pub missing: Vec<(MissingKind, i64)>,
+    /// `(parameter_id, entity_id, alternative_id)` of a value.
+    pub key: Option<(i64, i64, i64)>,
+    /// For [`InconsistentWhat::BrokenValue`].
+    pub broken: Option<Broken>,
+}
+
+impl Problem {
+    /// One without facts beside its name.
+    pub(crate) fn new(kind: ProblemKind, name: String) -> Self {
+        Self {
+            kind,
+            name,
+            class: None,
+            class_set: None,
+            parameter: None,
+            entity: None,
+            alternative: None,
+            scenario: None,
+            position: None,
+            missing: vec![],
+            key: None,
+            broken: None,
+        }
+    }
+}
+
+/// What helps with a file of another schema version
+/// ([`DbError::SchemaMismatch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaRemedy {
+    /// The file is older: re-create it (init and import) with this build.
+    Recreate,
+    /// The file is newer: use a newer nodal-db.
+    Update,
+}
+
+impl SchemaRemedy {
+    /// The remedy for a file whose `schema_version` is `found`. The versions
+    /// before 7 were texts such as `0.6-metadata`, which count as older, as
+    /// does a missing one.
+    pub fn of(found: &str) -> Self {
+        match found.parse::<u32>() {
+            Ok(v) if v > crate::compaction::SCHEMA_VERSION => Self::Update,
+            _ => Self::Recreate,
+        }
+    }
+
+    /// `"recreate"` or `"update"`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Recreate => "recreate",
+            Self::Update => "update",
+        }
+    }
+}
+
+fn busy_message(
+    attempts: u32,
+    path: &std::path::Path,
+    waited: Duration,
+    holder: BusyHolder,
+) -> String {
+    match holder {
+        BusyHolder::OtherProgram => format!(
+            "database busy: could not acquire the lock after {attempts} attempts \
+             (another read-only or read-write connection holds the file)"
+        ),
+        BusyHolder::ThisProgram => format!(
+            "database busy: {} is in use by this program (an open reader, or another \
+             call); close the reader first (waited {:.1} s)",
+            path.display(),
+            waited.as_secs_f64()
+        ),
+    }
+}
+
+fn unreplayable_wal_message(wal: &std::path::Path, cause: &str, operation: WalOperation) -> String {
+    match operation {
+        WalOperation::Compact => format!(
+            "{} could not be replayed or removed: {cause}; move it aside to compact",
+            wal.display()
+        ),
+        WalOperation::Read => format!(
+            "{} cannot be applied to the database file, which is another or was changed \
+             since: {cause}; move it aside to read the file without it",
+            wal.display()
+        ),
+    }
+}
+
+fn inconsistent_message(what: InconsistentWhat, problems: &[Problem]) -> String {
+    /// How many of them a message spells out.
+    const SHOWN: usize = 10;
+    let problem = match what {
+        InconsistentWhat::ColumnTypes => "a column is missing or has another type",
+        InconsistentWhat::MissingClass => "a class is missing that is needed by",
+        InconsistentWhat::MissingValueList => "a value list is missing that is needed by",
+        InconsistentWhat::MissingAlternative => "a scenario's alternative is missing",
+        InconsistentWhat::DuplicateEntity => "two entities have the same name or elements",
+        InconsistentWhat::Elements => "the elements are not those of the class",
+        InconsistentWhat::MissingOwner => "the parameter, entity or alternative is missing of",
+        InconsistentWhat::TwoValues => "there are two values for",
+        InconsistentWhat::BrokenValue => "the keys and the content do not fit together in",
+    };
+    let more = match problems.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let shown = problems.iter().take(SHOWN).map(|p| match &p.broken {
+        Some(broken) => format!("{} ({})", p.name, broken.reason.text()),
+        None => p.name.clone(),
+    });
+    format!(
+        "the database is inconsistent, which no nodal-db write leaves: {problem}: {}{more}",
+        shown.collect::<Vec<_>>().join(", ")
+    )
+}
+
+fn not_nodal_db_message(path: &std::path::Path, reason: NotNodalDb) -> String {
+    let what = match reason {
+        NotNodalDb::NotDuckdb => "it is not a DuckDB file",
+        NotNodalDb::NoTables => "it is a DuckDB file without nodal-db's tables",
+    };
+    format!("{} is not a nodal-db database: {what}", path.display())
 }
 
 /// [`DbError::CoveredWrite`]'s payload, boxed out of the enum so a

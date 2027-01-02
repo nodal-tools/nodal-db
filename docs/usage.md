@@ -2401,7 +2401,7 @@ write.
 The `nodal_spine_import` package in `python/` imports a Spine Toolbox
 database into a new nodal-db file. In 0.1.0 it is not published as a
 package: run it from a checkout of this repository. It needs
-`spinedb_api` and the `nodal_db` package installed, and the checkout's
+`spinedb_api`, `pyarrow` and the `nodal_db` package installed, and the checkout's
 `python/` directory on the Python path (for example
 `PYTHONPATH=python python my_import.py`):
 
@@ -2583,7 +2583,11 @@ are deterministic functions that must give identical results for every
 writer. The conformance vectors in `conformance/` define them; any
 implementation that touches canonical data must reproduce them exactly.
 
-### Reading: SQL is the interface
+### Reading
+
+**To read a model in Python or Rust, start with
+[Read a model](read_a_model.md)**: its functions give the classes, entities,
+scenarios and values as tables, without SQL. Use SQL for everything else.
 
 Which versions a file and a build carry, and what a new release means
 for existing files, is on [Versions and compatibility](versions.md).
@@ -2594,6 +2598,64 @@ stable interface; the read surface is. [The read surface](dev/read_surface.md)
 is its contract: what is public, which read to use, the column
 conventions and a reference of every column. The [schema page](schema.md)
 shows the tables for reference.
+
+### Several reads of one state: a reader
+
+Every read method opens the file, reads and closes it, so another program
+may write between two of them. To read a whole model in one state, open a
+reader:
+
+=== "Python"
+
+    ```python
+    import polars as pl
+
+    with db.reader(wait=20) as r:
+        classes = pl.DataFrame(r.query("SELECT * FROM entity_class_current"))
+        units = pl.DataFrame(
+            r.query("SELECT * FROM entity_details WHERE class = ?", ["unit"])
+        )
+        head = r.head_commit   # for expect_commit= of a later write
+    ```
+
+=== "Rust"
+
+    ```rust
+    let reader = Reader::open(db_path, ReaderOptions::default())?;
+    let units = reader.query(
+        "SELECT * FROM entity_details WHERE class = ?",
+        &[QueryValue::Text("unit".into())],
+    )?;
+    ```
+
+- **Nobody can write the file while the reader is open**, in this program or
+  another, so close it before long work of your own: read, leave the block,
+  then compute. The time limit (600 s, `time_limit=`) releases the file of a
+  reader that was forgotten; its later calls raise `TimeLimit`.
+- **Your own program is refused too.** Every other nodal-db call on the
+  file, a read or a second reader included, raises `Busy` with `holder ==
+  "this_program"`. Write after the block.
+- A file with an older read surface is read through the views of the
+  installed nodal-db, so it needs no refresh (the first query then takes a
+  few tenths of a second more). The
+  [rules of the read surface](dev/read_surface.md) hold for `query`.
+- Ctrl+C stops a running query. From another thread, `r.interrupt()` does;
+  both are final for the reader.
+
+!!! warning "Do not open the file in any other way meanwhile"
+    While a reader is open, do not open its file in the same program in any
+    other way: not with the `duckdb` module, not to copy it, to hash it or to
+    look at its first bytes. On Linux, closing the file there ends the
+    program's lock on it, and another program could then write under the
+    reader. Each call of the reader looks at the size and the times of the
+    file and raises `FileChanged` if its content may be another than at the
+    opening. `touch`, `chmod` and `chown` count as a change, as a write or a
+    copy over the file can look the same; a new or removed hard link (a backup)
+    does not. One change is not noticed: another version of the file with the
+    same size, time of modification, permissions and owner, written into it
+    while such a link is made or removed, both between two calls.
+    On Windows the lock cannot be lost in this way; other programs can read
+    the file meanwhile, but not write it.
 
 ### Old files: refresh the read surface
 
@@ -2672,7 +2734,9 @@ exits 75, as for every command.
 
     Open, query, close. Do not keep a connection open between queries.
     The Python `nodal_db.Database` handle follows this rule internally;
-    it stores only the path.
+    it stores only the path. A [reader](#several-reads-of-one-state-a-reader)
+    is one operation: it holds the file for the reads of one state, and its
+    time limit ends it.
 
 To detect new commits, poll the newest commit id with a short read:
 
@@ -2798,5 +2862,7 @@ it aside, then compact again.
 The core and the Python package are built against one pinned Arrow
 version. Rust code should use the Arrow types re-exported from
 `nodal_db_core::duckdb::arrow`. Python code can pass any object that
-implements the Arrow PyCapsule interface; `pyarrow` 16 or later is
-required at runtime.
+implements the Arrow PyCapsule interface (polars, pyarrow and others).
+`pyarrow` 16 or later is needed only by the methods that return its objects
+(`query`, `read_parameter`, `read_values`, `parameter_defaults`) and comes
+with `pip install 'nodal-db[pyarrow]'`.

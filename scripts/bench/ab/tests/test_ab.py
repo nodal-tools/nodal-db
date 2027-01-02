@@ -31,6 +31,14 @@ class ParseSample(unittest.TestCase):
         with self.assertRaises(g.WrongResult) as cm:
             ab.parse_sample("cand", M, proc(g.CHECK_FAILED_EXIT, "", "CHECK FAILED: rows 11 != 10\n"))
         self.assertIn("rows 11", str(cm.exception))
+        self.assertEqual(cm.exception.what, "cand: numbers")
+
+    def test_a_breach_of_a_bound_names_its_arm_and_kind(self):
+        for kind in ("time", "memory"):
+            with self.assertRaises(g.WrongResult) as cm:
+                ab.parse_sample("base", M, proc(g.CHECK_FAILED_EXIT, "",
+                                                f"CHECK FAILED ({kind}): over 1.1 x query\n"))
+            self.assertEqual(cm.exception.what, f"base: {kind}")
 
     def test_query_failure_is_an_error_not_a_wrong_result(self):
         with self.assertRaises(g.HarnessError) as cm:

@@ -1,5 +1,9 @@
 # The read surface
 
+To read a model in Python or Rust, use the
+[reading functions](../read_a_model.md). Use SQL for other languages, for
+single questions, history, audits and display data.
+
 Reading a nodal-db database is reading SQL: the views and table macros
 of [`schema/070`–`130_*.sql`](https://github.com/nodal-tools/nodal-db/tree/main/schema)
 are the public read interface, for any language and any DuckDB client.
@@ -51,6 +55,8 @@ other names, for example a prefix of your tool's.
   GUI tab) blocks every writer until it closes. To notice new commits,
   poll `dataset_version` (or `SELECT max(id) FROM commit_log`) with a
   short read. See [connection discipline](../usage.md#connection-discipline).
+  For several reads of one state from Python or Rust, use a
+  [reader](../usage.md#several-reads-of-one-state-a-reader).
 - **Row order is unspecified** for every object: add an `ORDER BY`. The
   order of a stable object's **existing** columns is guaranteed, but new
   columns may be appended at the end in any revision: tolerate extra

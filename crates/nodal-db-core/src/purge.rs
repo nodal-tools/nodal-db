@@ -1294,6 +1294,9 @@ pub(crate) fn preview(
     conn: &Connection,
     reqs: &[PurgeRequest],
 ) -> Result<Vec<PurgePreview>, DbError> {
+    if reqs.is_empty() {
+        return Ok(vec![]);
+    }
     let scopes = resolve_requests(
         conn,
         reqs,

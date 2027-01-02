@@ -400,10 +400,21 @@ pub fn run(mode: &str, dir: &Path) -> Option<Sample> {
             return crate::synth::run(mode, dir)
                 .or_else(|| crate::axes::run(mode))
                 .or_else(|| crate::memlinks::run(mode))
+                .or_else(|| model_run(mode))
                 .or_else(|| crate::maint::run(mode, dir))
                 .or_else(|| metadata_run(mode, dir))
         }
     })
+}
+
+#[cfg(feature = "model_values")]
+fn model_run(mode: &str) -> Option<crate::check::Sample> {
+    crate::model_read::run(mode)
+}
+
+#[cfg(not(feature = "model_values"))]
+fn model_run(_mode: &str) -> Option<crate::check::Sample> {
+    None
 }
 
 #[cfg(feature = "metadata_channel")]

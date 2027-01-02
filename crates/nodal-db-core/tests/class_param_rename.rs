@@ -879,6 +879,7 @@ fn class_set_members_follow_a_class_rename() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(members, vec!["bus".to_string(), "unit".to_string()]);
+    drop(conn);
     // An entity of the renamed member class is a valid element of the
     // class-set-typed dimension.
     let r = cs(

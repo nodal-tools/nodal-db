@@ -11,6 +11,8 @@
 //! `Database` holds the PATH only — never a connection. Every method opens,
 //! works, and closes inside the core (per-operation connections), so a
 //! long-lived `Database` object in a notebook can never starve a writer.
+//! `Reader` (`reader.rs`) is the one object that holds the file, between
+//! calls too, and its time limit bounds that.
 //!
 //! ## GIL / reentrancy (template programs)
 //! Every entry point releases the GIL (`py.detach`) around the core call, so
@@ -34,7 +36,7 @@ use arrow::array::{RecordBatchIterator, RecordBatchReader};
 use arrow::record_batch::RecordBatch;
 use arrow_pyarrow::{IntoPyArrow, ToPyArrow};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyTypeError, PyUserWarning};
+use pyo3::exceptions::{PyException, PyImportError, PyTypeError, PyUserWarning};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
 
@@ -53,6 +55,8 @@ use nodal_db_core::verbs;
 mod convert;
 use convert::*;
 
+mod reader;
+
 // ---------------------------------------------------------------------------
 // The exception hierarchy (error taxonomy: one Python class per DbError
 // variant family; `building_against_nodal-db.md` — busy/conflict are defined
@@ -70,7 +74,10 @@ create_exception!(
     Busy,
     NodalDbError,
     "The database file is locked by another connection (DbError::Busy). \
-     Retry shortly; hold no long-lived handles yourself."
+     Retry shortly; hold no long-lived handles yourself. Attributes: `path`, \
+     `waited` (seconds) and `holder`: \"other_program\", or \"this_program\" \
+     when this program itself has the file open in a `Database.reader` (close \
+     it first)."
 );
 create_exception!(
     nodal_db,
@@ -102,8 +109,9 @@ create_exception!(
     ApiError,
     "The database file was made by another nodal-db schema version \
      (DbError::SchemaMismatch): a write failed on it, or compaction, extract \
-     or erase refused it. Attributes: `found` (the file's schema_version) and \
-     `expected` (this build's). Re-create the database with this build \
+     or erase refused it, or a reader. Attributes: `found` (the file's \
+     schema_version), `expected` (this build's) and `remedy` (\"recreate\": the \
+     file is older, \"update\": it is newer, use a newer nodal-db). Re-create the database with this build \
      (init + import), or use a build matching the file. A subclass of \
      ApiError, so `except ApiError` still catches it."
 );
@@ -299,7 +307,77 @@ create_exception!(
      generation of this file's WAL, an unreadable one, or a failed read-write \
      open of the file. Nothing was changed and the WAL was not deleted. \
      Attributes: `wal` (its path) and `cause` (the reason). Not retryable as \
-     is: move the WAL aside, then compact."
+     is: move the WAL aside, then compact. A reader raises it too, for a WAL \
+     of another file."
+);
+create_exception!(
+    nodal_db,
+    NotNodalDb,
+    ApiError,
+    "The file is not a nodal-db database (DbError::NotNodalDb; raised by a \
+     reader). Attributes: `path` and `reason` (\"not_duckdb\": not a DuckDB \
+     file, an empty file included; \"no_tables\": a DuckDB file without \
+     nodal-db's tables)."
+);
+create_exception!(
+    nodal_db,
+    UnknownName,
+    ApiError,
+    "A reading function was asked for a scenario, class or value key that the \
+     file does not have (DbError::UnknownName). Attributes: `kind` \
+     (\"scenario\", \"class\" or \"key\") and `name`, as given; for a key \
+     `class.entity / parameter / alternative`, with `#id` for what is missing."
+);
+create_exception!(
+    nodal_db,
+    Damaged,
+    DatabaseError,
+    "DuckDB cannot read the file's content: it was cut short or overwritten \
+     (DbError::Damaged; raised by a reader). Attributes: `path` and `cause`. \
+     Restore the file from a copy."
+);
+create_exception!(
+    nodal_db,
+    NoPermission,
+    DatabaseError,
+    "This user may not read the database file or its `.wal` \
+     (DbError::NoPermission; raised by a reader). Attributes: `path` (the one \
+     of the two) and `cause`."
+);
+create_exception!(
+    nodal_db,
+    OutOfMemory,
+    DatabaseError,
+    "A reader's query needed more memory than the reader may use \
+     (DbError::OutOfMemory). Attributes: `path` and `cause`. The reader stays \
+     open; give a larger `memory_limit` or ask for less at a time."
+);
+create_exception!(
+    nodal_db,
+    TimeLimit,
+    NodalDbError,
+    "A reader's `time_limit` ended (DbError::TimeLimit): its running query was \
+     stopped and the file released. Attributes: `path` and `limit` (seconds). \
+     Final for this reader; open a new one."
+);
+create_exception!(
+    nodal_db,
+    Interrupted,
+    NodalDbError,
+    "A reader was stopped by its `interrupt()` (DbError::Interrupted). \
+     Attributes: `path` and `limit` (the reader's time limit in seconds, or \
+     None). Final for this reader; open a new one."
+);
+create_exception!(
+    nodal_db,
+    FileChanged,
+    NodalDbError,
+    "The content of the file may have changed while a reader was open on it: it was \
+     written, replaced, removed or given another time of modification, other \
+     permissions or another owner (DbError::FileChanged), so what the call \
+     has read is not given. It happens when this program opens and closes the \
+     file in another way meanwhile (the `duckdb` module, a copy, a hash), \
+     which on Linux ends the reader's lock. Attribute: `path`. Final for this reader; open a new one."
 );
 create_exception!(
     nodal_db,
@@ -320,6 +398,23 @@ create_exception!(
     "Stored-data damage the core refuses to interpret, or a failed writer-internal \
      invariant (DbError::UnknownAxisKind / DbError::MalformedAxis / DbError::Internal)."
 );
+create_exception!(
+    nodal_db,
+    Inconsistent,
+    InternalError,
+    "The file holds something that no nodal-db write leaves \
+     (DbError::Inconsistent; raised by a reader's functions). Attributes: \
+     `what` (\"column_types\", \"missing_class\", \"missing_value_list\", \
+     \"missing_alternative\", \"duplicate_entity\", \"elements\", \
+     \"missing_owner\", \"two_values\", \"broken_value\"), `problems` (one dict \
+     for each thing that is wrong: `kind`, `name`, the names it has in the file \
+     (`class_name`, `class_set`, `parameter`, `entity`, `alternative`, \
+     `scenario`), the `position` of a dimension, `missing` (a dict from what is \
+     missing to its id), and for a value its `key` and, if it is broken, \
+     `reason`, `form` and `value_kind`; None where it does not apply), `names` \
+     (the `name` of each) and `keys` (the `key` of each value: \
+     `(parameter_id, entity_id, alternative_id)`)."
+);
 
 // ---------------------------------------------------------------------------
 // Embedded schema: the ONE compile-time list lives in the core
@@ -334,11 +429,30 @@ use nodal_db_core::schema_init::EMBEDDED_SCHEMA;
 // The handle
 // ---------------------------------------------------------------------------
 
+/// `pyarrow` is an optional package (`nodal-db[pyarrow]`): a method that
+/// returns its objects asks for it before it reads anything.
+fn need_pyarrow(py: Python<'_>, method: &str) -> PyResult<()> {
+    match py.import("pyarrow") {
+        Ok(_) => Ok(()),
+        Err(cause) if cause.is_instance_of::<PyImportError>(py) => {
+            let err = PyImportError::new_err(format!(
+                "Database.{method} returns a pyarrow object, and pyarrow cannot be imported \
+                 ({cause}): install it (pip install 'nodal-db[pyarrow]'), or read with \
+                 Database.reader(), whose tables need no other package"
+            ));
+            err.set_cause(py, Some(cause));
+            Err(err)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// A lightweight handle: **it holds the database PATH only, never a
 /// connection.** Every method opens a fresh per-operation connection inside
 /// the core and closes it before returning — keeping
 /// a `Database` object alive is free and never blocks anyone. There is no
-/// `close()` because there is nothing to close.
+/// `close()` because there is nothing to close. The one object that holds the
+/// file is the `Reader` that `reader()` opens.
 #[pyclass(module = "nodal_db", frozen)]
 struct Database {
     path: PathBuf,
@@ -437,6 +551,7 @@ impl Database {
         sql: String,
         trusted: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "query")?;
         let path = self.path.clone();
         let access = if trusted {
             Access::Trusted
@@ -462,6 +577,49 @@ impl Database {
         reader.into_pyarrow(py)
     }
 
+    /// Open the file for reading a whole model: a `Reader`, one read-only
+    /// connection on which every call sees the same state. Use it in a
+    /// `with` block, which closes it:
+    ///
+    /// ```python
+    /// with db.reader() as r:
+    ///     table = polars.DataFrame(r.query("SELECT * FROM entity_details"))
+    /// ```
+    ///
+    /// Until it is closed nobody can write the file, and every other call of
+    /// this program on the file raises `Busy` (`holder == "this_program"`)
+    /// after 1.9 s. Do not open the file in any other way in the same
+    /// program meanwhile (the `duckdb` module, a copy, a hash): closing it
+    /// there ends this program's lock on the file (Linux), and another program
+    /// could write under the reader, whose calls then raise `FileChanged`.
+    ///
+    /// - `wait`: seconds to wait for a file that is in use, then `Busy`
+    ///   (0: one try).
+    /// - `time_limit`: seconds from the opening to the close, your own work
+    ///   in the block included. When it ends, the running query is stopped
+    ///   and the file released, also when no call runs; later calls raise
+    ///   `TimeLimit`. `None` is no limit.
+    /// - `threads`: DuckDB's threads, 1 to 1024; 1 is as fast for reading a model.
+    /// - `memory_limit`: DuckDB's text, such as `"4GiB"`. A query that needs
+    ///   more raises `OutOfMemory`; nothing is spilled to disk.
+    ///
+    /// A file with an older read surface is read through this build's views,
+    /// without a warning. A file of another schema version is refused
+    /// (`SchemaMismatch`, whose `remedy` says what helps).
+    #[pyo3(signature = (*, wait = 2.0, time_limit = Some(600.0), threads = None,
+                        memory_limit = None),
+           text_signature = "($self, *, wait=2.0, time_limit=600.0, threads=1, memory_limit=None)")]
+    fn reader(
+        &self,
+        py: Python<'_>,
+        wait: f64,
+        time_limit: Option<f64>,
+        threads: Option<&Bound<'_, PyAny>>,
+        memory_limit: Option<String>,
+    ) -> PyResult<reader::Reader> {
+        reader::Reader::open(py, &self.path, wait, time_limit, threads, memory_limit)
+    }
+
     /// Read one parameter (all entities of one class/parameter/alternative)
     /// back through the `read_parameter` SQL macro, as a `pyarrow.RecordBatch`
     /// in the macro's canonical long shape.
@@ -478,6 +636,7 @@ impl Database {
         alternative: String,
         drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "read_parameter")?;
         let path = self.path.clone();
         let opts = api::ReadOptions { drop_cleared };
         let batch = py
@@ -514,6 +673,7 @@ impl Database {
         alternatives: Option<Vec<String>>,
         drop_cleared: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "read_values")?;
         let path = self.path.clone();
         let opts = api::ReadOptions { drop_cleared };
         let batch = py
@@ -920,6 +1080,7 @@ impl Database {
         py: Python<'py>,
         class_name: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        need_pyarrow(py, "parameter_defaults")?;
         let path = self.path.clone();
         let batch = py
             .detach(move || api::parameter_defaults(&path, class_name.as_deref()))
@@ -1968,6 +2129,11 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let commit = nodal_db_core::schema_init::BUILD_COMMIT;
     m.add("__build_commit__", (!commit.is_empty()).then_some(commit))?;
     m.add_class::<Database>()?;
+    m.add_class::<reader::Reader>()?;
+    m.add_class::<reader::ArrowTable>()?;
+    m.add_class::<reader::Structure>()?;
+    m.add_class::<reader::Values>()?;
+    m.add_class::<reader::ValuePart>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(normalize_identifier, m)?)?;
@@ -2013,6 +2179,14 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("SchemaError", py.get_type::<SchemaError>())?;
     m.add("DatabaseError", py.get_type::<DatabaseError>())?;
     m.add("UnreplayableWal", py.get_type::<UnreplayableWal>())?;
+    m.add("NotNodalDb", py.get_type::<NotNodalDb>())?;
+    m.add("UnknownName", py.get_type::<UnknownName>())?;
+    m.add("Damaged", py.get_type::<Damaged>())?;
+    m.add("NoPermission", py.get_type::<NoPermission>())?;
+    m.add("OutOfMemory", py.get_type::<OutOfMemory>())?;
+    m.add("FileChanged", py.get_type::<FileChanged>())?;
+    m.add("TimeLimit", py.get_type::<TimeLimit>())?;
+    m.add("Interrupted", py.get_type::<Interrupted>())?;
     m.add("ShadowedBuiltin", py.get_type::<ShadowedBuiltin>())?;
     m.add(
         "TemplateStampedRename",
@@ -2025,5 +2199,6 @@ fn nodal_db(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CanonError", py.get_type::<CanonError>())?;
     m.add("ArrowError", py.get_type::<ArrowError>())?;
     m.add("InternalError", py.get_type::<InternalError>())?;
+    m.add("Inconsistent", py.get_type::<Inconsistent>())?;
     Ok(())
 }

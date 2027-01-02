@@ -2000,6 +2000,18 @@ fn a_spared_class_does_not_close_the_classes_using_it() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn preview_of_no_request_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = fixture(&dir);
+    assert_eq!(
+        nodal_db_core::api::preview_purge(&db, vec![])
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
 fn preview_matches_the_commit_without_survivors() {
     let dir = tempfile::tempdir().unwrap();
     let db = fixture(&dir);

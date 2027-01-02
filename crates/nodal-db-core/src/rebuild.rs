@@ -17,6 +17,7 @@ use duckdb::{Connection, OptionalExt};
 
 use crate::compaction::SCHEMA_VERSION;
 use crate::error::DbError;
+use crate::held::patiently;
 
 /// Base tables in a safe insertion order. The ONLY engine-enforced FKs
 /// are `→ commit(id)` and `→ axis(id)` (verified across `001–065`), so
@@ -618,8 +619,13 @@ pub(crate) fn attach_source_ro(conn: &Connection, src_path: &Path) -> Result<(),
     let lit = path.replace('\'', "''");
     let sql = format!("ATTACH '{lit}' AS {SRC} (READ_ONLY)");
     conn.execute_batch(&sql).map_err(|e| {
-        if e.to_string().contains("Could not set lock") {
-            DbError::Busy { attempts: 1 }
+        if crate::reader::is_busy(src_path, false, &e) {
+            DbError::Busy {
+                attempts: 1,
+                path: src_path.to_path_buf(),
+                waited: std::time::Duration::ZERO,
+                holder: crate::error::BusyHolder::OtherProgram,
+            }
         } else {
             DbError::Duckdb(e)
         }
@@ -802,6 +808,7 @@ pub(crate) fn create_temp_db(dir: &Path, stem: &str) -> Result<PathBuf, DbError>
             std::process::id(),
             random_tag()
         ));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -862,13 +869,15 @@ pub(crate) fn remove_temp(temp_path: &Path) {
     }
 }
 
-/// fsync a file's bytes to disk.
+/// fsync a file's bytes to disk. Windows flushes only a file that is open
+/// for writing.
 pub(crate) fn fsync_file(path: &Path) -> Result<(), DbError> {
-    let f = fs::File::open(path).map_err(|source| DbError::SchemaDir {
-        path: path.display().to_string(),
-        source,
-    })?;
-    f.sync_all().map_err(|source| DbError::SchemaDir {
+    patiently(|| {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(cfg!(windows));
+        options.open(path)?.sync_all()
+    })
+    .map_err(|source| DbError::SchemaDir {
         path: path.display().to_string(),
         source,
     })

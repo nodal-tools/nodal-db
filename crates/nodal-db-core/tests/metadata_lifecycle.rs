@@ -363,7 +363,8 @@ fn value_table_closers_are_in_the_reviewed_files() {
                 .filter(|l| pats.iter().any(|pat| l.contains(pat)))
                 .count();
             if n > 0 {
-                let rel = p.strip_prefix(&src).unwrap().to_string_lossy().to_string();
+                let rel = p.strip_prefix(&src).unwrap().to_string_lossy();
+                let rel = rel.replace('\\', "/"); // Windows
                 found.push((rel, n));
             }
         }

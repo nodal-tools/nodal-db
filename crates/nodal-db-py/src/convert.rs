@@ -4,10 +4,14 @@
 //! every function is a mechanical re-shaping.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use arrow::compute::cast;
+use arrow::datatypes::{DataType, Schema};
 use arrow::ffi_stream::RecordBatchStreamReader;
-use arrow::record_batch::RecordBatch;
+use arrow::record_batch::{RecordBatch, RecordBatchReader};
 use arrow_pyarrow::FromPyArrow;
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -15,8 +19,9 @@ use nodal_db_core::api::{DeleteKey, Segment};
 use nodal_db_core::canon::LabelDomain;
 use nodal_db_core::compaction::{CompactionReport, CompactionTrigger};
 use nodal_db_core::erasure::{ErasePreview, EraseReport};
-use nodal_db_core::error::DbError;
+use nodal_db_core::error::{DbError, InconsistentWhat, Problem, SchemaRemedy};
 use nodal_db_core::extract::ExtractReport;
+use nodal_db_core::model_read::Table;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
 use nodal_db_core::template::{ApplyOutcome, ReconcilePlan};
 use nodal_db_core::types::{
@@ -31,9 +36,10 @@ use nodal_db_core::types::{
 
 use crate::{
     ApiError, ArrowError, Busy, CanonError, ClearConflict, ClearUnknownReferent, Conflict,
-    CoveredWrite, DatabaseError, InternalError, ReadSurfaceStale, RelevanceViolation, SchemaError,
-    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename,
-    UndeclaredValueType, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
+    CoveredWrite, Damaged, DatabaseError, FileChanged, Inconsistent, InternalError, Interrupted,
+    NoPermission, NotNodalDb, OutOfMemory, ReadSurfaceStale, RelevanceViolation, SchemaError,
+    SchemaMismatch, ShadowedBuiltin, Stale, TemplateStampedPurge, TemplateStampedRename, TimeLimit,
+    UndeclaredValueType, UnknownName, UnreplayableWal, ValueMetadataUnstated, VersionTooOld,
     WriteAndDeleteSameKey,
 };
 
@@ -42,7 +48,16 @@ use crate::{
 pub(crate) fn db_err(e: DbError) -> PyErr {
     let msg = e.to_string();
     match e {
-        DbError::Busy { .. } => Busy::new_err(msg),
+        DbError::Busy {
+            path,
+            waited,
+            holder,
+            ..
+        } => with_attributes(Busy::new_err(msg), |v| {
+            v.setattr("path", path.display().to_string())?;
+            v.setattr("waited", waited.as_secs_f64())?;
+            v.setattr("holder", holder.tag())
+        }),
         DbError::Conflict { .. } => Conflict::new_err(msg),
         DbError::Api(_) => ApiError::new_err(msg),
         DbError::ValueMetadataUnstated { count, sample, .. } => {
@@ -96,8 +111,30 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             found, expected, ..
         } => read_surface_stale_err(msg, found, expected),
         DbError::VersionTooOld { .. } => VersionTooOld::new_err(msg),
+        DbError::NewerDuckdb { path, cause } => {
+            path_cause_err(VersionTooOld::new_err(msg), path, cause)
+        }
+        DbError::Damaged { path, cause } => path_cause_err(Damaged::new_err(msg), path, cause),
+        DbError::NoPermission { path, cause } => {
+            path_cause_err(NoPermission::new_err(msg), path, cause)
+        }
+        DbError::OutOfMemory { path, cause } => {
+            path_cause_err(OutOfMemory::new_err(msg), path, cause)
+        }
+        DbError::NotNodalDb { path, reason } => with_attributes(NotNodalDb::new_err(msg), |v| {
+            v.setattr("path", path.display().to_string())?;
+            v.setattr("reason", reason.tag())
+        }),
+        DbError::UnknownName { kind, name } => with_attributes(UnknownName::new_err(msg), |v| {
+            v.setattr("kind", kind.tag())?;
+            v.setattr("name", name)
+        }),
+        DbError::Inconsistent { what, problems } => inconsistent_err(msg, what, &problems),
+        DbError::TimeLimit { path, limit } => ended_err(TimeLimit::new_err(msg), path, Some(limit)),
+        DbError::Interrupted { path, limit } => ended_err(Interrupted::new_err(msg), path, limit),
+        DbError::FileChanged { path } => file_changed_err(msg, path),
         DbError::SchemaDir { .. } => SchemaError::new_err(msg),
-        DbError::UnreplayableWal { wal, cause } => unreplayable_wal_err(msg, wal, cause),
+        DbError::UnreplayableWal { wal, cause, .. } => unreplayable_wal_err(msg, wal, cause),
         DbError::TemplateStampedRename(d) => template_stamped_rename_err(msg, *d),
         DbError::TemplateStampedPurge(d) => template_stamped_purge_err(msg, *d),
         DbError::UndeclaredValueType(d) => undeclared_value_type_err(msg, *d),
@@ -111,6 +148,74 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             InternalError::new_err(msg)
         }
     }
+}
+
+/// `err` with the attributes that `set` gives it. Best-effort: the message
+/// carries the same information in any case.
+fn with_attributes(err: PyErr, set: impl FnOnce(&Bound<'_, PyAny>) -> PyResult<()>) -> PyErr {
+    Python::attach(|py| {
+        let _ = set(err.value(py).as_any());
+    });
+    err
+}
+
+/// An exception carrying `path` and `cause` (DuckDB's or the system's text).
+fn path_cause_err(err: PyErr, path: std::path::PathBuf, cause: String) -> PyErr {
+    with_attributes(err, |v| {
+        v.setattr("path", path.display().to_string())?;
+        v.setattr("cause", cause)
+    })
+}
+
+/// An `Inconsistent` exception carrying `what`, `problems` (a list of dicts)
+/// and out of these `names` and `keys`.
+fn inconsistent_err(msg: String, what: InconsistentWhat, problems: &[Problem]) -> PyErr {
+    with_attributes(Inconsistent::new_err(msg), |v| {
+        let py = v.py();
+        let list = PyList::empty(py);
+        for p in problems {
+            let missing = PyDict::new(py);
+            for (kind, id) in &p.missing {
+                missing.set_item(kind.tag(), id)?;
+            }
+            let broken = p.broken.as_ref();
+            let d = PyDict::new(py);
+            d.set_item("kind", p.kind.tag())?;
+            d.set_item("name", &p.name)?;
+            d.set_item("class_name", &p.class)?;
+            d.set_item("class_set", &p.class_set)?;
+            d.set_item("parameter", &p.parameter)?;
+            d.set_item("entity", &p.entity)?;
+            d.set_item("alternative", &p.alternative)?;
+            d.set_item("scenario", &p.scenario)?;
+            d.set_item("position", p.position)?;
+            d.set_item("missing", missing)?;
+            d.set_item("key", p.key)?;
+            d.set_item("reason", broken.map(|b| b.reason.tag()))?;
+            d.set_item("form", broken.map(|b| b.form.tag()))?;
+            d.set_item("value_kind", broken.and_then(|b| b.value_kind.as_deref()))?;
+            list.append(d)?;
+        }
+        v.setattr("what", what.tag())?;
+        v.setattr("problems", list)?;
+        v.setattr(
+            "names",
+            problems.iter().map(|p| &*p.name).collect::<Vec<_>>(),
+        )?;
+        v.setattr(
+            "keys",
+            problems.iter().filter_map(|p| p.key).collect::<Vec<_>>(),
+        )
+    })
+}
+
+/// A reader's end: an exception carrying `path` and `limit` (its time limit
+/// in seconds).
+fn ended_err(err: PyErr, path: std::path::PathBuf, limit: Option<std::time::Duration>) -> PyErr {
+    with_attributes(err, |v| {
+        v.setattr("path", path.display().to_string())?;
+        v.setattr("limit", limit.map(|l| l.as_secs_f64()))
+    })
 }
 
 /// A `RelevanceViolation` exception carrying `violations` (a list of
@@ -268,12 +373,13 @@ fn undeclared_value_type_err(
 }
 
 /// A `SchemaMismatch` exception carrying `found` / `expected` (the file's
-/// and this build's `schema_version`) as attributes.
+/// and this build's `schema_version`) and `remedy` as attributes.
 fn schema_mismatch_err(msg: String, found: String, expected: String) -> PyErr {
     let err = SchemaMismatch::new_err(msg);
     Python::attach(|py| {
         let v = err.value(py);
         // Best-effort: the message carries both versions in any case.
+        let _ = v.setattr("remedy", SchemaRemedy::of(&found).tag());
         let _ = v.setattr("found", found);
         let _ = v.setattr("expected", expected);
     });
@@ -282,6 +388,15 @@ fn schema_mismatch_err(msg: String, found: String, expected: String) -> PyErr {
 
 /// An `UnreplayableWal` exception carrying `wal` (the WAL's path, as a str)
 /// and `cause` as attributes.
+fn file_changed_err(msg: String, path: std::path::PathBuf) -> PyErr {
+    let err = FileChanged::new_err(msg);
+    Python::attach(|py| {
+        // Best-effort: the message has it in any case.
+        let _ = err.value(py).setattr("path", path.display().to_string());
+    });
+    err
+}
+
 fn unreplayable_wal_err(msg: String, wal: std::path::PathBuf, cause: String) -> PyErr {
     let err = UnreplayableWal::new_err(msg);
     Python::attach(|py| {
@@ -411,7 +526,9 @@ pub(crate) fn surface_report_to_py<'py>(
 /// batches; anything else must be a single batch (`__arrow_c_array__` /
 /// `pyarrow.RecordBatch`). The imported batches ARE the `duckdb::arrow`
 /// `RecordBatch` type the core API takes (one arrow in the tree — the R2
-/// pin), so they cross into the core with no conversion.
+/// pin), so they cross into the core with no conversion, except that texts
+/// of the two other layouts (`string_view`, which polars gives, and
+/// `large_string`) become plain ones.
 ///
 /// A `list` or `tuple` of such objects yields all their batches in order:
 /// the way to hand one segment batches of different schemas (one parameter,
@@ -431,16 +548,70 @@ pub(crate) fn batches_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<RecordBatc
         }
         return Ok(out);
     }
+    let batches = table_from_py(obj)?.batches;
+    batches.into_iter().map(plain_texts).collect()
+}
+
+/// One Arrow object as it is, its columns known also when it has no rows.
+pub(crate) fn table_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Table> {
     if obj.hasattr("__arrow_c_stream__")? {
         let reader = RecordBatchStreamReader::from_pyarrow_bound(obj)?;
-        let mut out = Vec::new();
-        for b in reader {
-            out.push(b.map_err(|e| ArrowError::new_err(e.to_string()))?);
-        }
-        Ok(out)
+        let schema = reader.schema();
+        let batches = match reader.collect::<Result<_, _>>() {
+            Ok(batches) => batches,
+            // polars gives a column without a type (of an empty table) a
+            // buffer more than Arrow allows; it has no rows to read.
+            Err(_) if has_null_column(&schema) && obj.len().is_ok_and(|n| n == 0) => vec![],
+            Err(e) => return Err(arrow_err(e)),
+        };
+        Ok(Table { schema, batches })
+    } else if obj.hasattr("__arrow_c_array__")? {
+        let batch = RecordBatch::from_pyarrow_bound(obj)?;
+        Ok(Table {
+            schema: batch.schema(),
+            batches: vec![batch],
+        })
     } else {
-        Ok(vec![RecordBatch::from_pyarrow_bound(obj)?])
+        Err(PyTypeError::new_err(format!(
+            "expected an Arrow table (polars, pyarrow, or any object with __arrow_c_stream__ or \
+             __arrow_c_array__), not {}",
+            obj.get_type().name()?
+        )))
     }
+}
+
+fn has_null_column(schema: &Schema) -> bool {
+    schema
+        .fields()
+        .iter()
+        .any(|f| *f.data_type() == DataType::Null)
+}
+
+fn arrow_err(e: arrow::error::ArrowError) -> PyErr {
+    ArrowError::new_err(e.to_string())
+}
+
+/// The batch with its texts in Arrow's `string` layout, the one the core
+/// takes; field names and metadata stay.
+fn plain_texts(batch: RecordBatch) -> PyResult<RecordBatch> {
+    let other = |t: &DataType| matches!(t, DataType::Utf8View | DataType::LargeUtf8);
+    let schema = batch.schema();
+    if !schema.fields().iter().any(|f| other(f.data_type())) {
+        return Ok(batch);
+    }
+    let mut fields = Vec::with_capacity(batch.num_columns());
+    let mut columns = Vec::with_capacity(batch.num_columns());
+    for (field, column) in schema.fields().iter().zip(batch.columns()) {
+        if other(field.data_type()) {
+            fields.push(field.as_ref().clone().with_data_type(DataType::Utf8));
+            columns.push(cast(column, &DataType::Utf8).map_err(arrow_err)?);
+        } else {
+            fields.push(field.as_ref().clone());
+            columns.push(column.clone());
+        }
+    }
+    let schema = Schema::new_with_metadata(fields, schema.metadata().clone());
+    RecordBatch::try_new(Arc::new(schema), columns).map_err(arrow_err)
 }
 
 /// `{position: [label, ...]}` -> the core's ordinal label domains

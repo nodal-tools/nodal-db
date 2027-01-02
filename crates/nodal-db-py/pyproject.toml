@@ -7,7 +7,7 @@ name = "nodal-db"
 description = "Read and write nodal-db files: versioned modelling data in DuckDB, with append-only history and plain-SQL reads."
 readme = "README.md"
 requires-python = ">=3.11"
-# PEP 639. LICENSE is a symlink to the repository root's licence text, so
+# PEP 639. LICENSE is a copy of the repository root's licence text, so
 # the sdist and every wheel carry it (dist-info/licenses/LICENSE).
 license = "EUPL-1.2"
 license-files = ["LICENSE"]
@@ -30,10 +30,10 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dynamic = ["version"]
-# pyarrow is required at runtime by the Arrow bridge (arrow-pyarrow constructs
-# pyarrow objects for results and reads any __arrow_c_stream__/__arrow_c_array__
-# producer for inputs). >=16 guarantees the PyCapsule interface both ways.
-dependencies = ["pyarrow>=16"]
+# None: inputs come from, and a reader's tables go to, any library with the
+# Arrow PyCapsule interface. Only the methods that return pyarrow objects
+# need pyarrow (the extra below).
+dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/nodal-tools/nodal-db"
@@ -43,6 +43,9 @@ Issues = "https://github.com/nodal-tools/nodal-db/issues"
 Changelog = "https://github.com/nodal-tools/nodal-db/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+# For `query`, `read_parameter`, `read_values` and `parameter_defaults`. >=16
+# has the PyCapsule interface.
+pyarrow = ["pyarrow>=16"]
 # The pytest suite's own deps: `pip install 'nodal-db[test]'` (or install the
 # built wheel with the [test] extra). `duckdb` is REQUIRED by
 # test_busy_on_externally_locked_file — it holds a cross-process RW lock to
@@ -50,7 +53,9 @@ Changelog = "https://github.com/nodal-tools/nodal-db/blob/main/CHANGELOG.md"
 # `>=2.0` because the core writes the native DuckDB 2.0 storage format: a 1.x
 # client cannot open the file at all, so the test would fail on a storage
 # error instead of proving the lock.
-test = ["pytest", "duckdb>=2.0"]
+# `polars` takes the reader's tables in a process without pyarrow, which the
+# other tests use.
+test = ["pytest", "duckdb>=2.0", "polars", "pyarrow>=16"]
 
 [tool.maturin]
 module-name = "nodal_db"

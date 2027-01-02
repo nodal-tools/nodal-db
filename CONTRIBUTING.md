@@ -28,9 +28,12 @@ You need:
 - [`just`](https://github.com/casey/just) for the task recipes in
   `justfile`, and [`maturin`](https://www.maturin.rs) to build the
   Python skin.
-- On Windows, a checkout with git symlinks enabled (`git config
-  core.symlinks true`, with Developer Mode on): `crates/nodal-db-core/schema`
-  and each crate's `LICENSE` are symlinks.
+- On Windows, the C++ compiler of Visual Studio (the Build Tools are
+  enough) and nothing else: an ordinary checkout will do. The one link of
+  the repository, `crates/nodal-db-core/schema`, may be a text file there;
+  the core's build script then takes `schema/` itself. Where this guide says
+  `.venv/bin/python`, read `.venv\Scripts\python`; the recipes of the
+  `justfile` need a Unix shell.
 - Optionally [`sccache`](https://github.com/mozilla/sccache): with it,
   rebuilding the bundled DuckDB in a new target directory takes seconds
   instead of minutes.
@@ -64,7 +67,7 @@ The first build compiles the bundled DuckDB: about 4 minutes on a
 The Python skin is tested from the outside, through a built wheel:
 
 ```bash
-cd crates/nodal-db-py && maturin develop && pip install pytest 'duckdb>=2.0'
+cd crates/nodal-db-py && maturin develop && pip install pytest 'duckdb>=2.0' polars
 pytest crates/nodal-db-py/tests        # the skin
 pytest python/tests                    # the Spine importer (needs spinedb_api)
 ```
@@ -375,7 +378,7 @@ as long as its name starts with `wr_`.
 | 1 | FAIL | a confirmed regression |
 | 2 | INCONCLUSIVE / FLAKY / LOAD-DRIFT | undecided after 21 pairs; a FAIL the rerun did not confirm; the host load changed > 2x twice. Look, rerun on a quieter host |
 | 3 | ERROR | a build or harness error, or a refused start |
-| 4 | WRONG RESULT | a result check failed or the arms' results differ; overrides everything |
+| 4 | WRONG RESULT (arm: kind) | a result check failed (`numbers`), an arm broke a bound that its metric holds (`time`, `memory`; the numbers are right), or the arms' results differ; overrides everything |
 
 `SKIPPED (base lacks X)`: the metric needs an API one of the revisions does
 not have (`scripts/bench/ab/capabilities.toml`, detected in the source).

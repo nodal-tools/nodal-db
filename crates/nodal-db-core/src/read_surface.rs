@@ -62,7 +62,10 @@ const VERSION_FILE: &str = "130_read_surface.sql";
 
 /// The committed list of retired surface names (dropped from older files by
 /// the refresh, so a removed object never lingers with a stale body).
-static RETIRED_NAMES: &str = include_str!("../schema/read_surface_retired.txt");
+static RETIRED_NAMES: &str = include_str!(concat!(
+    env!("NODAL_DB_SCHEMA_DIR"),
+    "/read_surface_retired.txt"
+));
 
 // ---------------------------------------------------------------------------
 // Versions and status
@@ -398,7 +401,7 @@ pub fn retired_names() -> Vec<&'static str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lx {
+pub(crate) enum Lx {
     Word,
     Quoted,
     LineComment,
@@ -408,17 +411,17 @@ enum Lx {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Lexeme {
-    kind: Lx,
-    start: usize,
-    end: usize,
+pub(crate) struct Lexeme {
+    pub(crate) kind: Lx,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// A small SQL lexer: words, quoted literals and identifiers (`'…'`, `"…"`,
 /// doubled quotes inside), `--` and `/* */` comments, whitespace runs and
 /// single punctuation bytes. Enough to split statements and normalize text
 /// without being fooled by a `;` or `--` inside a literal.
-fn lex(sql: &str) -> Vec<Lexeme> {
+pub(crate) fn lex(sql: &str) -> Vec<Lexeme> {
     let b = sql.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -473,6 +476,51 @@ fn lex(sql: &str) -> Vec<Lexeme> {
         });
     }
     out
+}
+
+/// Is `sql` one query, by its first word and with nothing after a `;`? After
+/// `explain [analyze]` or `explain (options)` the next word must be that of a
+/// query too, as `analyze` runs what follows. For a connection that outlives the query ([`crate::model_read::Reader::query`]),
+/// where another statement could change what the next query reads.
+pub(crate) fn is_one_query(sql: &str) -> bool {
+    const FIRST_WORDS: [&str; 11] = [
+        "select",
+        "with",
+        "from",
+        "values",
+        "table",
+        "describe",
+        "show",
+        "summarize",
+        "pivot",
+        "unpivot",
+        "(",
+    ];
+    let lexemes: Vec<&str> = lex(sql)
+        .iter()
+        .filter(|l| !matches!(l.kind, Lx::LineComment | Lx::BlockComment | Lx::Space))
+        .map(|l| &sql[l.start..l.end])
+        .collect();
+    // SQL keywords, not names (engine rule 8).
+    #[allow(clippy::disallowed_methods)]
+    let is = |at: usize, words: &[&str]| {
+        let word = lexemes.get(at);
+        word.is_some_and(|w| words.iter().any(|known| w.eq_ignore_ascii_case(known)))
+    };
+    let mut first = 0;
+    if is(0, &["explain"]) {
+        first = 1;
+        if is(1, &["analyze", "analyse"]) {
+            first = 2;
+        } else if is(1, &["("]) && !is(2, &FIRST_WORDS) {
+            // Options, which hold no brackets.
+            let end = lexemes.iter().position(|l| *l == ")");
+            first = end.map_or(lexemes.len(), |i| i + 1);
+        }
+    }
+    let known = is(first, &FIRST_WORDS);
+    let statement_end = lexemes.iter().position(|l| *l == ";");
+    known && statement_end.is_none_or(|i| lexemes[i..].iter().all(|l| *l == ";"))
 }
 
 /// The `-- @surface: <class>` tag of a line comment, if it is one.
@@ -1045,6 +1093,15 @@ pub(crate) fn install_overlay(
     conn: &Connection,
     names: Option<&[&str]>,
 ) -> Result<Vec<&'static SurfaceObject>, DbError> {
+    install_overlay_as(conn, names, &|sql| sql)
+}
+
+/// [`install_overlay`], each statement changed by `text` first.
+pub(crate) fn install_overlay_as(
+    conn: &Connection,
+    names: Option<&[&str]>,
+    text: &dyn Fn(String) -> String,
+) -> Result<Vec<&'static SurfaceObject>, DbError> {
     if attaches_other_database(conn)? {
         return Err(DbError::Api(
             "internal: refusing a read-surface overlay on a connection that attaches \
@@ -1052,7 +1109,7 @@ pub(crate) fn install_overlay(
                 .into(),
         ));
     }
-    install_overlay_unguarded(conn, names)
+    install(conn, names, text)
 }
 
 /// [`install_overlay`] without the attach guard: ONLY for the extract
@@ -1064,6 +1121,14 @@ pub(crate) fn install_overlay_unguarded(
     conn: &Connection,
     names: Option<&[&str]>,
 ) -> Result<Vec<&'static SurfaceObject>, DbError> {
+    install(conn, names, &|sql| sql)
+}
+
+fn install(
+    conn: &Connection,
+    names: Option<&[&str]>,
+    text: &dyn Fn(String) -> String,
+) -> Result<Vec<&'static SurfaceObject>, DbError> {
     let s = surface();
     let objs: Vec<&'static SurfaceObject> = match names {
         None => s.objects.iter().collect(),
@@ -1071,7 +1136,7 @@ pub(crate) fn install_overlay_unguarded(
     };
     let sql: String = objs
         .iter()
-        .map(|o| o.temp_sql())
+        .map(|o| text(o.temp_sql()))
         .collect::<Vec<_>>()
         .join("\n");
     if let Err(e) = conn.execute_batch(&sql) {
@@ -1101,6 +1166,39 @@ mod tests {
         let v = build_version();
         assert_eq!(v.ddl_hash.len(), 16, "{v}");
         assert!(v.contract_major >= 0 && v.revision >= 1, "{v}");
+    }
+
+    #[test]
+    fn one_query_is_told_from_other_statements() {
+        for sql in [
+            "SELECT 1",
+            "-- what\n/* why; */ select ';' AS x;\n ; -- end",
+            "(SELECT 1) UNION (SELECT 2)",
+            "WITH a AS (SELECT 1) FROM a",
+            "from entity",
+            "EXPLAIN SELECT 1",
+            "explain analyze from entity",
+            "EXPLAIN (ANALYZE, FORMAT json) SELECT 1",
+            "explain (select 1)",
+        ] {
+            assert!(is_one_query(sql), "{sql}");
+        }
+        for sql in [
+            "",
+            "-- SELECT",
+            "SET threads = 4",
+            "BEGIN",
+            "DROP VIEW v",
+            "SELECT 1; DROP VIEW v",
+            "CREATE TEMP TABLE t AS SELECT 1",
+            "explain analyze create temp table t as select 1",
+            "explain /* so */ create temp table t as select 1",
+            "EXPLAIN (ANALYZE) CREATE TEMP TABLE t AS SELECT 1",
+            "explain explain analyze create temp table t as select 1",
+            "explain",
+        ] {
+            assert!(!is_one_query(sql), "{sql}");
+        }
     }
 
     #[test]

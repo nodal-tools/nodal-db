@@ -1,6 +1,6 @@
 # Versions and compatibility
 
-A nodal-db release carries four version numbers. Each one answers a
+A nodal-db release carries five version numbers. Each one answers a
 different question:
 
 | Version | Where to see it | What it tells you |
@@ -8,6 +8,7 @@ different question:
 | **Package version** (semver, `0.1.0`) | `nodal-db --version`, `nodal_db.__version__`, the crates' `Cargo.toml` | Which release of the software you run. The Rust crates, the `nodal-db` CLI and the `nodal-db` Python package share one version. |
 | **Schema version** (an integer, `13`) | `SELECT value FROM database_property_current WHERE key = 'schema_version'` | The layout of the tables in a database file. |
 | **Read-surface contract** (`contract_major`, `revision`) | `SELECT * FROM nodal_read_surface()` | The version of the public views and macros a file carries. |
+| **Reading functions** (the package version) | `nodal-db>=0.2,<0.3` in your requirements | The tables that [Read a model](read_a_model.md#all-columns) lists. Within a minor version they keep their columns, types, order and meaning. |
 | **Bulk format version** (`1.0`) | the `nodal:format_version` key of an import file | The Arrow-IPC import format of `nodal-db import`. |
 
 A file also records the build that created it in the `created_by`

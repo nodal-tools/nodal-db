@@ -198,6 +198,8 @@ Cargo workspace, three crates: `nodal-db-core`, `nodal-db-cli`,
 | `error` | The one `DbError` for the database-facing layer. |
 | `schema_init` | Apply `schema/*.sql` in numbered order (`build.py` in Rust) and the embedded schema list. |
 | `conn` | Connection discipline: open-work-close, a per-path in-process lock, bounded-backoff retry, write transactions that stamp the commit row. |
+| `model_read` | The public `Reader`: one read-only connection on which a whole model is read, the checks of its opening, `query`; in `functions` the reading functions, whose tables `model_read_contract.tsv` fixes. |
+| `reader` | What holds a `Reader` together: the kept connection with its path lock, the guard thread (time limit, interrupt), and the one function that sorts DuckDB's error texts. |
 | `axis` | Content-verified axis deduplication (the hash narrows, byte equality decides). |
 | `history` | The history write protocol: from/to close-out, array `_hist` pre-image, version counter, tier transitions; the columnar-bind bulk inserts; one set-based writer per tier and the set-based delete (rounds per commit). |
 | `api` | The public write/read surface: `commit`, `write_parameter`, `write_segments`, `delete_values`, `commit_structural`, `delete_objects`, `preview_object_deletes`, `read_parameter`, `read_values`, `db_identity`. |
@@ -498,6 +500,25 @@ much, starving every commit. So everything is open → work → close:
   *processes* only. Two threads opening the same file get independent
   database instances whose commits can silently merge or be lost. Every
   open-use-close therefore first takes a process-global per-path mutex.
+- **A reader is one operation.** `model_read::Reader` is the one thing that
+  holds a connection over several calls, because a model read must see one
+  state. What keeps the invariant true is its time limit (600 s by default):
+  a guard thread stops the running query and closes the file, also when no
+  call runs. The reader keeps the per-path lock with the connection, so the
+  lock is an object (`conn::PathLock`) that can be moved between threads and
+  released by the guard thread, not a `Mutex`. Another ordinary call is
+  waited for as long as it runs; a reader for 1.9 s, then `DbError::Busy`
+  with `BusyHolder::ThisProgram`.
+- **Nothing opens the file a second time under a reader**, not even to look
+  at its first bytes. POSIX `fcntl` locks belong to the process: closing
+  *any* descriptor of the file drops all of them, and another program could
+  write under the reader. So reads are refused as well as writes, and the
+  reader's own checks that need the bytes run only after a failed opening,
+  while it holds the per-path lock and no connection.
+- **A fork** gives the child the memory of the lock and the reader, but not
+  the `fcntl` lock or the guard thread. The per-path lock therefore notes
+  the process id (the parent's is free in the child), and a reader of the
+  parent refuses its calls there and is never closed there.
 
 The model is single-writer. If this proves insufficient, the intended
 next step is a serving process that owns the file, not a change to the

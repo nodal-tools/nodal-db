@@ -66,7 +66,7 @@ def build(target: str, force: bool = False) -> None:
     con = duckdb.connect(str(tmp))
     try:
         for sql_file in sql_files():
-            statements = sql_file.read_text()
+            statements = sql_file.read_text(encoding="utf-8")
             try:
                 con.execute("BEGIN")
                 con.execute(statements)

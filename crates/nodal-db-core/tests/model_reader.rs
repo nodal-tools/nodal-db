@@ -116,13 +116,23 @@ fn helper_try_to_write() {
 #[test]
 #[ignore = "child process: a writer that dies after its commit"]
 fn helper_die_after_a_commit() {
+    die_after("INSERT INTO commit (user, message) VALUES ('t', 'in the wal')");
+}
+
+#[test]
+#[ignore = "child process: a writer that dies after it dropped a table"]
+fn helper_die_after_a_drop() {
+    die_after("DROP TABLE more");
+}
+
+/// Leaves `sql` in the WAL. Only a dead writer leaves one that can be copied
+/// on Windows, which lets nobody read the WAL of an open database.
+fn die_after(sql: &str) -> ! {
     let (db, _) = helper_env();
     let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "SET checkpoint_threshold = '1GB'; \
-         INSERT INTO commit (user, message) VALUES ('t', 'in the wal')",
-    )
-    .unwrap();
+    conn.execute_batch("SET checkpoint_threshold = '1GB'")
+        .unwrap();
+    conn.execute_batch(sql).unwrap();
     std::process::abort();
 }
 
@@ -1004,11 +1014,14 @@ fn a_wal_of_another_state_of_the_file_is_told() {
         "INSERT INTO commit (id, user, message) VALUES (1000, 't', 'own')",
     );
     sql(&stopped, "CREATE TABLE more (i INTEGER)");
-    let conn = Connection::open(&stopped).unwrap();
-    conn.execute_batch("SET checkpoint_threshold = '1GB'; DROP TABLE more")
-        .unwrap();
+    run_helper(
+        "helper_die_after_a_drop",
+        &stopped,
+        &dir.path().join("unused"),
+    )
+    .wait()
+    .unwrap();
     std::fs::copy(wal_of(&stopped), wal_of(&own_way)).unwrap();
-    drop(conn);
     let cause = refused(&own_way);
     assert!(
         cause.contains("Error: Failure while replaying WAL file"),

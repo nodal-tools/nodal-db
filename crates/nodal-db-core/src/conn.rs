@@ -543,20 +543,80 @@ pub(crate) fn open_for_reader(
 }
 
 /// The on-disk state of one database file, as the shadowing guard's cache
-/// key: `(len, mtime, on Unix dev, inode, ctime, and on Windows the time of
-/// creation, which a copy put in the file's place has anew)` of the file and of its
-/// `<db>.wal` (`None` when absent).
+/// key and for a reader ([`FileStamp::same_content`]): `(len, mtime, on Unix
+/// dev, inode, ctime and the attributes that explain a ctime, and on Windows the
+/// time of creation, which a copy put in the file's place has anew)` of the
+/// file and of its `<db>.wal` (`None` when absent).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileStamp([Option<StatKey>; 2]);
+
+impl FileStamp {
+    /// Have the file and its WAL surely the content of `before`? Costs nothing
+    /// beyond the two `stat` calls, whatever the size, and says no in doubt.
+    ///
+    /// Every write sets the time of modification, and a file put in the
+    /// place of another is another inode. The size or the time of
+    /// modification alone is not enough, as a program can set the time back after
+    /// its write; but that, like the write, moves the time of the last change
+    /// (ctime), which nobody can set. So a new ctime is passed over only if
+    /// its cause is to be seen: other permissions, another owner or another
+    /// number of hard links. `touch` looks the same as a write that keeps the
+    /// size, so it counts as one. An empty WAL is as good as none.
+    ///
+    /// Not seen: a program that writes, sets the old time of modification to
+    /// the nanosecond and changes the permissions too, all between two looks.
+    /// (A copy that keeps times brings that very time only from a copy of this
+    /// state of the file.)
+    pub(crate) fn same_content(&self, before: &Self) -> bool {
+        let filled = |s: &Self| {
+            let [db, wal] = s.0.clone();
+            [db, wal.filter(|w| w.len > 0)]
+        };
+        filled(self)
+            .iter()
+            .zip(&filled(before))
+            .all(|pair| match pair {
+                (Some(now), Some(before)) => now.same_content(before),
+                (now, before) => now == before,
+            })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StatKey {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
-    unix: (u64, u64, i64, i64),
+    unix: UnixKey,
     #[cfg(windows)]
     created: u64,
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnixKey {
+    dev: u64,
+    inode: u64,
+    ctime: (i64, i64),
+    /// Permissions, owner, group and number of hard links: a change of these
+    /// sets the ctime and not the time of modification.
+    attributes: (u32, u32, u32, u64),
+}
+
+impl StatKey {
+    /// [`FileStamp::same_content`], of one file.
+    #[cfg(unix)]
+    fn same_content(&self, before: &Self) -> bool {
+        let (now, then) = (&self.unix, &before.unix);
+        let same_file = (now.dev, now.inode) == (then.dev, then.inode);
+        let explained = now.ctime == then.ctime || now.attributes != then.attributes;
+        same_file && explained && (self.len, self.modified) == (before.len, before.modified)
+    }
+
+    #[cfg(not(unix))]
+    fn same_content(&self, before: &Self) -> bool {
+        self == before
+    }
 }
 
 fn stat_key(path: &Path) -> Option<StatKey> {
@@ -567,7 +627,12 @@ fn stat_key(path: &Path) -> Option<StatKey> {
         #[cfg(unix)]
         unix: {
             use std::os::unix::fs::MetadataExt;
-            (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+            UnixKey {
+                dev: m.dev(),
+                inode: m.ino(),
+                ctime: (m.ctime(), m.ctime_nsec()),
+                attributes: (m.mode(), m.uid(), m.gid(), m.nlink()),
+            }
         },
         #[cfg(windows)]
         created: std::os::windows::fs::MetadataExt::creation_time(&m),

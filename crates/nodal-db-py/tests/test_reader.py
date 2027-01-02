@@ -134,6 +134,18 @@ def test_a_file_changed_under_the_reader(db, tmp_path, monkeypatch):
             r.value_keys()
 
 
+@posix
+def test_rights_and_links_are_no_change_of_the_file(db, tmp_path):
+    with db.reader() as r:
+        os.chmod(db.path, 0o640)
+        r.structure()
+        os.link(db.path, tmp_path / "link.duckdb")
+        r.structure()
+        os.utime(db.path)
+        with pytest.raises(nodal_db.FileChanged):
+            r.structure()
+
+
 def test_an_empty_table_without_types_is_no_keys(db):
     with db.reader() as r:
         keys = pl.DataFrame({"parameter_id": [], "entity_id": [], "alternative_id": []})
@@ -255,6 +267,27 @@ def test_errors_carry_their_attributes(db, tmp_path):
     os.replace(other.path + ".wal", wal)
     e = err(nodal_db.UnreplayableWal, nodal_db.NodalDbError, db)
     assert e.wal == wal and "WAL" in e.cause
+
+
+def test_a_wal_of_an_earlier_state_of_the_file(db):
+    code = (
+        "import sys, os, duckdb; c = duckdb.connect(sys.argv[1]); "
+        "c.execute('CREATE TABLE t (i INTEGER)'); os._exit(1)"
+    )
+    with open(db.path, "rb") as f:
+        before = f.read()
+    with python(code, db.path) as p:
+        p.wait()
+    wal = db.path + ".wal"
+    os.replace(wal, wal + ".kept")
+    with open(db.path, "wb") as f:
+        f.write(before)
+    with duckdb.connect(db.path) as con:
+        con.execute("CREATE TABLE later (i INTEGER)")
+    os.replace(wal + ".kept", wal)
+    with pytest.raises(nodal_db.UnreplayableWal) as ei:
+        db.reader(wait=0)
+    assert ei.value.wal == wal and "checkpoint iteration" in ei.value.cause
 
 
 def test_out_of_memory_leaves_the_reader_open(db):

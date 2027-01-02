@@ -161,8 +161,8 @@ Every error derives from `nodal_db.NodalDbError`:
 - `VersionTooOld`, `SchemaError`, `DatabaseError`, `CanonError`,
   `ArrowError`, `InternalError`.
 - `UnreplayableWal`: compaction cannot fold a leftover `<db>.wal` into
-  the file; nothing was changed. Carries `wal` and `cause`. Move the WAL
-  aside, then compact.
+  the file, or a reader cannot apply it; nothing was changed. Carries `wal`
+  and `cause`. Move the WAL aside, then compact or read again.
 - `ShadowedBuiltin`: the file defines a macro named like a DuckDB
   built-in function in its `main` schema (for example `CREATE MACRO
   lower(x) AS ...` run with direct SQL), which DuckDB would use instead

@@ -14,8 +14,8 @@
 //! **A changed file.** The lock can be lost without a word: any `open` and
 //! `close` of the file in this process ends it (`conn` module docs). So each
 //! call compares the state of the file with that of the opening
-//! ([`OpenFile::changed`]), and what it has read counts only if they are the
-//! same.
+//! ([`OpenFile::changed`]), and what it has read counts only if the content
+//! is surely the same ([`FileStamp::same_content`]).
 //!
 //! **Interrupts.** DuckDB's interrupt stops only the query of that moment: one
 //! sent just before a query starts is lost. The guard thread therefore repeats
@@ -72,10 +72,20 @@ impl OpenFile {
         })
     }
 
-    /// Is the file, or its WAL, another than at the opening? Looks at size,
-    /// times and identity; opens nothing.
-    fn changed(&self) -> bool {
-        file_stamp(&self.opened.0) != self.opened.1
+    /// Was the content of the file, or of its WAL, perhaps changed since the
+    /// opening? Opens nothing. A change of other things is remembered, so that
+    /// it explains no later one.
+    fn changed(&mut self) -> bool {
+        let (path, opened) = &mut self.opened;
+        let now = file_stamp(path);
+        let same = match (&now, &*opened) {
+            (Some(now), Some(opened)) => now.same_content(opened),
+            (now, opened) => now == opened,
+        };
+        if same {
+            *opened = now;
+        }
+        !same
     }
 }
 
@@ -396,7 +406,7 @@ impl Session {
         state.running = Some(file.conn.interrupt_handle());
         drop(state);
 
-        let lease = Lease {
+        let mut lease = Lease {
             control,
             file: Some(file),
         };
@@ -412,7 +422,7 @@ impl Session {
         let result = catch_unwind(work).unwrap_or_else(|panic| Err(panicked(&*panic)));
         // A stop that arrives from here on is for the next call.
         control.check()?;
-        if file.changed() {
+        if lease.file.as_mut().is_some_and(OpenFile::changed) {
             return Err(DbError::FileChanged {
                 path: control.path.clone(),
             });
@@ -502,20 +512,34 @@ fn read_past_the_end(path: &Path, text: &str) -> bool {
     end().is_some_and(|end| size.is_ok_and(|size| size < end))
 }
 
+/// How DuckDB's sentences about a WAL that it cannot apply to the file begin,
+/// after the kind of the error, which is that of the cause (a WAL of a copy of
+/// the file can fail with a "Catalog Error"). The first stands before
+/// whatever ends the replay; the others come from between the two passes over
+/// the WAL (DuckDB's `wal_replay.cpp`): the third if the file had exactly one
+/// checkpoint since.
+const WAL_REFUSED: [&str; 4] = [
+    "Failure while replaying WAL file ",
+    "Failure while replaying checkpoint WAL file ",
+    "This WAL was created for this database file, but ",
+    "WAL checkpoint marker must be at the end of the WAL",
+];
+
 fn engine_error(text: &str) -> EngineError {
     let has = |parts: &[&str]| parts.iter().any(|p| text.contains(p));
+    let said = text.split_once(" Error: ").map_or(text, |(_, said)| said);
+    if text.starts_with("Out of Memory Error") {
+        EngineError::OutOfMemory
+    } else if WAL_REFUSED.iter().any(|begin| said.starts_with(begin)) {
+        EngineError::ForeignWal
     // These quote the query, which may hold any of the texts below.
-    if ["Parser Error", "Binder Error", "Catalog Error"]
+    } else if ["Parser Error", "Binder Error", "Catalog Error"]
         .iter()
         .any(|kind| text.starts_with(kind))
     {
         EngineError::Other
     } else if has(&["Could not set lock"]) {
         EngineError::LockBusy
-    } else if text.starts_with("Out of Memory Error") {
-        EngineError::OutOfMemory
-    } else if has(&["Failure while replaying WAL file"]) {
-        EngineError::ForeignWal
     } else if has(&[
         "was created with a newer version of DuckDB",
         "Try opening the file with a newer version of DuckDB",
@@ -716,6 +740,36 @@ mod tests {
                 "IO Error: Failure while replaying WAL file \"/m.duckdb.wal\": WAL does not \
                  match database file.",
                 EngineError::ForeignWal,
+            ),
+            (
+                "IO Error: This WAL was created for this database file, but the WAL checkpoint \
+                 iteration does not match the database file. That means the WAL was created for \
+                 an older version of this database. File checkpoint iteration: 5, WAL checkpoint \
+                 iteration: 4",
+                EngineError::ForeignWal,
+            ),
+            (
+                "Catalog Error: Failure while replaying WAL file \"/m.duckdb.wal\": Table with \
+                 name \"more\" already exists!",
+                EngineError::ForeignWal,
+            ),
+            (
+                "Invalid Input Error: Failure while replaying checkpoint WAL file \
+                 \"/m.duckdb.wal\": checkpoint WAL cannot contain a checkpoint marker",
+                EngineError::ForeignWal,
+            ),
+            (
+                "Data Corruption Error: WAL checkpoint marker must be at the end of the WAL",
+                EngineError::ForeignWal,
+            ),
+            (
+                "Out of Memory Error: Failure while replaying WAL file \"/m.duckdb.wal\": failed \
+                 to allocate data of size 16.0 MiB",
+                EngineError::OutOfMemory,
+            ),
+            (
+                "Binder Error: Referenced column \"Failure while replaying WAL file \" not found",
+                EngineError::Other,
             ),
             (
                 "Corrupt database file: computed checksum 1 does not match stored checksum 2 \

@@ -382,6 +382,103 @@ fn a_file_changed_under_the_reader_is_an_error() {
     open(&db).structure().unwrap();
 }
 
+/// Rights, hard links and an empty WAL are not the content: the reader goes on.
+/// They do not hide a write that comes later either.
+#[test]
+#[cfg(unix)]
+fn what_leaves_the_content_alone_is_no_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = new_db(dir.path(), "m.duckdb");
+    let link = dir.path().join("link.duckdb");
+    let r = open(&db);
+    let mode = |mode| std::fs::set_permissions(&db, std::fs::Permissions::from_mode(mode));
+    let steps: [(&str, &dyn Fn()); 6] = [
+        ("other rights", &|| mode(0o640).unwrap()),
+        ("the rights of before", &|| mode(0o600).unwrap()),
+        ("a hard link", &|| std::fs::hard_link(&db, &link).unwrap()),
+        ("the link gone", &|| std::fs::remove_file(&link).unwrap()),
+        ("an empty WAL", &|| {
+            std::fs::write(wal_of(&db), b"").unwrap()
+        }),
+        ("no WAL", &|| std::fs::remove_file(wal_of(&db)).unwrap()),
+    ];
+    for (step, take) in steps {
+        take();
+        r.structure().unwrap_or_else(|e| panic!("{step}: {e}"));
+    }
+    write_and_set_the_time_back(&db);
+    let e = r.structure().unwrap_err();
+    assert!(matches!(e, DbError::FileChanged { .. }), "{e:?}");
+}
+
+/// Another content of the same size, with the old time of modification.
+#[cfg(unix)]
+fn write_and_set_the_time_back(file: &Path) {
+    use std::os::unix::fs::FileExt;
+    let before = std::fs::metadata(file).unwrap();
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.write_all_at(b"x", before.len() / 2).unwrap();
+    f.set_modified(before.modified().unwrap()).unwrap();
+    drop(f);
+    let after = std::fs::metadata(file).unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+}
+
+/// Whatever may have changed the content counts as a change, by whoever and
+/// with the size kept.
+#[test]
+#[cfg(unix)]
+fn every_write_is_a_change() {
+    use std::os::unix::fs::{FileExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let good = new_db(dir.path(), "good.duckdb");
+    type Write<'a> = (&'a str, &'a dyn Fn(&Path));
+    let writes: [Write; 7] = [
+        ("a byte", &|db| {
+            let f = std::fs::File::options().write(true).open(db).unwrap();
+            f.write_all_at(b"x", 300_000).unwrap();
+        }),
+        ("the time set back", &write_and_set_the_time_back),
+        ("a write and other rights", &|db| {
+            let f = std::fs::File::options().write(true).open(db).unwrap();
+            f.write_all_at(b"x", 300_000).unwrap();
+            f.set_permissions(std::fs::Permissions::from_mode(0o640))
+                .unwrap();
+        }),
+        ("another file in its place", &|db| {
+            let before = std::fs::metadata(db).unwrap();
+            let other = db.with_extension("new");
+            std::fs::copy(db, &other).unwrap();
+            let f = std::fs::File::options().write(true).open(&other).unwrap();
+            f.set_modified(before.modified().unwrap()).unwrap();
+            std::fs::rename(&other, db).unwrap();
+        }),
+        ("removed", &|db| std::fs::remove_file(db).unwrap()),
+        ("a WAL", &|db| std::fs::write(wal_of(db), b"x").unwrap()),
+        // No write, but nothing tells it from one.
+        ("touch", &|db| {
+            let f = std::fs::File::options().write(true).open(db).unwrap();
+            f.set_modified(std::time::SystemTime::now()).unwrap();
+        }),
+    ];
+    for (i, (name, write)) in writes.iter().enumerate() {
+        let db = dir.path().join(format!("m{i}.duckdb"));
+        std::fs::copy(&good, &db).unwrap();
+        let r = open(&db);
+        r.structure().unwrap();
+        write(&db);
+        let e = r.structure().err();
+        assert!(
+            matches!(e, Some(DbError::FileChanged { .. })),
+            "{name}: {e:?}"
+        );
+    }
+}
+
 /// On Windows no second connection comes about, in this program either, and
 /// one who only reads the file changes nothing.
 #[test]
@@ -823,6 +920,68 @@ fn a_wal_is_read_or_refused_and_never_altered() {
         e => panic!("{e:?}"),
     }
     assert!(bytes(&other) == before, "the refusal altered a file");
+}
+
+/// A WAL beside another state of its own file. DuckDB has one sentence for a
+/// file that is one checkpoint ahead, and another beyond; for a copy of the
+/// file that went its own way it has whatever error the replay ends with.
+#[test]
+fn a_wal_of_another_state_of_the_file_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = new_db(dir.path(), "base.duckdb");
+    let sql = |db: &Path, sql: &str| Connection::open(db).unwrap().execute_batch(sql).unwrap();
+    let copy = |from: &Path, name: &str| {
+        let to = dir.path().join(name);
+        std::fs::copy(from, &to).unwrap();
+        to
+    };
+    let refused = |db: &Path| match open_err(db) {
+        DbError::UnreplayableWal { wal, cause, .. } => {
+            assert_eq!(wal, wal_of(db));
+            cause
+        }
+        e => panic!("{e:?}"),
+    };
+    let stopped = copy(&base, "stopped.duckdb");
+    run_helper(
+        "helper_die_after_a_commit",
+        &stopped,
+        &dir.path().join("unused"),
+    )
+    .wait()
+    .unwrap();
+    let later = copy(&base, "later.duckdb");
+    for begins in [
+        "IO Error: This WAL was created for this database file, but",
+        "IO Error: Failure while replaying WAL file",
+    ] {
+        sql(
+            &later,
+            "INSERT INTO commit (user, message) VALUES ('t', 'later')",
+        );
+        std::fs::copy(wal_of(&stopped), wal_of(&later)).unwrap();
+        let cause = refused(&later);
+        assert!(cause.starts_with(begins), "{cause}");
+        assert!(cause.contains("checkpoint iteration"), "{cause}");
+        std::fs::remove_file(wal_of(&later)).unwrap();
+    }
+
+    let own_way = copy(&base, "own_way.duckdb");
+    sql(
+        &own_way,
+        "INSERT INTO commit (id, user, message) VALUES (1000, 't', 'own')",
+    );
+    sql(&stopped, "CREATE TABLE more (i INTEGER)");
+    let conn = Connection::open(&stopped).unwrap();
+    conn.execute_batch("SET checkpoint_threshold = '1GB'; DROP TABLE more")
+        .unwrap();
+    std::fs::copy(wal_of(&stopped), wal_of(&own_way)).unwrap();
+    drop(conn);
+    let cause = refused(&own_way);
+    assert!(
+        cause.contains("Error: Failure while replaying WAL file"),
+        "{cause}"
+    );
 }
 
 // --- what the connection is ------------------------------------------------

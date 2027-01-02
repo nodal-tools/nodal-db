@@ -373,11 +373,11 @@ create_exception!(
     FileChanged,
     NodalDbError,
     "The content of the file may have changed while a reader was open on it: it was \
-     written, replaced, removed or given another time of modification \
-     (DbError::FileChanged), so what the call has read is not given. It \
-     happens when this program opens and closes the file in another way \
-     meanwhile (the `duckdb` module, a copy, a hash), which on Linux ends the \
-     reader's lock. Attribute: `path`. Final for this reader; open a new one."
+     written, replaced, removed or given another time of modification, other \
+     permissions or another owner (DbError::FileChanged), so what the call \
+     has read is not given. It happens when this program opens and closes the \
+     file in another way meanwhile (the `duckdb` module, a copy, a hash), \
+     which on Linux ends the reader's lock. Attribute: `path`. Final for this reader; open a new one."
 );
 create_exception!(
     nodal_db,

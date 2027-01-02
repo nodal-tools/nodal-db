@@ -2649,8 +2649,11 @@ reader:
     program's lock on it, and another program could then write under the
     reader. Each call of the reader looks at the size and the times of the
     file and raises `FileChanged` if its content may be another than at the
-    opening. Other permissions or a new hard link do not count as a change;
-    `touch` does, as it looks the same as a write that keeps the size.
+    opening. `touch`, `chmod` and `chown` count as a change, as a write or a
+    copy over the file can look the same; a new or removed hard link (a backup)
+    does not. One change is not noticed: another version of the file with the
+    same size, time of modification, permissions and owner, written into it
+    while such a link is made or removed, both between two calls.
     On Windows the lock cannot be lost in this way; other programs can read
     the file meanwhile, but not write it.
 

@@ -14,8 +14,8 @@
 //! **A changed file.** The lock can be lost without a word: any `open` and
 //! `close` of the file in this process ends it (`conn` module docs). So each
 //! call compares the state of the file with that of the opening
-//! ([`OpenFile::changed`]), and what it has read counts only if the content
-//! is surely the same ([`FileStamp::same_content`]).
+//! ([`OpenFile::changed`]), and what it has read counts only if nothing says
+//! that the content may be another ([`FileStamp::same_content`]).
 //!
 //! **Interrupts.** DuckDB's interrupt stops only the query of that moment: one
 //! sent just before a query starts is lost. The guard thread therefore repeats
@@ -73,8 +73,8 @@ impl OpenFile {
     }
 
     /// Was the content of the file, or of its WAL, perhaps changed since the
-    /// opening? Opens nothing. A change of other things is remembered, so that
-    /// it explains no later one.
+    /// opening? Opens nothing. A new number of hard links is remembered, so
+    /// that it explains no later change.
     fn changed(&mut self) -> bool {
         let (path, opened) = &mut self.opened;
         let now = file_stamp(path);

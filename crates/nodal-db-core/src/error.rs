@@ -198,9 +198,9 @@ pub enum DbError {
     ///
     /// Nobody can write the file under an open reader, unless this program has
     /// itself opened the file another way and closed it again: on Linux that
-    /// ends the reader's lock. Other permissions, another owner or a hard link are
-    /// no change; a new time of modification is one, as a write that keeps the
-    /// size looks the same.
+    /// ends the reader's lock. A new time of modification (`touch`), other
+    /// permissions or another owner count as a change, as a write or a copy over
+    /// the file can look the same. A new or removed hard link does not.
     #[error(
         "{} was changed while its reader was open, so what was read is not valid; open a new \
          reader, and do not open the file in any other way meanwhile (no copy, no hash)",

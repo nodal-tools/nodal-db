@@ -64,9 +64,9 @@ direction (for an editor's entity table and network graph), none of which blocks
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
   `TimeLimit`, `Interrupted` and `FileChanged` (the file was written or
-  replaced while the reader was open on it; other permissions or a hard link
-  are no change), and `UnreplayableWal` for a `.wal` of
-  another file or of another state of the file, and `VersionTooOld` for a file of a newer DuckDB (`path`).
+  replaced while the reader was open on it; a new time of modification, other
+  permissions or another owner count as a change, a hard link does not), and
+  `UnreplayableWal` for a `.wal` of another file or of another state of the file, and `VersionTooOld` for a file of a newer DuckDB (`path`).
   For every call, `Busy` has the attributes `path`, `waited` and `holder`
   (`"other_program"` or `"this_program"`), and `SchemaMismatch` has `remedy`
   (`"recreate"` or `"update"`). In Rust, `DbError::Busy` and

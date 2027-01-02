@@ -382,20 +382,16 @@ fn a_file_changed_under_the_reader_is_an_error() {
     open(&db).structure().unwrap();
 }
 
-/// Rights, hard links and an empty WAL are not the content: the reader goes on.
-/// They do not hide a write that comes later either.
+/// A hard link (a backup makes one) and an empty WAL are not the content: the
+/// reader goes on. They do not hide a write that comes later either.
 #[test]
 #[cfg(unix)]
-fn what_leaves_the_content_alone_is_no_change() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_hard_link_and_an_empty_wal_are_no_change() {
     let dir = tempfile::tempdir().unwrap();
     let db = new_db(dir.path(), "m.duckdb");
     let link = dir.path().join("link.duckdb");
     let r = open(&db);
-    let mode = |mode| std::fs::set_permissions(&db, std::fs::Permissions::from_mode(mode));
-    let steps: [(&str, &dyn Fn()); 6] = [
-        ("other rights", &|| mode(0o640).unwrap()),
-        ("the rights of before", &|| mode(0o600).unwrap()),
+    let steps: [(&str, &dyn Fn()); 4] = [
         ("a hard link", &|| std::fs::hard_link(&db, &link).unwrap()),
         ("the link gone", &|| std::fs::remove_file(&link).unwrap()),
         ("an empty WAL", &|| {
@@ -428,26 +424,61 @@ fn write_and_set_the_time_back(file: &Path) {
     );
 }
 
+/// `cp -p` of another version over the file, which has the same size and time
+/// but other rights: every attribute but the rights and the ctime is as before.
+#[cfg(unix)]
+fn copy_another_version_over(file: &Path) {
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let before = std::fs::metadata(file).unwrap();
+    let other = file.with_extension("other");
+    std::fs::copy(file, &other).unwrap();
+    let f = std::fs::File::options().write(true).open(&other).unwrap();
+    f.write_all_at(b"x", before.len() / 2).unwrap();
+    f.set_modified(before.modified().unwrap()).unwrap();
+    drop(f);
+    set_mode(&other, 0o600);
+    let copied = std::process::Command::new("cp")
+        .arg("-p")
+        .args([other.as_path(), file])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let after = std::fs::metadata(file).unwrap();
+    let kept = |m: &std::fs::Metadata| (m.len(), m.modified().unwrap(), m.ino(), m.nlink());
+    assert_eq!(kept(&after), kept(&before));
+    assert_eq!(
+        (before.mode() & 0o777, after.mode() & 0o777),
+        (0o644, 0o600)
+    );
+}
+
+#[cfg(unix)]
+fn set_mode(file: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 /// Whatever may have changed the content counts as a change, by whoever and
 /// with the size kept.
 #[test]
 #[cfg(unix)]
 fn every_write_is_a_change() {
-    use std::os::unix::fs::{FileExt, PermissionsExt};
+    use std::os::unix::fs::FileExt;
     let dir = tempfile::tempdir().unwrap();
     let good = new_db(dir.path(), "good.duckdb");
+    set_mode(&good, 0o644);
     type Write<'a> = (&'a str, &'a dyn Fn(&Path));
-    let writes: [Write; 7] = [
+    let writes: [Write; 9] = [
         ("a byte", &|db| {
             let f = std::fs::File::options().write(true).open(db).unwrap();
             f.write_all_at(b"x", 300_000).unwrap();
         }),
         ("the time set back", &write_and_set_the_time_back),
-        ("a write and other rights", &|db| {
-            let f = std::fs::File::options().write(true).open(db).unwrap();
-            f.write_all_at(b"x", 300_000).unwrap();
-            f.set_permissions(std::fs::Permissions::from_mode(0o640))
-                .unwrap();
+        ("a copy of another version", &copy_another_version_over),
+        ("a write, other rights and a hard link", &|db| {
+            std::fs::hard_link(db, db.with_extension("link")).unwrap();
+            set_mode(db, 0o600);
+            write_and_set_the_time_back(db);
         }),
         ("another file in its place", &|db| {
             let before = std::fs::metadata(db).unwrap();
@@ -459,7 +490,8 @@ fn every_write_is_a_change() {
         }),
         ("removed", &|db| std::fs::remove_file(db).unwrap()),
         ("a WAL", &|db| std::fs::write(wal_of(db), b"x").unwrap()),
-        // No write, but nothing tells it from one.
+        // No writes, but nothing tells them from one.
+        ("other rights", &|db| set_mode(db, 0o640)),
         ("touch", &|db| {
             let f = std::fs::File::options().write(true).open(db).unwrap();
             f.set_modified(std::time::SystemTime::now()).unwrap();

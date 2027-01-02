@@ -61,9 +61,9 @@ how many seconds to wait for a file that is in use. More about it:
     No copy, no hash, no `open(path)`, no `duckdb` module on it in your
     program: do these before or after the block. On Linux, closing the file
     there ends the reader's lock without a word, and another program could then
-    write. The reader notices a changed file and raises `FileChanged`. Other
-    permissions or a new hard link are no change; a new time of modification
-    (`touch`) is one, as a write looks the same.
+    write. The reader notices a changed file and raises `FileChanged`.
+    `touch`, `chmod` and `chown` count as a change, as a write can look the
+    same; a new hard link (a backup) does not.
 
 Each table is an `ArrowTable`. `polars.DataFrame(t)` and `pyarrow.table(t)`
 take it, and it stays valid after the block. For pandas, keep Arrow's types:

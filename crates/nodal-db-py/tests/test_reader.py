@@ -8,6 +8,7 @@ another Python process where the skin has a part in it.
 import gc
 import inspect
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -135,15 +136,41 @@ def test_a_file_changed_under_the_reader(db, tmp_path, monkeypatch):
 
 
 @posix
-def test_rights_and_links_are_no_change_of_the_file(db, tmp_path):
+def test_a_hard_link_is_no_change_of_the_file(db, tmp_path):
     with db.reader() as r:
-        os.chmod(db.path, 0o640)
-        r.structure()
         os.link(db.path, tmp_path / "link.duckdb")
         r.structure()
-        os.utime(db.path)
+        os.remove(tmp_path / "link.duckdb")
+        r.structure()
+
+
+@posix
+@pytest.mark.parametrize(
+    "change", [lambda p: os.chmod(p, 0o640), os.utime], ids=["chmod", "touch"]
+)
+def test_what_looks_like_a_write_is_a_change_of_the_file(db, change):
+    with db.reader() as r:
+        r.structure()
+        change(db.path)
         with pytest.raises(nodal_db.FileChanged):
             r.structure()
+
+
+@posix
+def test_a_copy_with_equal_size_and_time_is_a_change_of_the_file(db, tmp_path):
+    other = str(tmp_path / "other.duckdb")
+    shutil.copy(db.path, other)
+    for path, old, mode in ((db.path, 1, 0o644), (other, 2, 0o600)):
+        with duckdb.connect(path) as c:
+            c.execute(f"CREATE TABLE t AS SELECT range + {old} AS i FROM range(200000)")
+        os.chmod(path, mode)
+        os.utime(path, ns=(10**18, 10**18))
+    assert os.path.getsize(db.path) == os.path.getsize(other)
+    with db.reader() as r:
+        r.query("SELECT i FROM t LIMIT 10")
+        subprocess.run(["cp", "-p", other, db.path], check=True)
+        with pytest.raises(nodal_db.FileChanged):
+            r.query("SELECT sum(i) FROM t")
 
 
 def test_an_empty_table_without_types_is_no_keys(db):

@@ -89,6 +89,26 @@ def test_errors_carry_the_facts(monkeypatch, tmp_path):
     assert e.value.what == "missing_owner"
     assert e.value.names == ["#1 / capacity / Base"]
     assert e.value.keys == [(keys[0], 1, 1)]
+    assert e.value.problems == [{
+        "kind": "value", "name": "#1 / capacity / Base", "class_name": "plant", "class_set": None,
+        "parameter": "capacity", "entity": None, "alternative": "Base", "scenario": None,
+        "position": None, "missing": {"entity": 1}, "key": (keys[0], 1, 1), "reason": None,
+        "form": None, "value_kind": None,
+    }]
+
+
+def test_a_missing_class_says_of_what(monkeypatch, tmp_path):
+    db = run_page(monkeypatch, tmp_path)["db"]
+    duckdb = pytest.importorskip("duckdb", reason="the [test] extra is not installed")
+    with duckdb.connect(db.path) as con:
+        (site,) = con.execute("SELECT id FROM entity_class WHERE name = 'site'").fetchone()
+        con.execute("DELETE FROM entity_class WHERE name = 'site'")
+    with db.reader() as r, pytest.raises(nodal_db.Inconsistent) as e:
+        r.structure()
+    (problem,) = e.value.problems
+    assert (e.value.what, e.value.keys) == ("missing_class", [])
+    assert (problem["kind"], problem["class_name"], problem["position"], problem["missing"]) == (
+        "dimension", "plant__site", 2, {"class": site})
 
 
 def parts_of(r, keys, part_size=150_000):
@@ -174,6 +194,8 @@ def test_a_broken_value_is_named(monkeypatch, tmp_path):
             list(r.values(keys))
         assert e.value.what == "broken_value"
         assert e.value.names == ["plant.wind / profile / Base"]
+        (problem,) = e.value.problems
+        assert (problem["reason"], problem["form"]) == ("length", "series")
         bad = pl.DataFrame(e.value.keys, orient="row", schema=keys.columns[:3])
         rest = keys.join(bad, on=bad.columns, how="anti")
         assert sum(len(part.scalars) for part in r.values(rest)) == 3

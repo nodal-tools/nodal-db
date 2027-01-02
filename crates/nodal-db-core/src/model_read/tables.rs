@@ -10,8 +10,7 @@ use std::collections::HashMap;
 
 use duckdb::Connection;
 
-use super::functions::inconsistent;
-use crate::error::{DbError, InconsistentWhat};
+use crate::error::{DbError, InconsistentWhat, Problem, ProblemKind};
 use crate::read_surface::{lex, Lx};
 
 /// The tables with their columns as `name TYPE`, without those that no reading
@@ -202,21 +201,25 @@ pub(super) fn check(conn: &Connection) -> Result<(), DbError> {
     let found = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<HashMap<String, String>, _>>()?;
-    let mut wrong = vec![];
+    let mut problems = vec![];
+    let mut wrong = |name| problems.push(Problem::new(ProblemKind::Column, name));
     for (table, columns) in TABLES {
         for (column, expected) in columns.split(", ").filter_map(|c| c.split_once(' ')) {
             let name = format!("{table}.{column}");
             match found.get(&name) {
                 Some(t) if t == expected => {}
-                Some(t) => wrong.push(format!("{name} ({t}, not {expected})")),
-                None => wrong.push(format!("{name} (missing)")),
+                Some(t) => wrong(format!("{name} ({t}, not {expected})")),
+                None => wrong(format!("{name} (missing)")),
             }
         }
     }
-    if wrong.is_empty() {
+    if problems.is_empty() {
         return Ok(());
     }
-    Err(inconsistent(InconsistentWhat::ColumnTypes, wrong, vec![]))
+    Err(DbError::Inconsistent {
+        what: InconsistentWhat::ColumnTypes,
+        problems,
+    })
 }
 
 #[cfg(test)]

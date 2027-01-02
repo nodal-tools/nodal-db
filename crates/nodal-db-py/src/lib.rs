@@ -372,7 +372,8 @@ create_exception!(
     nodal_db,
     FileChanged,
     NodalDbError,
-    "The file was changed, replaced or removed while a reader was open on it \
+    "The content of the file may have changed while a reader was open on it: it was \
+     written, replaced, removed or given another time of modification \
      (DbError::FileChanged), so what the call has read is not given. It \
      happens when this program opens and closes the file in another way \
      meanwhile (the `duckdb` module, a copy, a hash), which on Linux ends the \
@@ -405,8 +406,13 @@ create_exception!(
      (DbError::Inconsistent; raised by a reader's functions). Attributes: \
      `what` (\"column_types\", \"missing_class\", \"missing_value_list\", \
      \"missing_alternative\", \"duplicate_entity\", \"elements\", \
-     \"missing_owner\", \"two_values\", \"broken_value\"), `names` (the objects concerned; \
-     what is missing stands as `#id`) and `keys` (for values: \
+     \"missing_owner\", \"two_values\", \"broken_value\"), `problems` (one dict \
+     for each thing that is wrong: `kind`, `name`, the names it has in the file \
+     (`class_name`, `class_set`, `parameter`, `entity`, `alternative`, \
+     `scenario`), the `position` of a dimension, `missing` (a dict from what is \
+     missing to its id), and for a value its `key` and, if it is broken, \
+     `reason`, `form` and `value_kind`; None where it does not apply), `names` \
+     (the `name` of each) and `keys` (the `key` of each value: \
      `(parameter_id, entity_id, alternative_id)`)."
 );
 

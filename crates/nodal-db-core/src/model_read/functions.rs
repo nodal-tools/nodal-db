@@ -12,16 +12,20 @@
 //! leaves (a value of a missing entity, …) is an error
 //! ([`DbError::Inconsistent`]), never a row more or less. Most queries carry
 //! one column more than their table, which says whether the row is sound; only
-//! when one is not does a second query ask for the names.
+//! when one is not does a second query ask for the facts ([`problem_of`]).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use duckdb::arrow::array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
+use duckdb::types::FromSql;
 
-use super::values::{bad_values, KeysOf, SIZE};
+use super::values::{broken_values, KeysOf, SIZE};
 use super::{prepare, run, Reader, Table};
-use crate::error::{DbError, InconsistentWhat, UnknownKind};
+use crate::error::{
+    BrokenReason, DbError, InconsistentWhat, MissingKind, Problem, ProblemKind, UnknownKind,
+    ValueForm,
+};
 use crate::reader::Call;
 use crate::text::nfc;
 
@@ -143,8 +147,9 @@ ORDER BY s.id";
 const METADATA: &str = "
 SELECT id, name, value FROM metadata_pair WHERE valid_to_commit IS NULL ORDER BY id";
 
-/// What of the structure refers to something that is missing: `(what, name)`.
-/// These tables are small, so the query runs each time.
+/// What of the structure refers to something that is missing: `what` and the
+/// columns of [`problem_of`]. These tables are small, so the query runs each
+/// time.
 const STRUCTURE_PROBLEMS: &str = "
 WITH
 c AS (SELECT id, name FROM entity_class WHERE valid_to_commit IS NULL),
@@ -154,43 +159,57 @@ p AS (SELECT id, name, entity_class_id, parameter_value_list_id
 l AS (SELECT id FROM parameter_value_list WHERE valid_to_commit IS NULL),
 d AS (SELECT parameter_definition_id AS id FROM definition_value_scalar
       WHERE slot = 'default_value' AND valid_to_commit IS NULL)
-SELECT 'missing_class', '#' || p.entity_class_id || '.' || p.name
+SELECT 'missing_class' AS what, 'parameter' AS kind, '#' || p.entity_class_id || '.' || p.name AS name,
+       p.name AS parameter, p.entity_class_id AS no_class
 FROM p WHERE p.entity_class_id NOT IN (SELECT id FROM c)
-UNION ALL
-SELECT 'missing_class', c.name || ' / #' || coalesce(d.dimension_class_id, d.dimension_class_set_id)
+UNION ALL BY NAME
+SELECT 'missing_class' AS what, 'dimension' AS kind,
+       c.name || ' / #' || coalesce(d.dimension_class_id, d.dimension_class_set_id) AS name,
+       c.name AS class, d.position, d.dimension_class_id AS no_class,
+       d.dimension_class_set_id AS no_class_set
 FROM entity_class_dimension d JOIN c ON c.id = d.entity_class_id
 WHERE d.valid_to_commit IS NULL
   AND NOT coalesce(d.dimension_class_id IN (SELECT id FROM c),
                    d.dimension_class_set_id IN (SELECT id FROM cs))
-UNION ALL
-SELECT 'missing_class', cs.name || ' / #' || m.member_class_id
+UNION ALL BY NAME
+SELECT 'missing_class' AS what, 'class_set' AS kind, cs.name || ' / #' || m.member_class_id AS name,
+       cs.name AS class_set, m.member_class_id AS no_class
 FROM class_set_member m JOIN cs ON cs.id = m.class_set_id
 WHERE m.valid_to_commit IS NULL AND m.member_class_id NOT IN (SELECT id FROM c)
-UNION ALL
-SELECT 'missing_value_list', c.name || '.' || p.name || ' / #' || p.parameter_value_list_id
+UNION ALL BY NAME
+SELECT 'missing_value_list' AS what, 'parameter' AS kind,
+       c.name || '.' || p.name || ' / #' || p.parameter_value_list_id AS name,
+       c.name AS class, p.name AS parameter, p.parameter_value_list_id AS no_value_list
 FROM p JOIN c ON c.id = p.entity_class_id
 WHERE p.parameter_value_list_id IS NOT NULL
   AND p.parameter_value_list_id NOT IN (SELECT id FROM l)
-UNION ALL
-SELECT DISTINCT 'missing_value_list', '#' || v.parameter_value_list_id
+UNION ALL BY NAME
+SELECT DISTINCT 'missing_value_list' AS what, 'list_member' AS kind,
+       'the members of #' || v.parameter_value_list_id AS name,
+       v.parameter_value_list_id AS no_value_list
 FROM list_value v
 WHERE v.valid_to_commit IS NULL AND v.parameter_value_list_id NOT IN (SELECT id FROM l)
-UNION ALL
-SELECT 'missing_alternative', s.name || ' / #' || sa.alternative_id
+UNION ALL BY NAME
+SELECT 'missing_alternative' AS what, 'scenario' AS kind,
+       s.name || ' / #' || sa.alternative_id AS name,
+       s.name AS scenario, sa.alternative_id AS no_alternative
 FROM scenario_alternative sa
 JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL
 WHERE sa.valid_to_commit IS NULL
   AND sa.alternative_id NOT IN (SELECT id FROM alternative WHERE valid_to_commit IS NULL)
-UNION ALL
-SELECT DISTINCT 'missing_owner', '#' || o.id
-FROM (SELECT id FROM d
-      UNION ALL SELECT parameter_definition_id FROM parameter_type WHERE valid_to_commit IS NULL) o
+UNION ALL BY NAME
+SELECT DISTINCT 'missing_owner' AS what, o.kind, 'the ' || o.kind || ' of #' || o.id AS name,
+       o.id AS no_parameter
+FROM (SELECT 'default' AS kind, id FROM d
+      UNION ALL SELECT 'type', parameter_definition_id FROM parameter_type
+                WHERE valid_to_commit IS NULL) o
 WHERE o.id NOT IN (SELECT id FROM p)
-UNION ALL
-SELECT 'two_values', c.name || '.' || p.name
+UNION ALL BY NAME
+SELECT 'two_values' AS what, 'default' AS kind, c.name || '.' || p.name AS name,
+       c.name AS class, p.name AS parameter
 FROM d JOIN p USING (id) JOIN c ON c.id = p.entity_class_id
 GROUP BY p.id, c.name, p.name HAVING count(*) > 1
-ORDER BY 1, 2";
+ORDER BY what, name";
 
 const ACTIVITY: &str = "
 SELECT x.entity_id, x.alternative_id, x.active, e.id IS NOT NULL AND a.id IS NOT NULL AS sound
@@ -336,7 +355,7 @@ ORDER BY 1, 2, 3"
 }
 
 /// The unsound rows of `keys` (a query with the three ids and `sound`), or
-/// those whose key stands twice: the ids and the name.
+/// those whose key stands twice, by key, with the columns of [`problem_of`].
 pub(super) fn bad_keys_sql(keys: &str, twice: bool) -> String {
     let (distinct, which) = if twice {
         ("DISTINCT", "times > 1")
@@ -345,15 +364,22 @@ pub(super) fn bad_keys_sql(keys: &str, twice: bool) -> String {
     };
     format!(
         "
-SELECT {distinct} k.parameter_id, k.entity_id, k.alternative_id,
+SELECT {distinct} k.parameter_id, k.entity_id, k.alternative_id, 'value' AS kind,
        coalesce(c.name || '.', '') || coalesce(e.name, '#' || k.entity_id)
          || ' / ' || coalesce(p.name, '#' || k.parameter_id)
-         || ' / ' || coalesce(a.name, '#' || k.alternative_id)
+         || ' / ' || coalesce(a.name, '#' || k.alternative_id) AS name,
+       coalesce(pc.name, c.name) AS class, p.name AS parameter, e.name AS entity,
+       a.name AS alternative,
+       CASE WHEN p.id IS NULL THEN k.parameter_id END AS no_parameter,
+       CASE WHEN e.id IS NULL OR e.entity_class_id <> p.entity_class_id THEN k.entity_id END
+         AS no_entity,
+       CASE WHEN a.id IS NULL THEN k.alternative_id END AS no_alternative
 FROM (SELECT *, count(*) OVER (PARTITION BY parameter_id, entity_id, alternative_id) AS times
       FROM ({keys})) k
 LEFT JOIN entity e ON e.id = k.entity_id AND e.valid_to_commit IS NULL
 LEFT JOIN entity_class c ON c.id = e.entity_class_id AND c.valid_to_commit IS NULL
 LEFT JOIN parameter_definition p ON p.id = k.parameter_id AND p.valid_to_commit IS NULL
+LEFT JOIN entity_class pc ON pc.id = p.entity_class_id AND pc.valid_to_commit IS NULL
 LEFT JOIN alternative a ON a.id = k.alternative_id AND a.valid_to_commit IS NULL
 WHERE {which}
 ORDER BY 1, 2, 3"
@@ -361,24 +387,64 @@ ORDER BY 1, 2, 3"
 }
 
 const TWICE_THERE: &str = "
-SELECT coalesce(any_value(c.name), '#' || any_value(e.entity_class_id)) || '.' || any_value(e.name)
+SELECT 'entity' AS kind, any_value(c.name) AS class, any_value(e.name) AS entity,
+       coalesce(any_value(c.name), '#' || any_value(e.entity_class_id)) || '.' || any_value(e.name)
+         AS name
 FROM entity e LEFT JOIN entity_class c ON c.id = e.entity_class_id AND c.valid_to_commit IS NULL
 WHERE e.valid_to_commit IS NULL
 GROUP BY e.id HAVING count(*) > 1 ORDER BY e.id";
 
-/// The one text column of a query.
-fn texts(call: &Call<'_>, sql: &str) -> Result<Vec<String>, DbError> {
-    let mut stmt = prepare(call, sql)?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+/// A problem from a row with its `kind` and its `name` and, each where the
+/// query has it, the columns named as the fields of [`Problem`], the three ids
+/// of a value, and for each [`MissingKind`] the id of what is missing (`no_class`
+/// and so on).
+fn problem_of(row: &duckdb::Row<'_>) -> duckdb::Result<Problem> {
+    fn cell<T: FromSql>(row: &duckdb::Row<'_>, column: &str) -> duckdb::Result<Option<T>> {
+        match row.as_ref().column_index(column) {
+            Ok(i) => row.get(i),
+            Err(_) => Ok(None),
+        }
+    }
+    let word: String = row.get("kind")?;
+    let kind = ProblemKind::ALL.iter().find(|k| k.tag() == word);
+    let mut missing = vec![];
+    for kind in MissingKind::ALL {
+        let id = cell(row, &format!("no_{}", kind.tag()))?;
+        missing.extend(id.map(|id| (*kind, id)));
+    }
+    let ids = (
+        cell(row, "parameter_id")?,
+        cell(row, "entity_id")?,
+        cell(row, "alternative_id")?,
+    );
+    Ok(Problem {
+        class: cell(row, "class")?,
+        class_set: cell(row, "class_set")?,
+        parameter: cell(row, "parameter")?,
+        entity: cell(row, "entity")?,
+        alternative: cell(row, "alternative")?,
+        scenario: cell(row, "scenario")?,
+        position: cell(row, "position")?,
+        missing,
+        key: match ids {
+            (Some(parameter), Some(entity), Some(alternative)) => {
+                Some((parameter, entity, alternative))
+            }
+            _ => None,
+        },
+        ..Problem::new(*kind.expect("a kind of problem"), row.get("name")?)
+    })
 }
 
-pub(super) fn inconsistent(
-    what: InconsistentWhat,
-    names: Vec<String>,
-    keys: Vec<(i64, i64, i64)>,
-) -> DbError {
-    DbError::Inconsistent { what, names, keys }
+/// The problems that a query finds.
+pub(super) fn problems(
+    call: &Call<'_>,
+    sql: &str,
+    params: impl duckdb::Params,
+) -> Result<Vec<Problem>, DbError> {
+    let mut stmt = prepare(call, sql)?;
+    let rows = stmt.query_map(params, problem_of)?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Take the last column off a table.
@@ -406,18 +472,18 @@ pub(super) fn all_true(marks: &[ArrayRef]) -> bool {
 /// Axes whose combinations no 64 bits count belong to no value: the keys of
 /// these, if there are any, as an error.
 fn too_large(call: &Call<'_>, keys: &Table) -> Result<(), DbError> {
-    let mut bad = BTreeSet::new();
+    let mut bad = BTreeMap::new();
     for batch in &keys.batches {
         let sizes = batch.column(4);
         if sizes.null_count() > 0 {
             let ids = KeysOf::new(batch);
             let rows = (0..batch.num_rows()).filter(|&row| sizes.is_null(row));
-            bad.extend(rows.map(|row| ids.at(row)));
+            bad.extend(rows.map(|row| (ids.at(row), BrokenReason::Length)));
         }
     }
     match bad.is_empty() {
         true => Ok(()),
-        false => Err(bad_values(call, InconsistentWhat::BrokenValue, bad)),
+        false => Err(broken_values(call, ValueForm::Series, &bad)),
     }
 }
 
@@ -462,25 +528,27 @@ fn id_of(call: &Call<'_>, kind: UnknownKind, name: &str) -> Result<i64, DbError>
 fn scenario_id(call: &Call<'_>, name: Option<&str>) -> Result<Option<i64>, DbError> {
     let Some(name) = name else { return Ok(None) };
     let id = id_of(call, UnknownKind::Scenario, name)?;
-    let missing = texts(
+    let missing = problems(
         call,
         &format!(
-            "SELECT s.name || ' / #' || sa.alternative_id FROM scenario_alternative sa
+            "SELECT 'scenario' AS kind, s.name || ' / #' || sa.alternative_id AS name,
+                    s.name AS scenario, sa.alternative_id AS no_alternative
+             FROM scenario_alternative sa
              JOIN scenario s ON s.id = sa.scenario_id AND s.valid_to_commit IS NULL
              WHERE sa.scenario_id = {id} AND sa.valid_to_commit IS NULL
                AND sa.alternative_id NOT IN
                    (SELECT id FROM alternative WHERE valid_to_commit IS NULL)
              ORDER BY sa.rank"
         ),
+        [],
     )?;
     if missing.is_empty() {
         Ok(Some(id))
     } else {
-        Err(inconsistent(
-            InconsistentWhat::MissingAlternative,
-            missing,
-            vec![],
-        ))
+        Err(DbError::Inconsistent {
+            what: InconsistentWhat::MissingAlternative,
+            problems: missing,
+        })
     }
 }
 
@@ -502,19 +570,16 @@ impl Reader {
     pub fn structure(&self) -> Result<Structure, DbError> {
         self.session.call(|call| {
             let mut stmt = prepare(call, STRUCTURE_PROBLEMS)?;
-            let problems = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<(String, String)>, _>>()?;
+            let found = stmt
+                .query_map([], |r| Ok((r.get("what")?, problem_of(r)?)))?
+                .collect::<Result<Vec<(String, Problem)>, _>>()?;
             // The words in the order of the enum: a missing class explains more
             // than a value list that is missing too.
             for what in InconsistentWhat::ALL {
-                let names: Vec<String> = problems
-                    .iter()
-                    .filter(|(word, _)| word == what.tag())
-                    .map(|(_, name)| name.clone())
-                    .collect();
-                if !names.is_empty() {
-                    return Err(inconsistent(what, names, vec![]));
+                let of_it = found.iter().filter(|(word, _)| word == what.tag());
+                let problems: Vec<Problem> = of_it.map(|(_, problem)| problem.clone()).collect();
+                if !problems.is_empty() {
+                    return Err(DbError::Inconsistent { what, problems });
                 }
             }
             let table = |sql| run(call, sql, []);
@@ -565,19 +630,22 @@ impl Reader {
                 Some(2) => InconsistentWhat::DuplicateEntity,
                 Some(_) => InconsistentWhat::Elements,
             };
-            let mut names = texts(
+            let mut problems = problems(
                 call,
                 &format!(
-                    "SELECT coalesce(c.name, '#' || k.class_id) || '.' || k.name
+                    "SELECT 'entity' AS kind, coalesce(c.name, '#' || k.class_id) || '.' || k.name
+                              AS name, c.name AS class, k.name AS entity,
+                            CASE WHEN c.id IS NULL THEN k.class_id END AS no_class
                      FROM ({sql}) k LEFT JOIN entity_class c
                        ON c.id = k.class_id AND c.valid_to_commit IS NULL
                      WHERE k.problem = {} ORDER BY k.id",
                     problem.unwrap_or_default()
                 ),
+                [],
             )?;
-            // An entity that is there twice is one name.
-            names.dedup();
-            Err(inconsistent(what, names, vec![]))
+            // An entity that is there twice is one problem.
+            problems.dedup();
+            Err(DbError::Inconsistent { what, problems })
         })
     }
 
@@ -590,11 +658,15 @@ impl Reader {
             if all_true(&marks) {
                 return Ok(table);
             }
-            let names = texts(
+            let problems = problems(
                 call,
                 &format!(
-                    "SELECT coalesce(c.name || '.', '') || coalesce(e.name, '#' || k.entity_id)
-                         || ' / ' || coalesce(a.name, '#' || k.alternative_id)
+                    "SELECT 'activity' AS kind,
+                            coalesce(c.name || '.', '') || coalesce(e.name, '#' || k.entity_id)
+                              || ' / ' || coalesce(a.name, '#' || k.alternative_id) AS name,
+                            c.name AS class, e.name AS entity, a.name AS alternative,
+                            CASE WHEN e.id IS NULL THEN k.entity_id END AS no_entity,
+                            CASE WHEN a.id IS NULL THEN k.alternative_id END AS no_alternative
                      FROM ({ACTIVITY}) k
                      LEFT JOIN entity e ON e.id = k.entity_id AND e.valid_to_commit IS NULL
                      LEFT JOIN entity_class c
@@ -603,8 +675,12 @@ impl Reader {
                        ON a.id = k.alternative_id AND a.valid_to_commit IS NULL
                      WHERE NOT k.sound ORDER BY k.entity_id, k.alternative_id"
                 ),
+                [],
             )?;
-            Err(inconsistent(InconsistentWhat::MissingOwner, names, vec![]))
+            Err(DbError::Inconsistent {
+                what: InconsistentWhat::MissingOwner,
+                problems,
+            })
         })
     }
 
@@ -635,20 +711,14 @@ impl Reader {
             if sound && !key_twice(&table) {
                 return Ok(table);
             }
-            let mut stmt = prepare(call, &bad_keys_sql(&sql, sound))?;
-            let bad = stmt
-                .query_map([], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            let (keys, names) = bad.into_iter().unzip();
             if sound {
                 // An entity that is there twice doubles its values.
-                let twice = texts(call, TWICE_THERE)?;
+                let twice = problems(call, TWICE_THERE, [])?;
                 if !twice.is_empty() {
-                    return Err(inconsistent(
-                        InconsistentWhat::DuplicateEntity,
-                        twice,
-                        vec![],
-                    ));
+                    return Err(DbError::Inconsistent {
+                        what: InconsistentWhat::DuplicateEntity,
+                        problems: twice,
+                    });
                 }
             }
             let what = if sound {
@@ -656,7 +726,8 @@ impl Reader {
             } else {
                 InconsistentWhat::MissingOwner
             };
-            Err(inconsistent(what, names, keys))
+            let problems = problems(call, &bad_keys_sql(&sql, sound), [])?;
+            Err(DbError::Inconsistent { what, problems })
         })
     }
 }

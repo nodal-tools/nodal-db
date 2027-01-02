@@ -161,7 +161,7 @@ class, never the message text.
 | `UnreplayableWal` | `UnreplayableWal` | move the leftover WAL aside, then compact (or read the file without it) |
 | `NotNodalDb` | `NotNodalDb` | the path is not a nodal-db file; `reason` says what it is |
 | `UnknownName` | `UnknownName` | the file has no such scenario or class (`kind`, `name`) |
-| `Inconsistent` | `Inconsistent` | another program changed the file by SQL: show `what` and `names`, restore or repair it |
+| `Inconsistent` | `Inconsistent` | another program changed the file by SQL: show `what` and `names`, restore or repair it; `problems` has the facts of each fault |
 | `NoPermission`, `Damaged` | same names | get the right to read `path`; restore the file from a copy |
 | `OutOfMemory` | `OutOfMemory` | raise the reader's `memory_limit`, or read less at a time |
 | `TimeLimit`, `Interrupted` | same names | the reader has ended; open a new one |

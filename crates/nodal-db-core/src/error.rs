@@ -191,14 +191,16 @@ pub enum DbError {
         limit: Option<Duration>,
     },
 
-    /// The database file, or its `.wal`, was changed, replaced or removed
+    /// The database file, or its `.wal`, was written, replaced or removed
     /// while a [`crate::model_read::Reader`] was open on it, so what the call
     /// has read may be of two states and is not given. Final; open a new
     /// reader.
     ///
     /// Nobody can write the file under an open reader, unless this program has
     /// itself opened the file another way and closed it again: on Linux that
-    /// ends the reader's lock.
+    /// ends the reader's lock. Other permissions, another owner or a hard link are
+    /// no change; a new time of modification is one, as a write that keeps the
+    /// size looks the same.
     #[error(
         "{} was changed while its reader was open, so what was read is not valid; open a new \
          reader, and do not open the file in any other way meanwhile (no copy, no hash)",
@@ -217,15 +219,12 @@ pub enum DbError {
     /// other means. The function gives no table rather than a wrong one; the
     /// reader stays open.
     ///
-    /// `names` lists every object concerned (`class.entity / parameter /
-    /// alternative` for a value; what is missing stands as `#id`), and `keys`
-    /// the values, as `(parameter_id, entity_id, alternative_id)`, when they
-    /// are values.
-    #[error("{}", inconsistent_message(*what, names))]
+    /// `problems` has everything of this sort (`what`) that the call found,
+    /// each with its facts.
+    #[error("{}", inconsistent_message(*what, problems))]
     Inconsistent {
         what: InconsistentWhat,
-        names: Vec<String>,
-        keys: Vec<(i64, i64, i64)>,
+        problems: Vec<Problem>,
     },
 
     /// The database file defines a macro (`kind`: "macro" or "table
@@ -508,9 +507,8 @@ pub enum InconsistentWhat {
     MissingOwner,
     /// Two values for one key, or two defaults for one parameter.
     TwoValues,
-    /// A value whose content and keys do not fit together: an axis is missing,
-    /// incomplete or of an unknown kind, the number of numbers is not that of
-    /// the combinations of keys, an entry has no key, or content is missing.
+    /// A value whose content and keys do not fit together; [`BrokenReason`]
+    /// says why.
     BrokenValue,
 }
 
@@ -539,6 +537,174 @@ impl InconsistentWhat {
             Self::MissingOwner => "missing_owner",
             Self::TwoValues => "two_values",
             Self::BrokenValue => "broken_value",
+        }
+    }
+}
+
+/// An enum whose variants each have a word, the one that Python gives.
+macro_rules! words {
+    ($(#[$about:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $word:literal,)* }) => {
+        $(#[$about])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum $name {
+            $($(#[$doc])* #[doc = concat!("\n\nIts word: `\"", $word, "\"`.")] $variant,)*
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// The word of the variant.
+            pub fn tag(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word,)*
+                }
+            }
+        }
+    };
+}
+
+words! {
+    /// What a [`Problem`] is a problem of.
+    ProblemKind {
+        /// A column of a table of the file. `name` says which and what is wrong.
+        Column = "column",
+        /// A parameter, whose class or value list is missing.
+        Parameter = "parameter",
+        /// A dimension of a class (`position`, from 1), whose class or class set is
+        /// missing.
+        Dimension = "dimension",
+        /// A class set, of which a member is missing.
+        ClassSet = "class_set",
+        /// The members of a value list that is missing.
+        ListMember = "list_member",
+        /// The default value of a parameter.
+        Default = "default",
+        /// The declared types of a parameter.
+        Type = "type",
+        /// A scenario.
+        Scenario = "scenario",
+        /// An entity.
+        Entity = "entity",
+        /// What an alternative says about the activity of an entity.
+        Activity = "activity",
+        /// The value of a parameter for an entity in an alternative.
+        Value = "value",
+    }
+}
+
+words! {
+    /// What can be missing ([`Problem::missing`]).
+    MissingKind {
+        Class = "class",
+        ClassSet = "class_set",
+        ValueList = "value_list",
+        Parameter = "parameter",
+        /// No entity of the parameter's class, for a value.
+        Entity = "entity",
+        Alternative = "alternative",
+    }
+}
+
+words! {
+    /// The form of a stored value, as in `value_keys`.
+    ValueForm {
+        Scalar = "scalar",
+        Series = "series",
+        Entries = "entries",
+    }
+}
+
+words! {
+    /// Why a value cannot be read ([`InconsistentWhat::BrokenValue`]); one
+    /// reason, also where there are several.
+    BrokenReason {
+        /// Its axes do not follow one another from the first level on.
+        Levels = "levels",
+        /// An axis is not there.
+        MissingAxis = "missing_axis",
+        /// An axis is of a kind that nodal-db does not have.
+        UnknownAxisKind = "unknown_axis_kind",
+        /// An axis does not have one key for each of its places.
+        AxisKeys = "axis_keys",
+        /// An entry is at a place that its axes do not have.
+        Position = "position",
+        /// The lengths of the axes do not go with the number of numbers or
+        /// entries.
+        Length = "length",
+        /// The content is of a kind (`value_kind`) that nodal-db does not have.
+        UnknownKind = "unknown_kind",
+        /// The content, or a part of it, is missing.
+        NoContent = "no_content",
+    }
+}
+
+impl BrokenReason {
+    /// The reason in a message.
+    fn text(self) -> &'static str {
+        match self {
+            Self::Levels => "a level has no axis",
+            Self::MissingAxis => "an axis is missing",
+            Self::UnknownAxisKind => "an axis is of an unknown kind",
+            Self::AxisKeys => "an axis does not have its keys",
+            Self::Position => "an entry is at a place without a key",
+            Self::Length => "it does not have as many numbers as its keys ask for",
+            Self::UnknownKind => "its content is of an unknown kind",
+            Self::NoContent => "content is missing",
+        }
+    }
+}
+
+/// What is broken of a value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    pub reason: BrokenReason,
+    pub form: ValueForm,
+    /// The stored `value_kind` of a scalar, known to nodal-db or not.
+    pub value_kind: Option<String>,
+}
+
+/// One thing that is wrong in an inconsistent file ([`DbError::Inconsistent`]).
+/// It has the names that belong to its kind, as far as the file has them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: ProblemKind,
+    /// All of it in one text, for a message: `class.entity / parameter /
+    /// alternative` for a value. What is missing stands as `#id`.
+    pub name: String,
+    /// The class of the parameter, dimension or entity. For a value, that of its
+    /// parameter, or that of its entity if the parameter is missing.
+    pub class: Option<String>,
+    pub class_set: Option<String>,
+    pub parameter: Option<String>,
+    pub entity: Option<String>,
+    pub alternative: Option<String>,
+    pub scenario: Option<String>,
+    /// The place of a dimension, from 1.
+    pub position: Option<i32>,
+    /// What is missing, with the id that the file names it by.
+    pub missing: Vec<(MissingKind, i64)>,
+    /// `(parameter_id, entity_id, alternative_id)` of a value.
+    pub key: Option<(i64, i64, i64)>,
+    /// For [`InconsistentWhat::BrokenValue`].
+    pub broken: Option<Broken>,
+}
+
+impl Problem {
+    /// One without facts beside its name.
+    pub(crate) fn new(kind: ProblemKind, name: String) -> Self {
+        Self {
+            kind,
+            name,
+            class: None,
+            class_set: None,
+            parameter: None,
+            entity: None,
+            alternative: None,
+            scenario: None,
+            position: None,
+            missing: vec![],
+            key: None,
+            broken: None,
         }
     }
 }
@@ -600,15 +766,15 @@ fn unreplayable_wal_message(wal: &std::path::Path, cause: &str, operation: WalOp
             wal.display()
         ),
         WalOperation::Read => format!(
-            "{} does not belong to the database file: {cause}; move it aside to read \
-             the file without it",
+            "{} cannot be applied to the database file, which is another or was changed \
+             since: {cause}; move it aside to read the file without it",
             wal.display()
         ),
     }
 }
 
-fn inconsistent_message(what: InconsistentWhat, names: &[String]) -> String {
-    /// How many names a message spells out.
+fn inconsistent_message(what: InconsistentWhat, problems: &[Problem]) -> String {
+    /// How many of them a message spells out.
     const SHOWN: usize = 10;
     let problem = match what {
         InconsistentWhat::ColumnTypes => "a column is missing or has another type",
@@ -619,17 +785,19 @@ fn inconsistent_message(what: InconsistentWhat, names: &[String]) -> String {
         InconsistentWhat::Elements => "the elements are not those of the class",
         InconsistentWhat::MissingOwner => "the parameter, entity or alternative is missing of",
         InconsistentWhat::TwoValues => "there are two values for",
-        InconsistentWhat::BrokenValue => {
-            "the keys or the content are missing or do not fit together in"
-        }
+        InconsistentWhat::BrokenValue => "the keys and the content do not fit together in",
     };
-    let more = match names.len().saturating_sub(SHOWN) {
+    let more = match problems.len().saturating_sub(SHOWN) {
         0 => String::new(),
         n => format!(" and {n} more"),
     };
+    let shown = problems.iter().take(SHOWN).map(|p| match &p.broken {
+        Some(broken) => format!("{} ({})", p.name, broken.reason.text()),
+        None => p.name.clone(),
+    });
     format!(
         "the database is inconsistent, which no nodal-db write leaves: {problem}: {}{more}",
-        names[..names.len().min(SHOWN)].join(", ")
+        shown.collect::<Vec<_>>().join(", ")
     )
 }
 

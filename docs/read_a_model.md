@@ -61,7 +61,9 @@ how many seconds to wait for a file that is in use. More about it:
     No copy, no hash, no `open(path)`, no `duckdb` module on it in your
     program: do these before or after the block. On Linux, closing the file
     there ends the reader's lock without a word, and another program could then
-    write. The reader notices a changed file and raises `FileChanged`.
+    write. The reader notices a changed file and raises `FileChanged`. Other
+    permissions or a new hard link are no change; a new time of modification
+    (`touch`) is one, as a write looks the same.
 
 Each table is an `ArrowTable`. `polars.DataFrame(t)` and `pyarrow.table(t)`
 take it, and it stays valid after the block. For pandas, keep Arrow's types:
@@ -243,9 +245,56 @@ with db.reader() as r:
 | `UnknownName` | The model has no such scenario, class or value key: `kind`, `name`. |
 | `FileChanged` | The file was changed while the reader was open, usually because your program opened it in another way too. Read again with a new reader. |
 | `TimeLimit` | The reader was open longer than `time_limit` (600 s). |
-| `Inconsistent` | Another program changed the file by SQL and left it broken. `what` says how and `names` where (`column_types`: a column has another type than nodal-db gives it). For `broken_value`, `keys` lists the values of this part that cannot be read: ask again without them to read the rest. |
+| `UnreplayableWal` | The `.wal` beside the file is of another file, or of another state of this one. Move it aside (`wal`) to read the file without it. |
+| `Inconsistent` | Another program changed the file by SQL and left it broken: see below. |
 
 All errors: [Exceptions](reference.md#exceptions).
+
+### A file that another program left broken
+
+`Inconsistent` has four attributes. `what` is the sort of fault; the error has
+everything of this sort that the call found:
+
+| `what` | What is wrong |
+|---|---|
+| `column_types` | A column is missing or has another type than nodal-db gives it. |
+| `missing_class` | The class (or class set) of a parameter, a dimension, an entity or a class set is missing. |
+| `missing_value_list` | The value list of a parameter, or of its members, is missing. |
+| `missing_alternative` | An alternative of a scenario is missing. |
+| `duplicate_entity` | Two entities of a class have the same name or elements. |
+| `elements` | The elements of an entity are not those its class asks for. |
+| `missing_owner` | The parameter, entity or alternative of a value, default, type or activity is missing. |
+| `two_values` | A value or a default is there twice. |
+| `broken_value` | The keys and the content of a value do not fit together. |
+
+`problems` has one dict for each fault, always with these keys; what does not
+apply, or is not in the file, is `None`:
+
+| Key | Content |
+|---|---|
+| `kind` | What has the fault: `column`, `parameter`, `dimension`, `class_set`, `list_member`, `default`, `type`, `scenario`, `entity`, `activity` or `value`. |
+| `name` | All of it in one text, to show. |
+| `class_name`, `class_set`, `parameter`, `entity`, `alternative`, `scenario` | The names. `class_name` of a value is the class of its parameter. |
+| `position` | The place of a dimension, from 1. |
+| `missing` | What is missing and its id, such as `{"class": 4}`; empty if nothing is. The entity of a value is also missing if it is of another class than the parameter. |
+| `key` | Of a value: `(parameter_id, entity_id, alternative_id)`. |
+| `form`, `value_kind` | Of a broken value: `scalar`, `series` or `entries`; and the kind of a scalar. |
+| `reason` | Why a value is broken, one of the words below. |
+
+`names` and `keys` are the `name` and the `key` of each. For `broken_value`,
+`keys` lists the values of this part that cannot be read: ask again without
+them to read the rest.
+
+| `reason` | Why |
+|---|---|
+| `levels` | The axes do not follow one another from the first level on. |
+| `missing_axis` | An axis is not there. |
+| `unknown_axis_kind` | An axis is of a kind that nodal-db does not have. |
+| `axis_keys` | An axis does not have one key for each of its places. |
+| `position` | An entry is at a place that its axes do not have. |
+| `length` | The lengths of the axes do not go with the number of numbers or entries. |
+| `unknown_kind` | The content is of a kind that nodal-db does not have. |
+| `no_content` | The content, or a part of it, is missing. |
 
 ## In Rust
 

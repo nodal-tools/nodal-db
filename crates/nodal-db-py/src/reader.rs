@@ -235,8 +235,8 @@ impl Reader {
     ///
     /// A key that the file does not have raises `UnknownName` at once. A part
     /// with values that do not fit together raises `Inconsistent`
-    /// (`what == "broken_value"`, all of them in `keys`); ask again without
-    /// these to read the rest.
+    /// (`what == "broken_value"`, all of them in `keys`, and why in
+    /// `problems`); ask again without these to read the rest.
     #[pyo3(signature = (keys, part_size = None),
            text_signature = "($self, keys, part_size=150000)")]
     fn values(

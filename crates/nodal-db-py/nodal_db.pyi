@@ -431,6 +431,7 @@ class OutOfMemory(DatabaseError):
 class InternalError(NodalDbError): ...
 class Inconsistent(InternalError):
     what: str
+    problems: list[dict[str, Any]]
     names: list[str]
     keys: list[tuple[int, int, int]]
 class ApiError(NodalDbError): ...

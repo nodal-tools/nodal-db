@@ -30,11 +30,12 @@
 //! and the `at` of an entry are turned with it, so no caller sees `pos`.
 //!
 //! **Broken values.** What does not fit together is
-//! [`InconsistentWhat::BrokenValue`] with every bad key of the part. A part
+//! [`InconsistentWhat::BrokenValue`] with every bad key of the part and the
+//! first reason ([`BrokenReason`]) of each. A part
 //! that failed is not passed over: the next call tries it again, so that
 //! nobody takes the end of the iteration for the end of the values.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
@@ -51,10 +52,12 @@ use duckdb::arrow::datatypes::{
 };
 use duckdb::types::Value;
 
-use super::functions::{bad_keys_sql, inconsistent};
+use super::functions::{bad_keys_sql, problems};
 use super::{prepare, run, Reader, Table};
 use crate::encoding::{datetime_coord, Duration};
-use crate::error::{DbError, InconsistentWhat, UnknownKind};
+use crate::error::{
+    Broken, BrokenReason, DbError, InconsistentWhat, Problem, UnknownKind, ValueForm,
+};
 use crate::reader::Call;
 
 /// A value's `(parameter_id, entity_id, alternative_id)`.
@@ -343,12 +346,11 @@ const VALUE: [(&str, &str); 8] = [
     ("duration", "v_dur_micros"),
 ];
 
-/// Is the payload of `value_kind` there? (Not for an unknown kind.)
+/// Is the payload of `value_kind` there? Null for an unknown kind.
 const SOUND: &str = "CASE value_kind WHEN 'float' THEN v_float IS NOT NULL
   WHEN 'int' THEN v_int IS NOT NULL WHEN 'bool' THEN v_bool IS NOT NULL
   WHEN 'string' THEN v_str IS NOT NULL WHEN 'date_time' THEN v_datetime IS NOT NULL
-  WHEN 'duration' THEN v_dur_months IS NOT NULL AND v_dur_micros IS NOT NULL
-  ELSE FALSE END";
+  WHEN 'duration' THEN v_dur_months IS NOT NULL AND v_dur_micros IS NOT NULL END";
 
 fn list_of(t: DataType) -> DataType {
     DataType::List(Arc::new(Field::new_list_field(t, true)))
@@ -671,9 +673,10 @@ fn key_columns(keys: impl Iterator<Item = (Key, usize)>, rows: usize) -> Vec<Arr
 }
 
 /// The levels of a value: its axes, which come without a hole from the first.
-fn levels(axes: &Levels) -> Option<Vec<i64>> {
+fn levels(axes: &Levels) -> Result<Vec<i64>, BrokenReason> {
     let used: Vec<i64> = axes.iter().map_while(|a| *a).collect();
-    (!used.is_empty() && axes[used.len()..].iter().all(Option::is_none)).then_some(used)
+    let whole = !used.is_empty() && axes[used.len()..].iter().all(Option::is_none);
+    whole.then_some(used).ok_or(BrokenReason::Levels)
 }
 
 /// How many of the values with these sizes make one part: as many as fit,
@@ -689,16 +692,17 @@ fn fitting(sizes: impl Iterator<Item = u64>, part_size: u64) -> usize {
         .count()
 }
 
-/// The keys as messages name them.
-fn names_of(call: &Call<'_>, keys: &[Key]) -> Result<Vec<String>, DbError> {
+/// A problem for each of the keys (in order), without what the problem is.
+fn problems_of(call: &Call<'_>, keys: &[Key]) -> Result<Vec<Problem>, DbError> {
     let sql = bad_keys_sql(
         "SELECT unnest(?::BIGINT[]) AS parameter_id, unnest(?::BIGINT[]) AS entity_id,
                 unnest(?::BIGINT[]) AS alternative_id, FALSE AS sound",
         false,
     );
-    let mut stmt = prepare(call, &sql)?;
-    let names = stmt.query_map(key_lists(keys.iter().copied()), |r| r.get(3))?;
-    Ok(names.collect::<Result<_, _>>()?)
+    let mut problems = problems(call, &sql, key_lists(keys.iter().copied()))?;
+    // An entity that is there twice doubles its values.
+    problems.dedup_by_key(|p| p.key);
+    Ok(problems)
 }
 
 fn key_lists(keys: impl Iterator<Item = Key> + Clone) -> [Value; 3] {
@@ -709,10 +713,50 @@ fn key_lists(keys: impl Iterator<Item = Key> + Clone) -> [Value; 3] {
     ]
 }
 
-pub(super) fn bad_values(call: &Call<'_>, what: InconsistentWhat, keys: BTreeSet<Key>) -> DbError {
-    let keys: Vec<Key> = keys.into_iter().collect();
-    match names_of(call, &keys) {
-        Ok(names) => inconsistent(what, names, keys),
+/// The error for values of one form that cannot be read.
+pub(super) fn broken_values(
+    call: &Call<'_>,
+    form: ValueForm,
+    bad: &BTreeMap<Key, BrokenReason>,
+) -> DbError {
+    let keys: Vec<Key> = bad.keys().copied().collect();
+    let problems = || -> Result<Vec<Problem>, DbError> {
+        let mut problems = problems_of(call, &keys)?;
+        let mut kinds: HashMap<Key, Option<String>> = HashMap::new();
+        if form == ValueForm::Scalar {
+            let sql = format!(
+                "SELECT parameter_definition_id, entity_id, alternative_id, value_kind
+                 FROM value_scalar WHERE valid_to_commit IS NULL AND {BY_KEY}"
+            );
+            let mut stmt = prepare(call, &sql)?;
+            let rows = stmt.query_map(key_lists(keys.iter().copied()), |r| {
+                Ok(((r.get(0)?, r.get(1)?, r.get(2)?), r.get(3)?))
+            })?;
+            kinds = rows.collect::<Result<_, _>>()?;
+        }
+        for problem in &mut problems {
+            let Some(key) = problem.key else { continue };
+            let value_kind = kinds.remove(&key).flatten();
+            let known = Kind::ALL
+                .iter()
+                .any(|k| value_kind.as_deref() == Some(k.name()));
+            let reason = match form {
+                ValueForm::Scalar if !known => BrokenReason::UnknownKind,
+                _ => bad[&key],
+            };
+            problem.broken = Some(Broken {
+                reason,
+                form,
+                value_kind,
+            });
+        }
+        Ok(problems)
+    };
+    match problems() {
+        Ok(problems) => DbError::Inconsistent {
+            what: InconsistentWhat::BrokenValue,
+            problems,
+        },
         Err(e) => e,
     }
 }
@@ -952,12 +996,16 @@ impl Plan {
         series.sort_unstable_by_key(|s| s.key);
 
         if let Some(i) = forms.iter().position(|&f| f == Form::Nowhere) {
-            let name = names_of(call, &keys[i..=i])?.pop().unwrap_or_default();
+            let named = problems_of(call, &keys[i..=i])?.pop();
+            let name = named.map(|p| p.name).unwrap_or_default();
             let kind = UnknownKind::Key;
             return Err(DbError::UnknownName { kind, name });
         }
         if !twice.is_empty() {
-            return Err(bad_values(call, InconsistentWhat::TwoValues, twice));
+            return Err(DbError::Inconsistent {
+                what: InconsistentWhat::TwoValues,
+                problems: problems_of(call, &Vec::from_iter(twice))?,
+            });
         }
         scalars.keys = keys;
         scalars.retain(|i| forms[i] == Form::Scalar);
@@ -1141,20 +1189,46 @@ impl AxisRow {
     }
 }
 
-/// The table of these axes, and what the values need of them. An axis that is
-/// missing, of an unknown kind, without all its keys or longer than its number
-/// in `longest` is in neither: every value that uses it is broken.
+/// Axes as [`load_axes`] reads them.
+struct Axes {
+    table: Table,
+    /// What the values need of the axes in the table.
+    found: HashMap<i64, Axis>,
+    /// Those that are there and cannot be used: every value on one is broken.
+    faults: HashMap<i64, BrokenReason>,
+}
+
+/// An axis among those of earlier parts or of this one, or why there is none.
+fn axis_of<'a>(
+    id: i64,
+    known: &'a HashMap<i64, Axis>,
+    found: &'a HashMap<i64, Axis>,
+    faults: &HashMap<i64, BrokenReason>,
+) -> Result<&'a Axis, BrokenReason> {
+    let axis = known.get(&id).or_else(|| found.get(&id));
+    axis.ok_or_else(|| {
+        faults
+            .get(&id)
+            .copied()
+            .unwrap_or(BrokenReason::MissingAxis)
+    })
+}
+
+/// Read these axes. One of an unknown kind, without all its keys or longer
+/// than its number in `longest` is among the faults.
 ///
 /// The bound comes from what the file really holds for the values. The keys
 /// of a regular axis are made here from its start and step, so the length
 /// that it claims would otherwise decide how much memory that takes.
-fn load_axes(
-    call: &Call<'_>,
-    longest: &HashMap<i64, u64>,
-) -> Result<(Table, HashMap<i64, Axis>), DbError> {
+fn load_axes(call: &Call<'_>, longest: &HashMap<i64, u64>) -> Result<Axes, DbError> {
     if longest.is_empty() {
-        return Ok((table(axes_schema(), None)?, HashMap::new()));
+        return Ok(Axes {
+            table: table(axes_schema(), None)?,
+            found: HashMap::new(),
+            faults: HashMap::new(),
+        });
     }
+    let mut faults = HashMap::new();
     let mut stmt = prepare(
         call,
         "SELECT id, kind, length, epoch_us(p_start_ts), p_step_months, p_step_micros,
@@ -1178,8 +1252,14 @@ fn load_axes(
             })
         })?
         .filter(|row| {
-            let fits = |a: &AxisRow| u64::try_from(a.length).is_ok_and(|n| n <= longest[&a.id]);
-            row.as_ref().map_or(true, fits)
+            let Ok(a) = row else { return true };
+            let fault = match u64::try_from(a.length) {
+                Ok(n) if n <= longest[&a.id] => return true,
+                Ok(_) => BrokenReason::Length,
+                Err(_) => BrokenReason::AxisKeys,
+            };
+            faults.insert(a.id, fault);
+            false
         })
         .collect::<Result<Vec<AxisRow>, _>>()?;
 
@@ -1222,15 +1302,31 @@ fn load_axes(
             (Some(keys), _) => (None, keys),
             (None, Some((positions, keys))) => match places(&positions, length) {
                 Some(place) => (place, keys),
-                None => continue,
+                None => {
+                    faults.insert(row.id, BrokenReason::AxisKeys);
+                    continue;
+                }
             },
-            (None, None) => continue,
+            (None, None) => {
+                let fault = match Keys::of(&row.kind) {
+                    None => BrokenReason::UnknownAxisKind,
+                    Some(_) => BrokenReason::AxisKeys,
+                };
+                faults.insert(row.id, fault);
+                continue;
+            }
         };
         if out.add(&row, length, keys) {
             axes.insert(row.id, Axis { length, place });
+        } else {
+            faults.insert(row.id, BrokenReason::AxisKeys);
         }
     }
-    Ok((out.finish()?, axes))
+    Ok(Axes {
+        table: out.finish()?,
+        found: axes,
+        faults,
+    })
 }
 
 /// The place of each position in the order of the keys, from the positions in
@@ -1343,15 +1439,15 @@ struct Read {
 }
 
 impl Read {
-    fn new(axes: (Table, HashMap<i64, Axis>)) -> Result<Self, DbError> {
+    fn new(axes_table: Table, axes: HashMap<i64, Axis>) -> Result<Self, DbError> {
         Ok(Self {
             part: ValuePart {
                 scalars: table(scalars_schema(), None)?,
                 series: table(series_schema(), None)?,
                 entries: table(entries_schema(), None)?,
-                axes: axes.0,
+                axes: axes_table,
             },
-            axes: axes.1,
+            axes,
         })
     }
 }
@@ -1374,9 +1470,12 @@ fn read_scalars(
     let keys = &plan.scalars.keys[part.clone()];
     let kinds = &plan.scalars.kinds[part.clone()];
     let bad = keys.iter().zip(kinds).filter(|(_, kind)| kind.is_none());
-    let bad: BTreeSet<Key> = bad.map(|(key, _)| *key).collect();
+    // (`broken_values` tells an unknown kind from these.)
+    let bad: BTreeMap<Key, BrokenReason> = bad
+        .map(|(key, _)| (*key, BrokenReason::NoContent))
+        .collect();
     if !bad.is_empty() {
-        return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
+        return Err(broken_values(call, ValueForm::Scalar, &bad));
     }
     let values = || {
         let words = &plan.scalars.words[part.clone()];
@@ -1397,7 +1496,7 @@ fn read_scalars(
         of_kind::<Int32Type>(values(), Kind::Duration, months),
         of_kind::<Int64Type>(values(), Kind::Duration, micros),
     ]);
-    let mut read = Read::new(load_axes(call, &HashMap::new())?)?;
+    let mut read = Read::new(table(axes_schema(), None)?, HashMap::new())?;
     read.part.scalars = table(scalars_schema(), Some(columns))?;
     Ok(read)
 }
@@ -1539,7 +1638,7 @@ fn read_entries(
     );
     let found = run(call, &sql, duckdb::params_from_iter(bound))?;
 
-    let mut bad = BTreeSet::new();
+    let mut bad: BTreeMap<Key, BrokenReason> = BTreeMap::new();
     // An axis has the keys that its value uses, so no more than its entries.
     let mut longest: HashMap<i64, u64> = HashMap::new();
     for value in values {
@@ -1548,8 +1647,12 @@ fn read_entries(
             *most = most.saturating_add(value.size.saturating_mul(SPARE_KEYS));
         }
     }
-    let (axes_table, axes) = load_axes(call, &longest)?;
-    let axis = |id: &i64| known.get(id).or_else(|| axes.get(id));
+    let Axes {
+        table: axes_table,
+        found: axes,
+        faults,
+    } = load_axes(call, &longest)?;
+    let axis = |id: &i64| axis_of(*id, known, &axes, &faults);
 
     /// What entries share: the axes, level by level, and the names of these.
     struct Shared<'a> {
@@ -1568,8 +1671,9 @@ fn read_entries(
     }
     // By type and axes; those of one row are usually those of the next.
     let mut shared: Vec<Shared> = vec![];
-    let mut shared_by: HashMap<(Option<i64>, Levels), Option<u32>> = HashMap::new();
-    let mut last: ((Option<i64>, Levels), Option<u32>) = ((None, [None; 4]), None);
+    type Place = Result<u32, BrokenReason>;
+    let mut shared_by: HashMap<(Option<i64>, Levels), Place> = HashMap::new();
+    let mut last: ((Option<i64>, Levels), Place) = ((None, [None; 4]), Err(BrokenReason::Levels));
     let mut cells: Vec<Cell> = Vec::with_capacity(found.num_rows());
     let mut finder = Finder::new(&keys);
     for (batch, rows) in (0..).zip(&found.batches) {
@@ -1583,19 +1687,19 @@ fn read_entries(
             if here != last.0 {
                 let place = *shared_by.entry(here).or_insert_with(|| {
                     let ids = levels(&here.1)?;
-                    let axes = ids.iter().map(|id| Some((*id, axis(id)?)));
+                    let axes = ids.iter().map(|id| Ok((*id, axis(id)?)));
                     shared.push(Shared {
-                        axes: axes.collect::<Option<_>>()?,
+                        axes: axes.collect::<Result<_, BrokenReason>>()?,
                         names: plan.names_of_levels(here.0, ids.len()),
                     });
-                    Some(shared.len() as u32 - 1)
+                    Ok(shared.len() as u32 - 1)
                 });
                 last = (here, place);
             }
             let mut at = [0; 4];
-            let good = last.1.is_some_and(|place| {
+            let place = last.1.and_then(|place| {
                 let axes = &shared[place as usize].axes;
-                (0..4).all(|level| match axes.get(level) {
+                let on_axes = (0..4).all(|level| match axes.get(level) {
                     None => positions[level][row] == 0,
                     Some((_, axis)) => match axis.place(positions[level][row]) {
                         None => false,
@@ -1604,23 +1708,36 @@ fn read_entries(
                             true
                         }
                     },
-                })
+                });
+                if !on_axes {
+                    Err(BrokenReason::Position)
+                } else if sound.is_null(row) {
+                    Err(BrokenReason::UnknownKind)
+                } else if !sound.value(row) {
+                    Err(BrokenReason::NoContent)
+                } else {
+                    Ok(place)
+                }
             });
-            if !good || sound.is_null(row) || !sound.value(row) {
-                bad.insert(keys[key]);
-                continue;
-            }
+            let place = match place {
+                Ok(place) => place,
+                Err(reason) => {
+                    let first = bad.entry(keys[key]).or_insert(reason);
+                    *first = reason.min(*first);
+                    continue;
+                }
+            };
             cells.push(Cell {
                 key: key as u32,
                 at,
-                shared: last.1.unwrap_or_default(),
+                shared: place,
                 batch,
                 row: row as u32,
             });
         }
     }
     if !bad.is_empty() {
-        return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
+        return Err(broken_values(call, ValueForm::Entries, &bad));
     }
     // By key, then by place; the cells of a key usually have their order.
     let mut next = vec![0usize; keys.len() + 1];
@@ -1679,7 +1796,7 @@ fn read_entries(
         Arc::new(at.finish()),
     ]);
     columns.extend(value_columns(&found, 13, &plan.kinds, &rows)?);
-    let mut read = Read::new((axes_table, axes))?;
+    let mut read = Read::new(axes_table, axes)?;
     read.part.entries = table(entries_schema(), Some(columns))?;
     Ok(read)
 }
@@ -1763,10 +1880,14 @@ fn read_series(
             }
         }
     }
-    let (axes_table, axes) = load_axes(call, &longest)?;
-    let axis = |id: &i64| known.get(id).or_else(|| axes.get(id));
+    let Axes {
+        table: axes_table,
+        found: axes,
+        faults,
+    } = load_axes(call, &longest)?;
+    let axis = |id: &i64| axis_of(*id, known, &axes, &faults);
 
-    let mut bad = BTreeSet::new();
+    let mut bad: BTreeMap<Key, BrokenReason> = BTreeMap::new();
     let mut kinds = StringBuilder::new();
     let mut axis_ids = ListBuilder::new(Int64Builder::new());
     let mut names = ListBuilder::new(StringBuilder::new());
@@ -1778,19 +1899,26 @@ fn read_series(
     let mut whole = ListBuilder::new(Int64Builder::with_capacity(size(&DataType::Int64)));
     for (value, payload) in values.iter().zip(&mut stored) {
         call.check()?;
-        let ids = levels(&value.axes);
-        let axes: Option<Vec<&Axis>> = ids.as_ref().and_then(|ids| ids.iter().map(axis).collect());
-        let (Some(ids), Some(axes), Some(payload)) = (ids, axes, payload.take()) else {
-            bad.insert(value.key);
-            continue;
+        let mut checked = || {
+            let ids = levels(&value.axes)?;
+            // Without numbers no axis can have the right length.
+            let payload = payload.take().ok_or(BrokenReason::NoContent)?;
+            let axes: Vec<&Axis> = ids.iter().map(axis).collect::<Result<_, _>>()?;
+            let length = axes
+                .iter()
+                .try_fold(1, |n: usize, a| n.checked_mul(a.length));
+            match length == Some(payload.len()) {
+                true => Ok((ids, axes, payload)),
+                false => Err(BrokenReason::Length),
+            }
         };
-        let length = axes
-            .iter()
-            .try_fold(1, |n: usize, a| n.checked_mul(a.length));
-        if length != Some(payload.len()) {
-            bad.insert(value.key);
-            continue;
-        }
+        let (ids, axes, payload) = match checked() {
+            Ok(good) => good,
+            Err(reason) => {
+                bad.insert(value.key, reason);
+                continue;
+            }
+        };
         if let Some(stored) = payload.as_primitive_opt::<Float64Type>() {
             kinds.append_value("float");
             match in_order(stored.values(), &axes) {
@@ -1815,7 +1943,7 @@ fn read_series(
         add_level_names(&mut names, of_type, ids.len());
     }
     if !bad.is_empty() {
-        return Err(bad_values(call, InconsistentWhat::BrokenValue, bad));
+        return Err(broken_values(call, ValueForm::Series, &bad));
     }
     let mut columns = key_columns(values.iter().map(|v| (v.key, 1)), values.len());
     columns.extend([
@@ -1825,7 +1953,7 @@ fn read_series(
         Arc::new(numbers.finish()),
         Arc::new(whole.finish()),
     ]);
-    let mut read = Read::new((axes_table, axes))?;
+    let mut read = Read::new(axes_table, axes)?;
     read.part.series = table(series_schema(), Some(columns))?;
     Ok(read)
 }

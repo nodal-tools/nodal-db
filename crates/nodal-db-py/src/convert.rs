@@ -19,7 +19,7 @@ use nodal_db_core::api::{DeleteKey, Segment};
 use nodal_db_core::canon::LabelDomain;
 use nodal_db_core::compaction::{CompactionReport, CompactionTrigger};
 use nodal_db_core::erasure::{ErasePreview, EraseReport};
-use nodal_db_core::error::{DbError, SchemaRemedy};
+use nodal_db_core::error::{DbError, InconsistentWhat, Problem, SchemaRemedy};
 use nodal_db_core::extract::ExtractReport;
 use nodal_db_core::model_read::Table;
 use nodal_db_core::read_surface::{SurfaceReport, SurfaceVersion};
@@ -129,13 +129,7 @@ pub(crate) fn db_err(e: DbError) -> PyErr {
             v.setattr("kind", kind.tag())?;
             v.setattr("name", name)
         }),
-        DbError::Inconsistent { what, names, keys } => {
-            with_attributes(Inconsistent::new_err(msg), |v| {
-                v.setattr("what", what.tag())?;
-                v.setattr("names", names)?;
-                v.setattr("keys", keys)
-            })
-        }
+        DbError::Inconsistent { what, problems } => inconsistent_err(msg, what, &problems),
         DbError::TimeLimit { path, limit } => ended_err(TimeLimit::new_err(msg), path, Some(limit)),
         DbError::Interrupted { path, limit } => ended_err(Interrupted::new_err(msg), path, limit),
         DbError::FileChanged { path } => file_changed_err(msg, path),
@@ -170,6 +164,48 @@ fn path_cause_err(err: PyErr, path: std::path::PathBuf, cause: String) -> PyErr 
     with_attributes(err, |v| {
         v.setattr("path", path.display().to_string())?;
         v.setattr("cause", cause)
+    })
+}
+
+/// An `Inconsistent` exception carrying `what`, `problems` (a list of dicts)
+/// and out of these `names` and `keys`.
+fn inconsistent_err(msg: String, what: InconsistentWhat, problems: &[Problem]) -> PyErr {
+    with_attributes(Inconsistent::new_err(msg), |v| {
+        let py = v.py();
+        let list = PyList::empty(py);
+        for p in problems {
+            let missing = PyDict::new(py);
+            for (kind, id) in &p.missing {
+                missing.set_item(kind.tag(), id)?;
+            }
+            let broken = p.broken.as_ref();
+            let d = PyDict::new(py);
+            d.set_item("kind", p.kind.tag())?;
+            d.set_item("name", &p.name)?;
+            d.set_item("class_name", &p.class)?;
+            d.set_item("class_set", &p.class_set)?;
+            d.set_item("parameter", &p.parameter)?;
+            d.set_item("entity", &p.entity)?;
+            d.set_item("alternative", &p.alternative)?;
+            d.set_item("scenario", &p.scenario)?;
+            d.set_item("position", p.position)?;
+            d.set_item("missing", missing)?;
+            d.set_item("key", p.key)?;
+            d.set_item("reason", broken.map(|b| b.reason.tag()))?;
+            d.set_item("form", broken.map(|b| b.form.tag()))?;
+            d.set_item("value_kind", broken.and_then(|b| b.value_kind.as_deref()))?;
+            list.append(d)?;
+        }
+        v.setattr("what", what.tag())?;
+        v.setattr("problems", list)?;
+        v.setattr(
+            "names",
+            problems.iter().map(|p| &*p.name).collect::<Vec<_>>(),
+        )?;
+        v.setattr(
+            "keys",
+            problems.iter().filter_map(|p| p.key).collect::<Vec<_>>(),
+        )
     })
 }
 

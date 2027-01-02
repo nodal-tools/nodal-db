@@ -20,7 +20,7 @@ use duckdb::Connection;
 
 use nodal_db_core::api::{clear_values, commit, ChangeSet, DeleteKey, Segment};
 use nodal_db_core::canon::LabelDomain;
-use nodal_db_core::error::{DbError, InconsistentWhat as What, UnknownKind};
+use nodal_db_core::error::{DbError, InconsistentWhat as What, Problem, UnknownKind};
 use nodal_db_core::model_read::{QueryValue, Reader, ReaderOptions, Table, ValuePart, PART_SIZE};
 use nodal_db_core::schema_init::init_schema_with_default;
 use nodal_db_core::template::ir::parse_str;
@@ -31,6 +31,14 @@ use nodal_db_core::types::{
 };
 
 const U: &str = "tester";
+
+/// The names and the keys of the problems.
+fn names_and_keys(problems: &[Problem]) -> (Vec<&str>, Vec<(i64, i64, i64)>) {
+    (
+        problems.iter().map(|p| &*p.name).collect(),
+        problems.iter().filter_map(|p| p.key).collect(),
+    )
+}
 
 // --- building ----------------------------------------------------------------
 
@@ -984,14 +992,16 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
     ];
     let output_axis = "(SELECT axis1_id FROM value_array WHERE len(\"values\") = 3)";
     let entity = |name: &str| format!("entity_id = (SELECT id FROM entity WHERE name = '{name}')");
-    let cases: Vec<(String, Vec<&str>)> = vec![
+    let cases: Vec<(String, Vec<&str>, &str)> = vec![
         (
             "UPDATE value_array SET \"values\" = \"values\"[:2] WHERE len(\"values\") = 3".into(),
             vec![OUTPUT],
+            "length series",
         ),
         (
             "UPDATE value_array SET \"values\" = [1, NULL, 2] WHERE len(\"values\") = 3".into(),
             vec![OUTPUT],
+            "no_content series",
         ),
         (
             format!(
@@ -1001,67 +1011,83 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
                 entity("a3")
             ),
             vec![LONG[0], LONG[2]],
+            "length series",
         ),
         (
             format!("UPDATE axis SET kind = 'colour' WHERE id = {output_axis}"),
             vec![OUTPUT],
+            "unknown_axis_kind series",
         ),
         (
             format!("UPDATE axis SET length = 2000000000 WHERE id = {output_axis}"),
             vec![OUTPUT],
+            "length series",
         ),
         (
             "UPDATE axis SET p_step_int = NULL WHERE kind = 'integer'".into(),
             LONG.to_vec(),
+            "axis_keys series",
         ),
         (
             "UPDATE axis SET p_start_int = 9223372036854775800 WHERE kind = 'integer'".into(),
             LONG.to_vec(),
+            "axis_keys series",
         ),
         (
             "DELETE FROM axis_label WHERE label = 'winter'".into(),
             vec![OUTPUT],
+            "axis_keys series",
         ),
         (
             "UPDATE axis_label SET pos = 7 WHERE label = 'winter'".into(),
             vec![OUTPUT],
+            "axis_keys series",
         ),
         (
             "DELETE FROM axis_label WHERE label = 'm'".into(),
             vec![GAPS],
+            "axis_keys entries",
         ),
         (
             "UPDATE value_long SET i2_pos = 2 WHERE v_float = 1".into(),
             vec![GAPS],
+            "position entries",
         ),
         (
             "UPDATE value_long SET i1_pos = -1 WHERE v_float = 1".into(),
             vec![GAPS],
+            "position entries",
         ),
         (
             "UPDATE value_long SET i3_pos = 1 WHERE v_float = 1".into(),
             vec![GAPS],
+            "position entries",
         ),
         (
             "UPDATE value_long SET axis3_id = axis2_id, axis2_id = NULL".into(),
             vec![GAPS],
+            "levels entries",
         ),
         (
             "UPDATE value_long SET value_kind = 'int' WHERE v_float = 1".into(),
             vec![GAPS],
+            "no_content entries",
         ),
         (
             "UPDATE value_scalar SET v_float = NULL WHERE v_float IN (10, 5)".into(),
             vec!["plant.p1 / capacity / Base", "plant.p2 / capacity / Base"],
+            "no_content scalar float",
         ),
         (
             "UPDATE value_scalar SET value_kind = 'colour' WHERE v_float = 1.5".into(),
             vec!["plant__site.p1__s1 / flow / Base"],
+            "unknown_kind scalar colour",
         ),
         (
             "UPDATE value_scalar SET value_kind = 'duration', v_dur_months = 1 WHERE v_float = 1.5"
                 .into(),
             vec!["plant__site.p1__s1 / flow / Base"],
+            "no_content scalar duration",
         ),
         (
             "CREATE TABLE t AS FROM value_scalar; DROP TABLE value_scalar;
@@ -1069,9 +1095,23 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
              UPDATE value_scalar SET value_kind = NULL WHERE v_float = 1.5"
                 .into(),
             vec!["plant__site.p1__s1 / flow / Base"],
+            "unknown_kind scalar",
+        ),
+        (
+            "CREATE TABLE t AS FROM value_array; DROP TABLE value_array;
+             ALTER TABLE t RENAME TO value_array;
+             UPDATE value_array SET axis1_id = 98 WHERE len(\"values\") = 3"
+                .into(),
+            vec![OUTPUT],
+            "missing_axis series",
+        ),
+        (
+            "UPDATE value_long SET value_kind = 'colour' WHERE v_float = 1".into(),
+            vec![GAPS],
+            "unknown_kind entries",
         ),
     ];
-    for (i, (sql, bad)) in cases.iter().enumerate() {
+    for (i, (sql, bad, why)) in cases.iter().enumerate() {
         let db = dir.path().join(format!("bad{i}.duckdb"));
         std::fs::copy(&good, &db).unwrap();
         change(&db, sql);
@@ -1083,18 +1123,20 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
         let mut broken = vec![];
         for _ in 0..2 {
             let error = parts.by_ref().find_map(Result::err).unwrap();
-            let DbError::Inconsistent { what, names, keys } = error else {
-                panic!("{sql}: {error}")
+            let text = error.to_string();
+            let DbError::Inconsistent { what, problems } = error else {
+                panic!("{sql}: {text}")
             };
-            assert_eq!(
-                (what, &names),
-                (
-                    What::BrokenValue,
-                    &bad.iter().map(|b| b.to_string()).collect()
-                ),
-                "{sql}"
-            );
+            let (names, keys) = names_and_keys(&problems);
+            assert_eq!((what, &names), (What::BrokenValue, bad), "{sql}");
             assert_eq!(keys.len(), bad.len());
+            for p in &problems {
+                let b = p.broken.as_ref().unwrap();
+                let words = [b.reason.tag(), b.form.tag()].into_iter();
+                let words: Vec<&str> = words.chain(b.value_kind.as_deref()).collect();
+                assert_eq!(words.join(" "), *why, "{sql}");
+                assert!(text.contains(&format!("{} (", p.name)), "{text}");
+            }
             broken = keys;
         }
         let without: Vec<String> = broken.iter().map(|k| format!("{k:?}")).collect();
@@ -1127,11 +1169,13 @@ fn broken_values_are_named_and_the_rest_can_be_read() {
          FROM value_array WHERE len(\"values\") = 3",
     );
     match open(&db).values(&keys, PART_SIZE).err() {
-        Some(DbError::Inconsistent { what, names, keys }) => {
+        Some(DbError::Inconsistent { what, problems }) => {
+            let (names, keys) = names_and_keys(&problems);
             assert_eq!(
                 (what, &*names, keys.len()),
-                (What::TwoValues, &[OUTPUT.into()][..], 1)
+                (What::TwoValues, &[OUTPUT][..], 1)
             );
+            assert_eq!(problems[0].broken, None);
         }
         other => panic!("{other:?}"),
     }
@@ -1161,10 +1205,14 @@ fn an_axis_that_claims_a_huge_length() {
         change(&db, &format!("{axis}; {bind}"));
         let r = open(&db);
         let broken = |e: DbError| match e {
-            DbError::Inconsistent { what, names, keys } => {
-                assert_eq!(what, What::BrokenValue);
-                assert!(names[0].contains(name), "{names:?}");
-                assert_eq!(keys.len(), 1);
+            DbError::Inconsistent { what, problems } => {
+                assert_eq!((what, problems.len()), (What::BrokenValue, 1));
+                assert!(problems[0].name.contains(name), "{problems:?}");
+                assert_eq!(
+                    problems[0].broken.as_ref().unwrap().reason.tag(),
+                    "length",
+                    "{bind}"
+                );
             }
             e => panic!("{bind}: {e:?}"),
         };
@@ -1419,9 +1467,10 @@ fn other_types_of_columns_are_named_at_the_opening() {
             ),
         );
         match Reader::open(&db, ReaderOptions::default()).err().unwrap() {
-            DbError::Inconsistent { what, names, .. } => {
+            DbError::Inconsistent { what, problems } => {
                 assert_eq!(what, What::ColumnTypes);
-                assert_eq!(names, [wrong]);
+                assert_eq!(names_and_keys(&problems).0, [wrong]);
+                assert_eq!(problems[0].kind.tag(), "column");
             }
             e => panic!("{table}: {e:?}"),
         }
@@ -1565,19 +1614,194 @@ fn inconsistent_content_is_named() {
         let r = open(&db);
         for call in *calls {
             match call(&r) {
-                Err(DbError::Inconsistent {
-                    what: w,
-                    names: n,
-                    keys,
-                }) => assert_eq!(
-                    (w, n.iter().map(|n| &**n).collect::<Vec<_>>(), keys.len()),
-                    (*what, names.to_vec(), *n_keys),
-                    "{change}"
-                ),
+                Err(DbError::Inconsistent { what: w, problems }) => {
+                    let (n, keys) = names_and_keys(&problems);
+                    assert_eq!(
+                        (w, n, keys.len()),
+                        (*what, names.to_vec(), *n_keys),
+                        "{change}"
+                    );
+                }
                 other => panic!("{change}: {other:?}"),
             }
         }
         assert_eq!(sql(&r, "SELECT 1"), [["1"]], "the reader stays open");
+    }
+}
+
+/// The facts of a problem, without its name: `kind field=value … missing what=id`.
+fn facts(p: &Problem) -> String {
+    let mut out = p.kind.tag().to_string();
+    for (field, value) in [
+        ("class", &p.class),
+        ("set", &p.class_set),
+        ("parameter", &p.parameter),
+        ("entity", &p.entity),
+        ("alternative", &p.alternative),
+        ("scenario", &p.scenario),
+        ("position", &p.position.map(|i| i.to_string())),
+        ("key", &p.key.map(|k| format!("{k:?}"))),
+    ] {
+        if let Some(value) = value {
+            out += &format!(" {field}={value}");
+        }
+    }
+    for (kind, id) in &p.missing {
+        out += &format!(" missing {}={id}", kind.tag());
+    }
+    out
+}
+
+/// Nobody has to take a name apart to know what is missing where.
+#[test]
+fn an_inconsistency_gives_its_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = model(dir.path());
+    type Call = fn(&Reader) -> Result<(), DbError>;
+    let structure: Call = |r| r.structure().map(drop);
+    let entities: Call = |r| r.entities(None, None).map(drop);
+    let activity: Call = |r| r.activity().map(drop);
+    let keys: Call = |r| r.value_keys(None, None).map(drop);
+    let keys_up: Call = |r| r.value_keys(Some("up"), None).map(drop);
+    let no_site = "DELETE FROM entity_class WHERE name = 'site'";
+    let no_high = "DELETE FROM alternative WHERE name = 'high'";
+    let no_p2 = "DELETE FROM entity WHERE name = 'p2'";
+    // The classes are plant 1, site 2, plant__site 3; the entities p1 1, p2 2,
+    // s1 3; the parameters capacity 1, note 2 and flow 5; `high` is 2.
+    let cases: &[(&str, Call, &str, &[&str])] = &[
+        (
+            "UPDATE parameter_definition SET entity_class_id = 9 WHERE name = 'flow'",
+            structure,
+            "missing_class",
+            &["parameter parameter=flow missing class=9"],
+        ),
+        (
+            no_site,
+            structure,
+            "missing_class",
+            &["dimension class=plant__site position=2 missing class=2"],
+        ),
+        (
+            "UPDATE entity_class_dimension
+             SET dimension_class_id = NULL, dimension_class_set_id = 2 WHERE position = 1",
+            structure,
+            "missing_class",
+            &["dimension class=plant__site position=1 missing class_set=2"],
+        ),
+        (
+            "INSERT INTO class_set (id, name, valid_from_commit) VALUES (7, 'things', 1);
+             INSERT INTO class_set_member (class_set_id, member_class_id, valid_from_commit)
+             VALUES (7, 1, 1), (7, 8, 1)",
+            structure,
+            "missing_class",
+            &["class_set set=things missing class=8"],
+        ),
+        (
+            no_site,
+            entities,
+            "missing_class",
+            &["entity entity=s1 missing class=2"],
+        ),
+        (
+            "UPDATE parameter_definition SET parameter_value_list_id = 7 WHERE name = 'note';
+             INSERT INTO list_value (parameter_value_list_id, ordinal, value_kind, v_str,
+               valid_from_commit) VALUES (8, 1, 'string', 'a', 1), (8, 2, 'string', 'b', 1)",
+            structure,
+            "missing_value_list",
+            &[
+                "parameter class=plant parameter=note missing value_list=7",
+                "list_member missing value_list=8",
+            ],
+        ),
+        (
+            no_high,
+            structure,
+            "missing_alternative",
+            &["scenario scenario=up missing alternative=2"],
+        ),
+        (
+            no_high,
+            keys_up,
+            "missing_alternative",
+            &["scenario scenario=up missing alternative=2"],
+        ),
+        (
+            "INSERT INTO definition_value_scalar (parameter_definition_id, slot,
+               valid_from_commit, version, value_kind, v_float)
+             VALUES (9, 'default_value', 1, 1, 'float', 1);
+             INSERT INTO parameter_type (parameter_definition_id, value_kind, rank,
+               valid_from_commit) VALUES (9, 'float', 0, 1), (9, 'float', 1, 1)",
+            structure,
+            "missing_owner",
+            &["default missing parameter=9", "type missing parameter=9"],
+        ),
+        (
+            "DROP INDEX one_current_def_scalar;
+             INSERT INTO definition_value_scalar (parameter_definition_id, slot,
+               valid_from_commit, version, value_kind, v_float)
+             VALUES (5, 'default_value', 1, 1, 'float', 1), (5, 'default_value', 1, 1, 'float', 2)",
+            structure,
+            "two_values",
+            &["default class=plant__site parameter=flow"],
+        ),
+        (
+            no_high,
+            activity,
+            "missing_owner",
+            &["activity class=plant entity=p2 missing alternative=2"],
+        ),
+        (
+            no_p2,
+            activity,
+            "missing_owner",
+            &["activity alternative=high missing entity=2"],
+        ),
+        (
+            no_p2,
+            keys,
+            "missing_owner",
+            &["value class=plant parameter=capacity alternative=Base key=(1, 2, 1) missing entity=2"],
+        ),
+        (
+            // An entity of another class than the parameter's.
+            "UPDATE value_scalar SET entity_id = 3 WHERE v_float = 5",
+            keys,
+            "missing_owner",
+            &["value class=plant parameter=capacity entity=s1 alternative=Base key=(1, 3, 1) \
+               missing entity=3"],
+        ),
+        (
+            "DELETE FROM parameter_definition WHERE name = 'flow'",
+            keys,
+            "missing_owner",
+            &["value class=plant__site entity=p1__s1 alternative=Base key=(5, 4, 1) \
+               missing parameter=5"],
+        ),
+        (
+            "DELETE FROM entity_element WHERE position = 2",
+            entities,
+            "elements",
+            &["entity class=plant__site entity=p1__s1"],
+        ),
+    ];
+    for (i, (change, call, what, expected)) in cases.iter().enumerate() {
+        let db = dir.path().join(format!("bad{i}.duckdb"));
+        std::fs::copy(&good, &db).unwrap();
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(change)
+            .unwrap();
+        match call(&open(&db)) {
+            Err(DbError::Inconsistent { what: w, problems }) => {
+                let found: Vec<String> = problems.iter().map(facts).collect();
+                assert_eq!(
+                    (w.tag(), found),
+                    (*what, expected.iter().map(|e| e.to_string()).collect()),
+                    "{change}"
+                );
+            }
+            other => panic!("{change}: {other:?}"),
+        }
     }
 }
 

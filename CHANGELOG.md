@@ -53,17 +53,20 @@ direction (for an editor's entity table and network graph), none of which blocks
   of the package: within a minor version they keep their columns, types,
   order and meaning. An unknown scenario, class or value key raises
   `UnknownName`; a file that another program left broken raises
-  `Inconsistent`, which says what is wrong and where. New page: "Read a
-  model".
+  `Inconsistent`, which says what is wrong (`what`) and gives the facts of
+  every fault in `problems`: the names, what is missing and its id, and for a
+  value that cannot be read its key, its form and the reason. New page: "Read
+  a model".
 - **The Python package has types**: a stub file for the whole module, for
   editors and type checkers.
 - The Python writing functions take the texts of polars (`string_view`) and
   `large_string`, so a polars table can be written as it is.
 - **Errors that say what is wrong with a file**, raised by the reader:
   `NotNodalDb` (`reason`), `Damaged`, `NoPermission`, `OutOfMemory`,
-  `TimeLimit`, `Interrupted` and `FileChanged` (the file was changed while the
-  reader was open on it), and `UnreplayableWal` for a `.wal` of
-  another file and `VersionTooOld` for a file of a newer DuckDB (`path`).
+  `TimeLimit`, `Interrupted` and `FileChanged` (the file was written or
+  replaced while the reader was open on it; other permissions or a hard link
+  are no change), and `UnreplayableWal` for a `.wal` of
+  another file or of another state of the file, and `VersionTooOld` for a file of a newer DuckDB (`path`).
   For every call, `Busy` has the attributes `path`, `waited` and `holder`
   (`"other_program"` or `"this_program"`), and `SchemaMismatch` has `remedy`
   (`"recreate"` or `"update"`). In Rust, `DbError::Busy` and

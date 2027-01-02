@@ -170,13 +170,13 @@ NodalDbError
 │   └── OutOfMemory         a reader's query needs more memory (path, cause)
 ├── ShadowedBuiltin         the file defines a macro named like a DuckDB built-in
 ├── UnreplayableWal         a leftover WAL that cannot be replayed (wal, cause)
-├── FileChanged             the file was changed under an open reader (path)
+├── FileChanged             the file was written or replaced under an open reader (path)
 ├── TimeLimit               a reader's time limit ended (path, limit)
 ├── Interrupted             a reader was stopped by interrupt() (path, limit)
 ├── CanonError              a value could not be canonicalized or encoded
 ├── ArrowError              an Arrow import or compute error
 └── InternalError           damaged stored data or a failed internal check
-    └── Inconsistent        a reader found content that no nodal-db write leaves (what, names, keys)
+    └── Inconsistent        a reader found content that no nodal-db write leaves (what, problems, names, keys)
 ```
 
 `ReadSurfaceStaleWarning` (a `UserWarning`) is issued once per process
@@ -185,7 +185,8 @@ and file when a file's read surface is older than this build's.
 `Interrupted` come from a [reader](#the-reader); the other calls report the
 same states as `ApiError` or `DatabaseError`. `Busy.holder` is
 `"other_program"`, or `"this_program"` while this program has a reader open
-on the file.
+on the file. `Inconsistent.problems` is a list of dicts, described in
+[Read a model](read_a_model.md#a-file-that-another-program-left-broken).
 `nodal_db.open()` on a missing file raises `ApiError`. Each exception's
 docstring lists its attributes.
 
